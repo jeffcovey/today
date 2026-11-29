@@ -168,6 +168,7 @@ export function chartKind({ chartType }) {
  * period still under way is incomplete; amounts can be totalled.
  */
 export function isAdditive({ source, metric }) {
+  if (source === 'finance') return metric !== 'Debt';
   return source !== 'health' || !HEALTH_READINGS.has(metric);
 }
 

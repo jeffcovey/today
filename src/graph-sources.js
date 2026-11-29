@@ -51,7 +51,7 @@ const sources = {
       const builtIn = [
         { name: 'Expenses', description: 'Total expenses (negative amounts)' },
         { name: 'Income', description: 'Total income (positive amounts)' },
-        { name: 'Credit Card Debt', description: 'Total credit card debt over time (from account balances)' }
+        { name: 'Debt', description: 'Total owed on credit cards, loans and other debt accounts, month by month' }
       ];
 
       // Get dynamic category groups from database
@@ -95,9 +95,9 @@ const sources = {
       // has its own category, can be graphed as income against expenses.
       const split = metric.match(/^(.+):\s*(Income|Expenses)$/);
 
-      if (metric === 'Credit Card Debt') {
-        // Compute historical credit card balances by reversing transactions
-        // from each month-end back to today's known account balances.
+      if (metric === 'Debt') {
+        // Only today's balances are stored, so each month-end balance is
+        // today's minus the transactions dated after that month ended.
         return `WITH RECURSIVE months_gen(n) AS (
   SELECT 0 UNION ALL SELECT n + 1 FROM months_gen WHERE n < 23
 ),
@@ -111,7 +111,7 @@ months AS (
 cc_accounts AS (
   SELECT account, balance
   FROM account_balances
-  WHERE type = 'creditCard' AND balance < 0
+  WHERE type IN ('creditCard', 'lineOfCredit', 'otherDebt', 'mortgage', 'autoLoan', 'studentLoan', 'personalLoan', 'medicalDebt', 'otherLiability')
 ),
 monthly_debt AS (
   SELECT
