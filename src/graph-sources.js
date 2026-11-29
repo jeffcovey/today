@@ -98,36 +98,48 @@ const sources = {
       if (metric === 'Debt') {
         // Only today's balances are stored, so each month-end balance is
         // today's minus the transactions dated after that month ended.
+        // A month is a reading at its last day, so it is kept when that day
+        // falls in the window, and only when the stored transactions reach
+        // back far enough to undo everything since.
         return `WITH RECURSIVE months_gen(n) AS (
-  SELECT 0 UNION ALL SELECT n + 1 FROM months_gen WHERE n < 23
+  SELECT 0
+  UNION ALL
+  SELECT n + 1 FROM months_gen
+  WHERE date('now', 'start of month', (-n) || ' months', '-1 day') >= DATE('now', '${dateModifier}')
 ),
 months AS (
   SELECT
     strftime('%Y-%m', date('now', 'start of month', -n || ' months')) AS month,
     date('now', 'start of month', (1-n) || ' months', '-1 day') AS month_end
   FROM months_gen
-  WHERE date('now', 'start of month', -n || ' months') >= DATE('now', '${dateModifier}')
+  WHERE date('now', 'start of month', (1-n) || ' months', '-1 day') >= DATE('now', '${dateModifier}')
 ),
-cc_accounts AS (
-  SELECT account, balance
-  FROM account_balances
+debt_accounts AS (
+  SELECT source, budget_id, account_id, account, balance,
+    (SELECT DATE(MIN(date), '-1 day') FROM financial_transactions
+      WHERE source = ab.source AND superseded_by IS NULL) AS complete_from
+  FROM account_balances ab
   WHERE type IN ('creditCard', 'lineOfCredit', 'otherDebt', 'mortgage', 'autoLoan', 'studentLoan', 'personalLoan', 'medicalDebt', 'otherLiability')
 ),
 monthly_debt AS (
   SELECT
     m.month,
-    SUM(cc.balance - COALESCE((
+    SUM(da.balance - COALESCE((
       SELECT SUM(ft.amount)
       FROM financial_transactions ft
-      WHERE ft.account = cc.account
+      WHERE ft.source = da.source
+        AND json_extract(ft.metadata, '$.budget_id') = da.budget_id
+        AND json_extract(ft.metadata, '$.account_id') = da.account_id
         AND ft.superseded_by IS NULL
         AND IFNULL(ft.scheduled, 0) = 0
         AND DATE(ft.date) > m.month_end
         AND DATE(ft.date) <= DATE('now')
-    ), 0)) AS total_debt
+    ), 0)) AS total_debt,
+    MIN(m.month_end >= IFNULL(da.complete_from, DATE('now'))) AS complete
   FROM months m
-  CROSS JOIN cc_accounts cc
+  CROSS JOIN debt_accounts da
   GROUP BY m.month
+  HAVING complete
 )
 SELECT month, ABS(total_debt) AS value, '$' AS units
 FROM monthly_debt

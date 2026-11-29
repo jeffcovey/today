@@ -39,12 +39,15 @@ const colorConfig = config.colors
 // the chart window both begin on that day.
 function periodFrom(startDate) {
   if (!startDate) return null;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
-    console.error(`Error: start_date must be YYYY-MM-DD, got "${startDate}"`);
+  const start = Date.parse(`${startDate}T00:00:00Z`);
+  const today = getTodayDate();
+  const real = /^\d{4}-\d{2}-\d{2}$/.test(startDate) && Number.isFinite(start)
+    && new Date(start).toISOString().slice(0, 10) === startDate;
+  if (!real || startDate > today) {
+    console.error(`Error: start_date must be a real date (YYYY-MM-DD) no later than today, got "${startDate}"`);
     process.exit(1);
   }
-  const days = Math.round((Date.parse(`${getTodayDate()}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86400000);
-  return `${Math.max(days, 1)} days`;
+  return `${Math.round((Date.parse(`${today}T00:00:00Z`) - start) / 86400000)} days`;
 }
 
 const settings = {

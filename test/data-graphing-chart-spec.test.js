@@ -163,6 +163,15 @@ describe('prepareData', () => {
     expect(data.points[0].label).toBe("Dec '25");
   });
 
+  test('monthly readings keep the month a mid-month window starts in', () => {
+    const rows = ['2026-10', '2026-11'].map(m => day(m, 100));
+    const data = prepareData([{ metric: 'Debt', rows }], {
+      today: '2026-11-29', timePeriod: '14 days', additive: false
+    });
+    expect(data.skippedPartial).toBe(false);
+    expect(data.points.map(p => p.date)).toEqual(['2026-11-01']);
+  });
+
   test('amounts end at the last finished day or month', () => {
     const months = ['2026-09', '2026-10', '2026-11'].map(m => day(m, 100));
     const monthly = prepareData([{ metric: 'Income', rows: months }], { today: '2026-11-22', timePeriod: '3 months', additive: true });
