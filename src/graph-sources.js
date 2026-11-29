@@ -50,7 +50,8 @@ const sources = {
     listMetrics(db) {
       const builtIn = [
         { name: 'Expenses', description: 'Total expenses (negative amounts)' },
-        { name: 'Income', description: 'Total income (positive amounts)' }
+        { name: 'Income', description: 'Total income (positive amounts)' },
+        { name: 'Credit Card Debt', description: 'Total credit card debt over time (from account balances)' }
       ];
 
       // Get dynamic category groups from database
@@ -94,7 +95,44 @@ const sources = {
       // has its own category, can be graphed as income against expenses.
       const split = metric.match(/^(.+):\s*(Income|Expenses)$/);
 
-      if (metric === 'Expenses') {
+      if (metric === 'Credit Card Debt') {
+        // Compute historical credit card balances by reversing transactions
+        // from each month-end back to today's known account balances.
+        return `WITH RECURSIVE months_gen(n) AS (
+  SELECT 0 UNION ALL SELECT n + 1 FROM months_gen WHERE n < 23
+),
+months AS (
+  SELECT
+    strftime('%Y-%m', date('now', 'start of month', -n || ' months')) AS month,
+    date('now', 'start of month', (1-n) || ' months', '-1 day') AS month_end
+  FROM months_gen
+  WHERE date('now', 'start of month', -n || ' months') >= DATE('now', '${dateModifier}')
+),
+cc_accounts AS (
+  SELECT account, balance
+  FROM account_balances
+  WHERE type = 'creditCard' AND balance < 0
+),
+monthly_debt AS (
+  SELECT
+    m.month,
+    SUM(cc.balance - COALESCE((
+      SELECT SUM(ft.amount)
+      FROM financial_transactions ft
+      WHERE ft.account = cc.account
+        AND ft.superseded_by IS NULL
+        AND IFNULL(ft.scheduled, 0) = 0
+        AND DATE(ft.date) > m.month_end
+        AND DATE(ft.date) <= DATE('now')
+    ), 0)) AS total_debt
+  FROM months m
+  CROSS JOIN cc_accounts cc
+  GROUP BY m.month
+)
+SELECT month, ABS(total_debt) AS value, '$' AS units
+FROM monthly_debt
+ORDER BY month ASC`;
+      } else if (metric === 'Expenses') {
         amountFilter = 'amount < 0';
       } else if (metric === 'Income') {
         amountFilter = 'amount > 0';
