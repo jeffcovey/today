@@ -1,0 +1,48 @@
+# Apple Messages Plugin
+# Syncs recent iMessage/SMS messages from macOS to the database
+
+name = "apple-messages"
+displayName = "Apple Messages"
+description = "Recent iMessage and SMS messages from Apple Messages on macOS"
+type = "messages"
+
+longDescription = """
+Reads recent messages (iMessage and SMS) straight from the Messages database,
+~/Library/Messages/chat.db, on the Mac that runs Today. The folder is mounted
+read-only into the containers at /host/messages; each sync reads a private
+copy, so the live database is never locked or written.
+
+## Setup
+
+1. Add the Messages folder to .devcontainer/mounts.local:
+
+     messages=/Users/<you>/Library/Messages
+
+2. Regenerate the compose override on the Mac and recreate the containers:
+
+     bash .devcontainer/generate-compose-override.sh
+     docker compose up -d
+
+3. macOS hides ~/Library/Messages from apps without Full Disk Access. Give
+   your Docker app (Docker Desktop, OrbStack, ...) Full Disk Access in
+   System Settings → Privacy & Security, then restart it.
+
+4. Enable the plugin in config.toml:
+
+     [plugins.apple-messages.default]
+     enabled = true
+"""
+
+aiInstructions = """
+Recent messages from Apple Messages (iMessage and SMS).
+These are personal text conversations — different from email.
+Use this to surface pending replies, understand recent personal communications,
+and provide context about conversations with specific people.
+"""
+
+[commands]
+read = "./read.js"
+
+[settings]
+database_path = { type = "string", default = "/host/messages/chat.db", description = "Path to chat.db inside the container" }
+days_to_sync = { type = "number", default = 7, description = "Days of messages to keep" }
