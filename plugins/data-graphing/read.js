@@ -35,11 +35,23 @@ const colorConfig = config.colors
   ? (Array.isArray(config.colors) ? config.colors : JSON.parse(config.colors))
   : (config.data_color ? [config.data_color] : []);
 
+// A fixed start date becomes the period from it to today, so the queries and
+// the chart window both begin on that day.
+function periodFrom(startDate) {
+  if (!startDate) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+    console.error(`Error: start_date must be YYYY-MM-DD, got "${startDate}"`);
+    process.exit(1);
+  }
+  const days = Math.round((Date.parse(`${getTodayDate()}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86400000);
+  return `${Math.max(days, 1)} days`;
+}
+
 const settings = {
   source: config.source || 'health',
   metrics,
   colors: colorConfig,
-  timePeriod: config.time_period || '6 months',
+  timePeriod: periodFrom(config.start_date) || config.time_period || '6 months',
   filename: config.filename || sourceName,
   outputPath: config.output_path || 'vault/graphs',
   imageFormat: (config.image_format || 'svg').toLowerCase(),
