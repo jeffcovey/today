@@ -16,10 +16,8 @@ const sourceId = process.env.SOURCE_ID || 'apple-messages/default';
 
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
 
-function fail(error) {
-  console.log(JSON.stringify({ entries: [], error }));
-  process.exit(0);
-}
+// Thrown for errors that should fail the sync with a message for the user.
+class SyncError extends Error {}
 
 // Messages stores dates as nanoseconds since 2001-01-01 (seconds before High Sierra).
 function appleDateToIso(value) {
@@ -50,18 +48,33 @@ function textFromAttributedBody(buf) {
   return buf.subarray(i, i + length).toString('utf8');
 }
 
+function fileState(file) {
+  try {
+    const st = fs.statSync(file);
+    return `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return 'missing';
+  }
+}
+
 // Read from a private copy: the live database is in WAL mode and owned by
 // Messages, so opening it in place over a read-only mount is unreliable.
-function copyDatabase() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apple-messages-'));
+// chat.db and its WAL are copied separately, so retry if Messages changed
+// either one mid-copy. The -shm index is left out; SQLite rebuilds it from
+// the WAL when the copy is opened.
+function copyDatabase(dir) {
   const copy = path.join(dir, 'chat.db');
-  fs.copyFileSync(databasePath, copy);
-  for (const suffix of ['-wal', '-shm']) {
-    if (fs.existsSync(databasePath + suffix)) {
-      fs.copyFileSync(databasePath + suffix, copy + suffix);
+  const files = [databasePath, databasePath + '-wal'];
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const before = files.map(fileState);
+    fs.rmSync(copy + '-wal', { force: true });
+    fs.copyFileSync(databasePath, copy);
+    if (fs.existsSync(databasePath + '-wal')) {
+      fs.copyFileSync(databasePath + '-wal', copy + '-wal');
     }
+    if (files.map(fileState).join() === before.join()) return copy;
   }
-  return { dir, copy };
+  throw new SyncError(`${databasePath} kept changing while it was copied; the next sync will try again.`);
 }
 
 function readMessages(dbPath) {
@@ -131,24 +144,30 @@ function readMessages(dbPath) {
   }
 }
 
-if (!fs.existsSync(databasePath)) {
+function checkMount() {
+  if (fs.existsSync(databasePath)) return;
   const dir = path.dirname(databasePath);
   if (fs.existsSync(dir)) {
-    fail(`${databasePath} is not visible. The folder is mounted but empty: give your Docker app Full Disk Access in System Settings → Privacy & Security, then restart it.`);
+    throw new SyncError(`${databasePath} is not visible. The folder is mounted but empty: give your Docker app Full Disk Access in System Settings → Privacy & Security, then restart it.`);
   }
-  fail(`${dir} is not mounted. Add messages=/Users/<you>/Library/Messages to .devcontainer/mounts.local, run .devcontainer/generate-compose-override.sh on the Mac, and recreate the containers.`);
+  throw new SyncError(`${dir} is not mounted. Add messages=/Users/<you>/Library/Messages to .devcontainer/mounts.local, run .devcontainer/generate-compose-override.sh on the Mac, and recreate the containers.`);
 }
 
-let tmp;
+let output;
+let tmpDir;
 try {
-  tmp = copyDatabase();
-  const entries = readMessages(tmp.copy);
-  console.log(JSON.stringify({
+  checkMount();
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'apple-messages-'));
+  const entries = readMessages(copyDatabase(tmpDir));
+  output = {
     entries,
     metadata: { synced: entries.length, days: daysToSync, sync_time: new Date().toISOString() }
-  }));
+  };
 } catch (error) {
-  fail(`Could not read ${databasePath}: ${error.message}`);
+  const message = error instanceof SyncError ? error.message : `Could not read ${databasePath}: ${error.message}`;
+  output = { entries: [], error: message };
 } finally {
-  if (tmp) fs.rmSync(tmp.dir, { recursive: true, force: true });
+  // Always remove the private copy of the Messages database.
+  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
 }
+console.log(JSON.stringify(output));
