@@ -2792,7 +2792,7 @@ Contents:
       ? `<nav aria-label="breadcrumb"><ol class="breadcrumb">${breadcrumbHtml}</ol></nav>`
       : '',
     content: contentHtml,
-    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents'),
+    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents', urlPath, getConsoleConfig().enabled),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript: dirInlineScript,
   });
@@ -3057,7 +3057,7 @@ async function renderToml(filePath, urlPath) {
 
           <!-- Chat column (order-1 on mobile so it appears first) -->
           <div class="col-12 col-md-5 mb-3 order-1 order-md-2">
-            ${getAIAssistantPanel('Ask me about this configuration file')}
+            ${getAIAssistantPanel('Ask me about this configuration file', urlPath, getConsoleConfig().enabled)}
           </div>
         </div>
       </div>
