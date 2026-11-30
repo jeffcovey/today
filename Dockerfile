@@ -18,7 +18,15 @@ RUN apk add --no-cache \
     neomutt lynx tmux \
     # Claude Code's native build on Alpine needs these, and uses the system ripgrep
     libgcc libstdc++ ripgrep \
-    cairo-dev pango-dev jpeg-dev giflib-dev librsvg-dev
+    cairo-dev pango-dev jpeg-dev giflib-dev librsvg-dev \
+    # Chromium for Puppeteer (bin/trmnl-render, the TrustedHousesitters
+    # plugin): Puppeteer's own download has no build for Linux on ARM64.
+    # Fonts so pages render text and emoji.
+    chromium nss freetype harfbuzz ttf-freefont font-noto font-noto-emoji
+
+# Use Alpine's Chromium instead of downloading Puppeteer's in npm install
+ENV PUPPETEER_SKIP_DOWNLOAD=true \
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
 
 # Claude Code CLI, for bin/today (the roles plugin's runs, and the web console).
 # Login: CLAUDE_CODE_OAUTH_TOKEN in .env, a one-year token from

@@ -106,6 +106,7 @@ import { CANCELLED_CHECKBOX_ATTRS, enableTaskCheckboxes, isCancelledTaskLine, ma
 import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
 import { warmRequestAllowed, WARM_TOKEN_HEADER } from './cache-warm-auth.js';
+import { configuredToken, trmnlImagePath, trmnlTokenMatches, TRMNL_ROUTE } from './trmnl-image.js';
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
@@ -487,6 +488,19 @@ app.get("/auth/logout", (req,res) => req.session.destroy(() => res.redirect("/au
 
 const authMiddleware = sessionAuth;
 app.use('/static', express.static(path.join(__dirname, 'web', 'public'), { maxAge: '1d' }));
+
+// The TRMNL image (src/trmnl-image.js): no login, because TRMNL can't log in,
+// so the token in the path is the key. Anything else gets a plain 404.
+app.get(TRMNL_ROUTE, (req, res) => {
+  if (!trmnlTokenMatches(req.params.token, configuredToken())) {
+    return res.status(404).type('text/plain').send('Not found');
+  }
+  res.set('Cache-Control', 'no-cache');
+  // dotfiles: the image is under .data/, which sendFile refuses by default
+  res.sendFile(trmnlImagePath(path.join(__dirname, '..')), { dotfiles: 'allow' }, (error) => {
+    if (error && !res.headersSent) res.status(404).type('text/plain').send('Not found');
+  });
+});
 
 // The chosen palette, as a stylesheet. Public, like /static, because the
 // login page wears it too.

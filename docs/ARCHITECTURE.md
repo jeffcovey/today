@@ -382,6 +382,16 @@ The primary user interface is the CLI in `bin/`. Important entry points include:
 | `POST` | `/inbox/upload` | `X-API-Key` or `api_key` | Upload plain text or JSON content into `vault/inbox/` |
 | `GET` | `/inbox/list` | `X-API-Key` or `api_key` | List uploaded inbox markdown files |
 
+### TRMNL image
+
+A [TRMNL](https://usetrmnl.com) e-ink display can show a vault page, by default `/now`. TRMNL's servers only fetch public addresses and can't log in, so the page isn't served to them directly:
+
+- `bin/trmnl-render`, a built-in scheduler job every 10 minutes, opens `/now?embed&zoom=150` in headless Chromium (logging in with `WEB_PASSWORD` as a Bearer token, sent only to the web server) and saves an 800×480 screenshot to `.data/trmnl/now.png`. `TRMNL_IMAGE_PAGE`, `TRMNL_IMAGE_WIDTH`, `TRMNL_IMAGE_HEIGHT` and `TRMNL_IMAGE_ZOOM` in `.env` change the page, size and zoom.
+- The web server serves that file without a login at `GET /trmnl/<TRMNL_IMAGE_TOKEN>/now.png`, and answers 404 to any other token (`src/trmnl-image.js`).
+- Both do nothing until `.env` has a `TRMNL_IMAGE_TOKEN` of at least 24 characters: `npx dotenvx set TRMNL_IMAGE_TOKEN "$(openssl rand -hex 24)"`.
+
+Expose only `/trmnl/` publicly (for example on a Tailscale Funnel node) and give TRMNL's image-URL plugin the full address. The token is the only protection, so treat the URL as a secret, and change the token to revoke it.
+
 ### MCP server
 
 `src/mcp-server.js` exposes tools, resources and prompts for Model Context Protocol clients so IDE or agent workflows can interact with Today using the same underlying runtime. It is served two ways:
