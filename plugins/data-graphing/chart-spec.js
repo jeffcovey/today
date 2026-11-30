@@ -168,6 +168,7 @@ export function chartKind({ chartType }) {
  * period still under way is incomplete; amounts can be totalled.
  */
 export function isAdditive({ source, metric }) {
+  if (source === 'finance') return metric !== 'Debt';
   return source !== 'health' || !HEALTH_READINGS.has(metric);
 }
 
@@ -187,16 +188,18 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
   let start = windowStart(today, timePeriod);
   let skippedPartial = false;
 
-  if (monthly) {
+  if (monthly && !start.endsWith('-01')) {
     // A window starting mid-month covers only part of its first month; that
     // month's total is not comparable with the rest, so it starts a month on.
-    if (!start.endsWith('-01')) {
-      const d = new Date(toUtc(start));
-      d.setUTCDate(1);
+    // A monthly reading is taken at month's end, inside the window, so a
+    // chart of readings keeps that month.
+    const d = new Date(toUtc(start));
+    d.setUTCDate(1);
+    if (datasets.every(ds => ds.additive ?? additive)) {
       d.setUTCMonth(d.getUTCMonth() + 1);
-      start = toIso(d.getTime());
       skippedPartial = true;
     }
+    start = toIso(d.getTime());
   }
 
   const currentPeriod = monthly ? today.slice(0, 7) : today;
