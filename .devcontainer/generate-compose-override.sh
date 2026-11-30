@@ -58,7 +58,10 @@ while IFS= read -r line || [ -n "$line" ]; do
     [ -z "$target" ] || [ -z "$source" ] && continue
 
     # Check if source exists on host
-    if [ -e "$source" ]; then
+    if [ -e "$source" ] && [ "$target" = "messages" ]; then
+        echo "      - \"$source:/host/messages:ro\"" >> "$OVERRIDE_FILE"
+        echo "  ✅ $target -> $source (read-only)"
+    elif [ -e "$source" ]; then
         echo "      - \"$source:/workspaces/today/$target:cached\"" >> "$OVERRIDE_FILE"
         echo "  ✅ $target -> $source"
     else
@@ -68,11 +71,13 @@ done < "$MOUNTS_FILE"
 
 echo "Override file generated: $OVERRIDE_FILE"
 
-# Find the vault mount (if any) and generate the root-level override so the
-# Mac local-deployment compose services (scheduler, vault-web, etc.) bind the
-# same real vault directory as the devcontainer instead of whatever is at
-# ./vault on the project path.
+# Find the vault and Messages mounts (if any) and generate the root-level
+# override so the Mac local-deployment compose services (scheduler,
+# vault-web, etc.) bind the same real vault directory as the devcontainer
+# instead of whatever is at ./vault on the project path, and so the
+# apple-messages plugin can read ~/Library/Messages at /host/messages.
 VAULT_SRC=""
+MESSAGES_SRC=""
 while IFS= read -r line || [ -n "$line" ]; do
     [[ "$line" =~ ^#.*$ ]] && continue
     [[ -z "$line" ]] && continue
@@ -82,43 +87,49 @@ while IFS= read -r line || [ -n "$line" ]; do
     source="$(echo "$source" | xargs)"
     if [ "$target" = "vault" ] && [ -e "$source" ]; then
         VAULT_SRC="$source"
-        break
+    elif [ "$target" = "messages" ] && [ -e "$source" ]; then
+        MESSAGES_SRC="$source"
     fi
 done < "$MOUNTS_FILE"
 
-if [ -n "$VAULT_SRC" ]; then
-    cat > "$ROOT_OVERRIDE_FILE" << EOF
+if [ -n "$VAULT_SRC" ] || [ -n "$MESSAGES_SRC" ]; then
+    # Prints the volume lines for one service; Messages only goes to the
+    # services that run plugin syncs.
+    service_volumes() {
+        echo "  $1:"
+        echo "    volumes:"
+        [ -n "$VAULT_SRC" ] && echo "      - \"$VAULT_SRC:/app/vault:cached\""
+        if [ -n "$MESSAGES_SRC" ] && [ "$2" = "sync" ]; then
+            echo "      - \"$MESSAGES_SRC:/host/messages:ro\""
+        fi
+        return 0
+    }
+
+    {
+        cat << 'EOF'
 # Auto-generated from .devcontainer/mounts.local - do not edit manually.
 #
 # Overrides the vault bind mount for services that need vault access so they
 # point at the real host vault directory (from mounts.local) instead of
 # whatever the root docker-compose.yml would resolve ./vault to. Without this
 # override, bin/deploy <local-name> would run against a stale or empty
-# ./vault directory on the host filesystem.
+# ./vault directory on the host filesystem. A `messages` entry is mounted
+# read-only at /host/messages for the apple-messages plugin.
 services:
-  today:
-    volumes:
-      - "$VAULT_SRC:/app/vault:cached"
-  scheduler:
-    volumes:
-      - "$VAULT_SRC:/app/vault:cached"
-  vault-web:
-    volumes:
-      - "$VAULT_SRC:/app/vault:cached"
-  vault-watcher:
-    volumes:
-      - "$VAULT_SRC:/app/vault:cached"
-  inbox-api:
-    volumes:
-      - "$VAULT_SRC:/app/vault:cached"
-  unison-sync:
-    volumes:
-      - "$VAULT_SRC:/app/vault:cached"
 EOF
-    echo "Root override file generated: $ROOT_OVERRIDE_FILE (vault -> $VAULT_SRC)"
+        service_volumes today sync
+        service_volumes scheduler sync
+        service_volumes vault-web sync
+        if [ -n "$VAULT_SRC" ]; then
+            service_volumes vault-watcher
+            service_volumes inbox-api
+            service_volumes unison-sync
+        fi
+    } > "$ROOT_OVERRIDE_FILE"
+    echo "Root override file generated: $ROOT_OVERRIDE_FILE (vault -> ${VAULT_SRC:-none}, messages -> ${MESSAGES_SRC:-none})"
 else
-    # No vault mount configured in mounts.local — remove any stale root
-    # override so compose falls back to the default ./vault behavior.
+    # No vault or Messages mount configured in mounts.local — remove any
+    # stale root override so compose falls back to the default behavior.
     rm -f "$ROOT_OVERRIDE_FILE"
 fi
 
