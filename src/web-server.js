@@ -6340,7 +6340,7 @@ app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res
 
   // If tmux is running: reuse the named window or open a new one, then attach.
   // If no tmux session exists: create one so the session persists on reconnect.
-  const command = `if tmux has-session 2>/dev/null; then tmux list-windows -F '#{window_name}' | grep -qxF ${winQ} || tmux new-window -n ${winQ} 'claude'; tmux select-window -t :${winQ} 2>/dev/null; tmux attach; else tmux new-session -d -n ${winQ} 'claude' && tmux attach; fi`;
+  const command = `if tmux has-session 2>/dev/null; then tmux list-windows -F '#{window_name}' | grep -qxF ${winQ} || tmux new-window -n ${winQ} 'claude --remote-control'; tmux select-window -t :${winQ} 2>/dev/null; tmux attach; else tmux new-session -d -n ${winQ} 'claude --remote-control' && tmux attach; fi`;
 
   res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
 });
