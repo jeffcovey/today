@@ -689,9 +689,9 @@ function getBreadcrumb(filePath) {
 
 // Helper to get AI assistant chat panel
 function getAIAssistantPanel(placeholderText = 'Ask me anything...', urlPath = '', consoleEnabled = false) {
-  const urlPathAttr = urlPath ? ` data-url-path="${urlPath.replace(/"/g, '&quot;')}"` : '';
+  const urlPathAttr = urlPath ? ` data-url-path="${urlPath.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
   const sessionToggleBtn = (urlPath && consoleEnabled)
-    ? `\n        <button class="btn btn-sm btn-outline-light ms-2 py-0 px-2" id="claudeSessionToggleBtn" onclick="toggleClaudeSessionMode()" title="Talk about this page with a Claude Code session"><i class="fas fa-terminal me-1"></i><span class="claude-session-toggle-label">Claude&nbsp;Session</span></button>`
+    ? `\n        <button class="btn btn-sm btn-outline-light ms-2 py-0 px-2" id="claudeSessionToggleBtn" onclick="event.stopPropagation();toggleClaudeSessionMode()" title="Talk about this page with a Claude Code session"><i class="fas fa-terminal me-1"></i><span class="claude-session-toggle-label">Claude&nbsp;Session</span></button>`
     : '';
   return `
     <div class="ai-assistant-wrapper" id="aiAssistantWrapper"${urlPathAttr}>
@@ -6325,22 +6325,24 @@ app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res
   const { urlPath } = req.body || {};
   if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
 
-  // Derive a stable window name from the page path, e.g. "projects/my-file.md" → "page-projects-my-file"
+  // Stable window name: human-readable prefix + 8-char hash avoids collisions between
+  // paths that share their first N characters or differ only in directory depth.
+  const hash = crypto.createHash('sha256').update(urlPath).digest('hex').slice(0, 8);
   const baseName = urlPath
     .replace(/^\/+/, '')
     .replace(/\.[^./]+$/, '')
     .replace(/[^a-zA-Z0-9_-]/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
-    .slice(0, 30);
-  const windowName = `page-${baseName || 'doc'}`;
+    .slice(0, 20);
+  const windowName = `page-${baseName || 'doc'}-${hash}`;
   const winQ = shellQuote(windowName);
 
-  // If a tmux window with this name already exists, select and attach to it.
-  // Otherwise create a new window running `claude` and then attach.
-  const command = `if tmux has-session 2>/dev/null; then tmux list-windows -F '#{window_name}' | grep -qxF ${winQ} || tmux new-window -n ${winQ} 'claude'; tmux select-window -t :${winQ} 2>/dev/null; tmux attach; else claude; fi`;
+  // If tmux is running: reuse the named window or open a new one, then attach.
+  // If no tmux session exists: create one so the session persists on reconnect.
+  const command = `if tmux has-session 2>/dev/null; then tmux list-windows -F '#{window_name}' | grep -qxF ${winQ} || tmux new-window -n ${winQ} 'claude'; tmux select-window -t :${winQ} 2>/dev/null; tmux attach; else tmux new-session -d -n ${winQ} 'claude' && tmux attach; fi`;
 
-  res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1` });
+  res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
 });
 
 app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
@@ -6352,6 +6354,10 @@ app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   const launchToken = typeof req.query.launch === 'string' && /^[0-9a-f]{48}$/.test(req.query.launch) ? req.query.launch : '';
   const commandAttr = launchToken ? ` data-launch="${launchToken}"` : '';
   const isFrame = req.query.frame === '1';
+  // In frame mode, pass the originating page path so reconnect can fetch a fresh launch token.
+  const rawPage = isFrame && typeof req.query.page === 'string' ? req.query.page : '';
+  const safePage = /^[a-zA-Z0-9/_.-]+$/.test(rawPage) ? rawPage : '';
+  const pageUrlAttr = safePage ? ` data-page-url="${safePage.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
   res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6371,7 +6377,7 @@ app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   <script src="${CONSOLE_PATH}/vendor/xterm/lib/xterm.js"></script>
   <script src="${CONSOLE_PATH}/vendor/addon-fit/lib/addon-fit.js"></script>
   <script src="${CONSOLE_PATH}/vendor/addon-web-links/lib/addon-web-links.js"></script>
-  <script src="/static/js/console.js?v=${STATIC_VERSION}" data-socket-path="${CONSOLE_SOCKET_PATH}"${commandAttr}></script>
+  <script src="/static/js/console.js?v=${STATIC_VERSION}" data-socket-path="${CONSOLE_SOCKET_PATH}"${commandAttr}${pageUrlAttr}></script>
   ${pageScripts}
 </body>
 </html>`);

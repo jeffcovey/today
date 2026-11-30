@@ -456,6 +456,7 @@ let _claudeSessionActive = false;
 function initClaudeSessionToggle() {
   const wrapper = document.getElementById('aiAssistantWrapper');
   if (!wrapper || !wrapper.dataset.urlPath) return;
+  if (!document.getElementById('claudeSessionToggleBtn')) return;
   if (localStorage.getItem('claudeSessionMode_' + wrapper.dataset.urlPath) === 'true') {
     _claudeSessionActive = true;
     _applyClaudeSessionMode(true);
@@ -496,6 +497,8 @@ function toggleClaudeSessionMode() {
   _applyClaudeSessionMode(newActive);
 }
 
+let _claudeSessionLaunching = false;
+
 async function _ensureClaudeSession() {
   const wrapper = document.getElementById('aiAssistantWrapper');
   if (!wrapper || !wrapper.dataset.urlPath) return;
@@ -508,6 +511,8 @@ async function _ensureClaudeSession() {
     iframe.classList.remove('d-none');
     return;
   }
+  if (_claudeSessionLaunching) return;
+  _claudeSessionLaunching = true;
   try {
     const resp = await fetch('/api/claude-session/launch', {
       method: 'POST',
@@ -522,6 +527,8 @@ async function _ensureClaudeSession() {
     if (loading) loading.classList.add('d-none');
   } catch (err) {
     if (loading) loading.innerHTML = '<i class="fas fa-exclamation-triangle me-2 text-warning"></i>Could not start session: ' + err.message;
+  } finally {
+    _claudeSessionLaunching = false;
   }
 }
 

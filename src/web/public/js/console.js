@@ -12,6 +12,8 @@
   // reloading gets the plain configured shell, which reattaches to tmux.
   let launchToken = document.currentScript && document.currentScript.dataset.launch;
   if (launchToken) history.replaceState(null, '', location.pathname);
+  // Page sessions store their path so reconnect can fetch a fresh launch token.
+  const pageUrl = (document.currentScript && document.currentScript.dataset.pageUrl) || '';
 
   // xterm.js has one set of these for both modes, and it can't read well on both.
   // minimumContrastRatio would be simpler, but it greys out reverse-video text.
@@ -132,8 +134,26 @@
     }
   });
   term.onResize(({ cols, rows }) => sendJson({ type: 'resize', cols, rows }));
-  reconnectBtn.addEventListener('click', () => {
-    if (socket === null) connect();
+  reconnectBtn.addEventListener('click', async () => {
+    if (socket !== null) { term.focus(); return; }
+    if (pageUrl) {
+      setStatus('Getting session…', false);
+      try {
+        const resp = await fetch('/api/claude-session/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urlPath: pageUrl })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || resp.statusText);
+        const freshUrl = new URL(data.url, location.href);
+        launchToken = freshUrl.searchParams.get('launch');
+      } catch (err) {
+        setStatus('Could not reconnect: ' + err.message, true);
+        return;
+      }
+    }
+    connect();
     term.focus();
   });
 
