@@ -106,7 +106,7 @@ import { CANCELLED_CHECKBOX_ATTRS, enableTaskCheckboxes, isCancelledTaskLine, ma
 import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
 import { warmRequestAllowed, WARM_TOKEN_HEADER } from './cache-warm-auth.js';
-import { configuredToken, trmnlImagePath, trmnlTokenMatches, TRMNL_ROUTE } from './trmnl-image.js';
+import { configuredToken as trmnlToken, trmnlTarget, TRMNL_PREFIX } from './trmnl-access.js';
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
@@ -430,6 +430,8 @@ const validPassword = getOrCreatePassword();
 // headers. Shared with the console's WebSocket upgrade.
 function isAuthenticatedRequest(req) {
   if (req.session && req.session.authenticated) return true;
+  // Set only by the /trmnl handler below, for a GET or HEAD with the token
+  if (req.trmnlAuthorized && (req.method === 'GET' || req.method === 'HEAD')) return true;
   const authHeader = req.headers.authorization;
   return Boolean(authHeader && authHeader.startsWith('Bearer ') && authHeader.slice(7) === validPassword);
 }
@@ -489,17 +491,15 @@ app.get("/auth/logout", (req,res) => req.session.destroy(() => res.redirect("/au
 const authMiddleware = sessionAuth;
 app.use('/static', express.static(path.join(__dirname, 'web', 'public'), { maxAge: '1d' }));
 
-// The TRMNL image (src/trmnl-image.js): no login, because TRMNL can't log in,
-// so the token in the path is the key. Anything else gets a plain 404.
-app.get(TRMNL_ROUTE, (req, res) => {
-  if (!trmnlTokenMatches(req.params.token, configuredToken())) {
-    return res.status(404).type('text/plain').send('Not found');
-  }
-  res.set('Cache-Control', 'no-cache');
-  // dotfiles: the image is under .data/, which sendFile refuses by default
-  res.sendFile(trmnlImagePath(path.join(__dirname, '..')), { dotfiles: 'allow' }, (error) => {
-    if (error && !res.headersSent) res.status(404).type('text/plain').send('Not found');
-  });
+// TRMNL can't log in, so /trmnl/<TRMNL_TOKEN>/<path> serves /<path> read-only
+// (src/trmnl-access.js). Anything else under /trmnl/ is a 404.
+app.use(TRMNL_PREFIX, (req, res, next) => {
+  const target = trmnlTarget(req.method, req.url, trmnlToken());
+  if (!target) return res.status(404).type('text/plain').send('Not found');
+  req.url = target;
+  req.originalUrl = target;
+  req.trmnlAuthorized = true;
+  app.handle(req, res, next);
 });
 
 // The chosen palette, as a stylesheet. Public, like /static, because the

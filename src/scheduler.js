@@ -55,13 +55,6 @@ const MAINTENANCE_JOBS = [
     schedule: '*/15 * * * *',
     command: 'bin/tasks-nightly',
     description: 'Archive completed tasks and re-sort the task files'
-  },
-  {
-    name: 'trmnl-render',
-    // A no-op unless TRMNL_IMAGE_TOKEN is set in .env (src/trmnl-image.js).
-    schedule: '*/10 * * * *',
-    command: 'bin/trmnl-render',
-    description: 'Render the TRMNL image of /now'
   }
 ];
 
