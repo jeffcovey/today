@@ -450,6 +450,81 @@ function updateToggleIcon() {
   }
 }
 
+// Claude Session mode: embed a Claude Code terminal in the AI panel
+let _claudeSessionActive = false;
+
+function initClaudeSessionToggle() {
+  const wrapper = document.getElementById('aiAssistantWrapper');
+  if (!wrapper || !wrapper.dataset.urlPath) return;
+  if (localStorage.getItem('claudeSessionMode_' + wrapper.dataset.urlPath) === 'true') {
+    _claudeSessionActive = true;
+    _applyClaudeSessionMode(true);
+  }
+}
+
+function _applyClaudeSessionMode(active) {
+  _claudeSessionActive = active;
+  const chatContainer = document.getElementById('chatContainer');
+  const sessionContainer = document.getElementById('claudeSessionContainer');
+  const btn = document.getElementById('claudeSessionToggleBtn');
+  if (!chatContainer || !sessionContainer) return;
+  if (active) {
+    chatContainer.classList.add('d-none');
+    sessionContainer.classList.remove('d-none');
+    if (btn) {
+      btn.querySelector('i').className = 'fas fa-comment-dots me-1';
+      btn.querySelector('.claude-session-toggle-label').textContent = 'AI Chat';
+      btn.title = 'Switch back to AI chat';
+    }
+    _ensureClaudeSession();
+  } else {
+    chatContainer.classList.remove('d-none');
+    sessionContainer.classList.add('d-none');
+    if (btn) {
+      btn.querySelector('i').className = 'fas fa-terminal me-1';
+      btn.querySelector('.claude-session-toggle-label').innerHTML = 'Claude&nbsp;Session';
+      btn.title = 'Talk about this page with a Claude Code session';
+    }
+  }
+}
+
+function toggleClaudeSessionMode() {
+  const wrapper = document.getElementById('aiAssistantWrapper');
+  if (!wrapper || !wrapper.dataset.urlPath) return;
+  const newActive = !_claudeSessionActive;
+  localStorage.setItem('claudeSessionMode_' + wrapper.dataset.urlPath, newActive);
+  _applyClaudeSessionMode(newActive);
+}
+
+async function _ensureClaudeSession() {
+  const wrapper = document.getElementById('aiAssistantWrapper');
+  if (!wrapper || !wrapper.dataset.urlPath) return;
+  const urlPath = wrapper.dataset.urlPath;
+  const iframe = document.getElementById('claudeSessionIframe');
+  const loading = document.getElementById('claudeSessionLoading');
+  if (!iframe) return;
+  if (iframe.dataset.launched) {
+    if (loading) loading.classList.add('d-none');
+    iframe.classList.remove('d-none');
+    return;
+  }
+  try {
+    const resp = await fetch('/api/claude-session/launch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urlPath })
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || resp.statusText);
+    iframe.src = data.url;
+    iframe.dataset.launched = '1';
+    iframe.classList.remove('d-none');
+    if (loading) loading.classList.add('d-none');
+  } catch (err) {
+    if (loading) loading.innerHTML = '<i class="fas fa-exclamation-triangle me-2 text-warning"></i>Could not start session: ' + err.message;
+  }
+}
+
 // Handle resize events
 let resizeTimeout;
 window.addEventListener('resize', () => {
@@ -1166,6 +1241,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initializeTimerCards();
   initializeTextSize();
   initializeAIAssistant();
+  initClaudeSessionToggle();
   restoreCollapseStates();
   initializeLoadingSpinner();
 

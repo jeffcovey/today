@@ -281,7 +281,7 @@ const CACHE_MAX_SIZE = 100; // Maximum number of cached files
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour TTL for cache entries
 // Bump when rendered HTML or the head bootstrap changes.
 // 2: the head gained the <link> to /theme.css.
-const HTML_CACHE_RENDER_VERSION = 2;
+const HTML_CACHE_RENDER_VERSION = 3;
 
 // Disk-based HTML cache (persists across server restarts)
 const DISK_CACHE_DIR = path.join(__dirname, '..', '.data', 'html-cache');
@@ -688,18 +688,22 @@ function getBreadcrumb(filePath) {
 }
 
 // Helper to get AI assistant chat panel
-function getAIAssistantPanel(placeholderText = 'Ask me anything...') {
+function getAIAssistantPanel(placeholderText = 'Ask me anything...', urlPath = '', consoleEnabled = false) {
+  const urlPathAttr = urlPath ? ` data-url-path="${urlPath.replace(/"/g, '&quot;')}"` : '';
+  const sessionToggleBtn = (urlPath && consoleEnabled)
+    ? `\n        <button class="btn btn-sm btn-outline-light ms-2 py-0 px-2" id="claudeSessionToggleBtn" onclick="toggleClaudeSessionMode()" title="Talk about this page with a Claude Code session"><i class="fas fa-terminal me-1"></i><span class="claude-session-toggle-label">Claude&nbsp;Session</span></button>`
+    : '';
   return `
-    <div class="ai-assistant-wrapper" id="aiAssistantWrapper">
+    <div class="ai-assistant-wrapper" id="aiAssistantWrapper"${urlPathAttr}>
     <div class="card shadow-sm">
       <div class="card-header bg-primary d-flex align-items-center" id="aiAssistantHeader">
         <i class="fas fa-robot me-2"></i>
-        <span>AI Assistant</span>
+        <span>AI Assistant</span>${sessionToggleBtn}
         <button class="toggle-btn desktop-only ms-auto" onclick="toggleAIAssistant()" title="Collapse">
           <i class="fas fa-chevron-right" id="toggleIcon"></i>
         </button>
       </div>
-      <div class="chat-container">
+      <div class="chat-container" id="chatContainer">
         <div class="chat-messages" id="chatMessages">
           <div class="text-center text-muted p-3">
             <small>${placeholderText}</small>
@@ -718,6 +722,12 @@ function getAIAssistantPanel(placeholderText = 'Ask me anything...') {
             </button>
           </div>
         </div>
+      </div>
+      <div class="claude-session-container d-none" id="claudeSessionContainer">
+        <div class="claude-session-loading" id="claudeSessionLoading">
+          <i class="fas fa-spinner fa-spin me-2"></i>Starting Claude session…
+        </div>
+        <iframe id="claudeSessionIframe" class="claude-session-iframe d-none" src="" allow="same-origin" title="Claude Code session"></iframe>
       </div>
     </div>
     </div>`;
@@ -6046,7 +6056,7 @@ ${cleanContent}
     toc: toc ? `<div class="mt-2 pt-2 border-top">${toc}</div>` : '',
     properties: renderProperties(properties),
     content: htmlContent,
-    aiPanel: getAIAssistantPanel('Start a conversation about this document'),
+    aiPanel: getAIAssistantPanel('Start a conversation about this document', urlPath, getConsoleConfig().enabled),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript,
   });
@@ -6306,6 +6316,33 @@ app.post(`${CONSOLE_PATH}/launch`, authMiddleware, express.json(), (req, res) =>
   res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}` });
 });
 
+// Launch (or reattach to) a named Claude Code session for a specific vault page.
+// Checks for an existing tmux window by name; creates one with `claude` if absent.
+app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res) => {
+  if (!getConsoleConfig().enabled) return res.status(404).json({ error: 'The console is switched off.' });
+  if (!originMatchesHost(req)) return res.status(403).json({ error: 'Forbidden' });
+
+  const { urlPath } = req.body || {};
+  if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
+
+  // Derive a stable window name from the page path, e.g. "projects/my-file.md" → "page-projects-my-file"
+  const baseName = urlPath
+    .replace(/^\/+/, '')
+    .replace(/\.[^./]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 30);
+  const windowName = `page-${baseName || 'doc'}`;
+  const winQ = shellQuote(windowName);
+
+  // If a tmux window with this name already exists, select and attach to it.
+  // Otherwise create a new window running `claude` and then attach.
+  const command = `if tmux has-session 2>/dev/null; then tmux list-windows -F '#{window_name}' | grep -qxF ${winQ} || tmux new-window -n ${winQ} 'claude'; tmux select-window -t :${winQ} 2>/dev/null; tmux attach; else claude; fi`;
+
+  res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1` });
+});
+
 app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   if (!getConsoleConfig().enabled) {
     res.status(404).send(await renderError(404,
@@ -6314,6 +6351,7 @@ app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   }
   const launchToken = typeof req.query.launch === 'string' && /^[0-9a-f]{48}$/.test(req.query.launch) ? req.query.launch : '';
   const commandAttr = launchToken ? ` data-launch="${launchToken}"` : '';
+  const isFrame = req.query.frame === '1';
   res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6321,8 +6359,8 @@ app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   ${pageStyle}
   <link href="${CONSOLE_PATH}/vendor/xterm/css/xterm.css" rel="stylesheet"/>
 </head>
-<body class="console-page">
-  ${getNavbar('Console', 'fa-terminal', { showSearch: false })}
+<body class="console-page${isFrame ? ' console-frame' : ''}">
+  ${isFrame ? '' : getNavbar('Console', 'fa-terminal', { showSearch: false })}
   <main class="console-main">
     <div id="terminal" class="console-terminal" role="region" aria-label="Terminal"></div>
     <div class="console-status">
