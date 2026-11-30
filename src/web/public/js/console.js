@@ -126,16 +126,10 @@
     });
   };
 
-  term.onData((data) => {
-    if (isOpen()) {
-      sendJson({ type: 'input', data });
-    } else if (socket === null && data === '\r') {
-      connect();
-    }
-  });
-  term.onResize(({ cols, rows }) => sendJson({ type: 'resize', cols, rows }));
-  reconnectBtn.addEventListener('click', async () => {
-    if (socket !== null) { term.focus(); return; }
+  let _reconnecting = false;
+  const reconnect = async () => {
+    if (socket !== null || _reconnecting) return;
+    _reconnecting = true;
     if (pageUrl) {
       setStatus('Getting session…', false);
       try {
@@ -150,12 +144,24 @@
         launchToken = freshUrl.searchParams.get('launch');
       } catch (err) {
         setStatus('Could not reconnect: ' + err.message, true);
+        _reconnecting = false;
         return;
       }
     }
+    _reconnecting = false;
     connect();
     term.focus();
+  };
+
+  term.onData((data) => {
+    if (isOpen()) {
+      sendJson({ type: 'input', data });
+    } else if (socket === null && data === '\r') {
+      reconnect();
+    }
   });
+  term.onResize(({ cols, rows }) => sendJson({ type: 'resize', cols, rows }));
+  reconnectBtn.addEventListener('click', () => { reconnect(); });
 
   window.addEventListener('resize', refit);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);

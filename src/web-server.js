@@ -688,6 +688,10 @@ function getBreadcrumb(filePath) {
 }
 
 // Helper to get AI assistant chat panel
+function claudeSessionEnabled() {
+  return getConsoleConfig().enabled && (getConfig('ai')?.interactive_provider || 'anthropic') === 'anthropic';
+}
+
 function getAIAssistantPanel(placeholderText = 'Ask me anything...', urlPath = '', consoleEnabled = false) {
   const urlPathAttr = urlPath ? ` data-url-path="${urlPath.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
   const sessionToggleBtn = (urlPath && consoleEnabled)
@@ -2792,7 +2796,7 @@ Contents:
       ? `<nav aria-label="breadcrumb"><ol class="breadcrumb">${breadcrumbHtml}</ol></nav>`
       : '',
     content: contentHtml,
-    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents', urlPath, getConsoleConfig().enabled),
+    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents', urlPath, claudeSessionEnabled()),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript: dirInlineScript,
   });
@@ -3057,7 +3061,7 @@ async function renderToml(filePath, urlPath) {
 
           <!-- Chat column (order-1 on mobile so it appears first) -->
           <div class="col-12 col-md-5 mb-3 order-1 order-md-2">
-            ${getAIAssistantPanel('Ask me about this configuration file', urlPath, getConsoleConfig().enabled)}
+            ${getAIAssistantPanel('Ask me about this configuration file', urlPath, claudeSessionEnabled())}
           </div>
         </div>
       </div>
@@ -6056,7 +6060,7 @@ ${cleanContent}
     toc: toc ? `<div class="mt-2 pt-2 border-top">${toc}</div>` : '',
     properties: renderProperties(properties),
     content: htmlContent,
-    aiPanel: getAIAssistantPanel('Start a conversation about this document', urlPath, getConsoleConfig().enabled),
+    aiPanel: getAIAssistantPanel('Start a conversation about this document', urlPath, claudeSessionEnabled()),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript,
   });
@@ -6317,15 +6321,20 @@ app.post(`${CONSOLE_PATH}/launch`, authMiddleware, express.json(), (req, res) =>
 });
 
 // Launch (or reattach to) a named Claude Code session for a specific vault page.
-// Checks for an existing tmux window by name; creates one with `claude` if absent.
+// Each page gets its own dedicated tmux session so attaching from one page never
+// changes another page's current window.
 app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res) => {
   if (!getConsoleConfig().enabled) return res.status(404).json({ error: 'The console is switched off.' });
   if (!originMatchesHost(req)) return res.status(403).json({ error: 'Forbidden' });
+  const interactiveProvider = getConfig('ai')?.interactive_provider || 'anthropic';
+  if (interactiveProvider !== 'anthropic') {
+    return res.status(400).json({ error: 'Claude Code sessions require the Anthropic provider.' });
+  }
 
   const { urlPath } = req.body || {};
   if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
 
-  // Stable window name: human-readable prefix + 8-char hash avoids collisions between
+  // Stable session name: human-readable prefix + 8-char hash avoids collisions between
   // paths that share their first N characters or differ only in directory depth.
   const hash = crypto.createHash('sha256').update(urlPath).digest('hex').slice(0, 8);
   const baseName = urlPath
@@ -6335,14 +6344,13 @@ app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 20);
-  const windowName = `page-${baseName || 'doc'}-${hash}`;
-  const winQ = shellQuote(windowName);
+  const sessionName = `page-${baseName || 'doc'}-${hash}`;
+  const sessQ = shellQuote(sessionName);
 
-  // If tmux is running: reuse the named window or open a new one, then attach.
-  // If no tmux session exists: create one so the session persists on reconnect.
-  // bin/today --no-sync provides full context and launches claude --remote-control internally.
+  // Each page gets its own tmux session so its current-window selection is never
+  // shared with another page's terminal.
   const todayCommand = `bin/today --no-sync ${shellQuote(`I'm looking at the page /${urlPath.replace(/^\/+/, '')}`)}`;
-  const command = `if tmux has-session 2>/dev/null; then tmux list-windows -F '#{window_name}' | grep -qxF ${winQ} || tmux new-window -n ${winQ} ${shellQuote(todayCommand)}; tmux select-window -t :${winQ} 2>/dev/null; tmux attach; else tmux new-session -d -n ${winQ} ${shellQuote(todayCommand)} && tmux attach; fi`;
+  const command = `if tmux has-session -t ${sessQ} 2>/dev/null; then tmux attach-session -t ${sessQ}; else tmux new-session -d -s ${sessQ} -n ${sessQ} ${shellQuote(todayCommand)} && tmux attach-session -t ${sessQ}; fi`;
 
   res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
 });
@@ -6358,8 +6366,7 @@ app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   const isFrame = req.query.frame === '1';
   // In frame mode, pass the originating page path so reconnect can fetch a fresh launch token.
   const rawPage = isFrame && typeof req.query.page === 'string' ? req.query.page : '';
-  const safePage = /^[a-zA-Z0-9/_.-]+$/.test(rawPage) ? rawPage : '';
-  const pageUrlAttr = safePage ? ` data-page-url="${safePage.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
+  const pageUrlAttr = rawPage ? ` data-page-url="${rawPage.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
   res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
