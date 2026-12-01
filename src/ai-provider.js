@@ -748,9 +748,9 @@ export function getInteractiveModel() {
   if (config.ai?.interactive_model) return config.ai.interactive_model;
   // Map anthropic-api to anthropic for DEFAULT_MODELS lookup
   const providerKey = interactiveProvider === 'anthropic-api' ? 'anthropic' : interactiveProvider;
-  // The Claude CLI ('anthropic') takes an alias and resolves it to its current
-  // default model. The API ('anthropic-api') needs a full model ID.
-  if (interactiveProvider === 'anthropic') return 'sonnet';
+  // For the Claude CLI, return null so the caller omits --model and the CLI
+  // picks its own current default instead of being pinned to a specific version.
+  if (interactiveProvider === 'anthropic') return null;
   return DEFAULT_MODELS[providerKey] || DEFAULT_MODELS.anthropic;
 }
 

@@ -551,7 +551,7 @@ ${contextSection}`;
         fs.writeFileSync(promptFile, prompt);
         const userMessage = directRequest || 'What should I focus on right now?';
         try {
-          const result = spawnSync(claudeBinary, ['--model', model, '--print', '--dangerously-skip-permissions', '--append-system-prompt-file', promptFile, userMessage], {
+          const result = spawnSync(claudeBinary, [...(model ? ['--model', model] : []), '--print', '--dangerously-skip-permissions', '--append-system-prompt-file', promptFile, userMessage], {
             stdio: quiet ? ['pipe', 'pipe', 'pipe'] : 'inherit',
             timeout: 600000, // 10 minutes in milliseconds
             // The claude CLI refuses --dangerously-skip-permissions under root unless
@@ -605,7 +605,7 @@ ${contextSection}`;
       fs.writeFileSync(promptFile, prompt);
       const userMessage = directRequest || 'What should I focus on right now?';
       try {
-        const claudeResult = spawnSync(claudeBinary, ['--model', model, '--remote-control', '--append-system-prompt-file', promptFile, userMessage], { stdio: 'inherit' });
+        const claudeResult = spawnSync(claudeBinary, [...(model ? ['--model', model] : []), '--remote-control', '--append-system-prompt-file', promptFile, userMessage], { stdio: 'inherit' });
         if (claudeResult.error) {
           console.error(`ERROR: failed to launch claude: ${claudeResult.error.message}`);
           process.exit(1);
