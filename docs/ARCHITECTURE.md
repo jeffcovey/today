@@ -382,6 +382,12 @@ The primary user interface is the CLI in `bin/`. Important entry points include:
 | `POST` | `/inbox/upload` | `X-API-Key` or `api_key` | Upload plain text or JSON content into `vault/inbox/` |
 | `GET` | `/inbox/list` | `X-API-Key` or `api_key` | List uploaded inbox markdown files |
 
+### TRMNL access
+
+[TRMNL](https://usetrmnl.com)'s servers fetch URLs but can't log in. So a `GET` or `HEAD` for `/trmnl/<TRMNL_TOKEN>/<path>` is served as `/<path>`, read-only, as if logged in (`src/trmnl-access.js`): for example `/trmnl/<token>/now?embed`, `/trmnl/<token>/tasks/today?embed` or `/trmnl/<token>/graphs/weight.svg`. Other methods, a wrong token, and the web console and login pages get a 404.
+
+It's off until `.env` has a `TRMNL_TOKEN` of at least 24 characters: `npx dotenvx set TRMNL_TOKEN "$(openssl rand -hex 24)"`. Expose only `/trmnl/` publicly (for example on a Tailscale Funnel node). The token is the only protection and gives read access to the whole vault, so treat its URLs as secrets, and change the token to revoke them.
+
 ### MCP server
 
 `src/mcp-server.js` exposes tools, resources and prompts for Model Context Protocol clients so IDE or agent workflows can interact with Today using the same underlying runtime. It is served two ways:
