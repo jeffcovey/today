@@ -1,9 +1,9 @@
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { normalizeRunTimes, latestRunSlot, decide } from '../plugins/roles/schedule.js';
+import { normalizeRunTimes, latestRunSlot, decide, isProcessAlive, MAX_RUN_MS } from '../plugins/roles/schedule.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -48,6 +48,44 @@ describe('roles schedule', () => {
     expect(decide(slot, { lastSlot: '2026-10-09 04:00', pid: 123 }, { isAlive: () => true }).action).toBe('skip');
     expect(decide(slot, { lastSlot: '2026-10-09 04:00', pid: 123 }, { isAlive: () => false }).action).toBe('start');
     expect(decide(slot, { lastSlot: '2026-10-09 04:00' }).action).toBe('start');
+  });
+});
+
+describe('a run that is no longer going', () => {
+  const slot = '2026-10-09 08:00';
+  const now = new Date('2026-10-09T12:00:00Z');
+  const startedAgo = ms => ({
+    lastSlot: '2026-10-09 04:00',
+    pid: 123,
+    startedAt: new Date(now.getTime() - ms).toISOString()
+  });
+
+  test('a run past the maximum age does not block the next, even if its PID is alive', () => {
+    const opts = { isAlive: () => true, now };
+    expect(decide(slot, startedAgo(MAX_RUN_MS - 1000), opts).action).toBe('skip');
+    expect(decide(slot, startedAgo(MAX_RUN_MS + 1000), opts).action).toBe('start');
+  });
+
+  test('isProcessAlive is true for a running process', () => {
+    expect(isProcessAlive(process.pid)).toBe(true);
+  });
+
+  (process.platform === 'linux' ? test : test.skip)('isProcessAlive is false for a zombie', async () => {
+    // The shell starts a child, then execs sleep, which never reaps it.
+    const parent = spawn('sh', ['-c', 'sh -c "exit 0" & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      const pid = Number(String(await new Promise(resolve => parent.stdout.once('data', resolve))).trim());
+      const state = () => fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()[0];
+      const deadline = Date.now() + 4000;
+      while (state() !== 'Z' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      expect(state()).toBe('Z');
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      expect(isProcessAlive(pid)).toBe(false);
+    } finally {
+      parent.kill('SIGKILL');
+    }
   });
 });
 

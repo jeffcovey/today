@@ -12,10 +12,14 @@
 #
 # Same pattern applies to `HOST_HOME` for ~/.ssh and ~/.config/claude.
 
+# Today's services set `init: true`: their main process does not reap orphaned
+# processes, which otherwise pile up as zombies.
+
 services:
   today:
     build: .
     container_name: today
+    init: true
     environment:
       - DOTENV_PRIVATE_KEY=${DOTENV_PRIVATE_KEY:-}
       - SKIP_DEP_CHECK=${SKIP_DEP_CHECK:-false}
@@ -61,6 +65,7 @@ services:
     build: .
     image: today-app:latest
     container_name: today-scheduler
+    init: true
     command: ["npx", "dotenvx", "run", "--", "node", "src/scheduler.js"]
     environment:
       - DOTENV_PRIVATE_KEY=${DOTENV_PRIVATE_KEY:-}
@@ -91,6 +96,7 @@ services:
   vault-web:
     image: today-app:latest
     container_name: today-vault-web
+    init: true
     command: ["npx", "dotenvx", "run", "--", "node", "src/web-server.js"]
     environment:
       - DOTENV_PRIVATE_KEY=${DOTENV_PRIVATE_KEY:-}
@@ -120,6 +126,7 @@ services:
   vault-watcher:
     image: today-app:latest
     container_name: today-vault-watcher
+    init: true
     command: ["npx", "dotenvx", "run", "--", "node", "src/vault-watcher.js"]
     environment:
       - DOTENV_PRIVATE_KEY=${DOTENV_PRIVATE_KEY:-}
@@ -135,6 +142,7 @@ services:
   inbox-api:
     image: today-app:latest
     container_name: today-inbox-api
+    init: true
     command: ["node", "src/inbox-api.js"]
     environment:
       - DOTENV_PRIVATE_KEY=${DOTENV_PRIVATE_KEY:-}
@@ -159,6 +167,7 @@ services:
       context: .
       dockerfile: deploy/docker/Dockerfile.unison-sync
     container_name: today-unison-sync
+    init: true
     # Run setup-ssh-keys.sh first to decrypt the deploy key from .env,
     # then start unison-sync. Both run under dotenvx so encrypted env
     # vars (DO_DEPLOY_KEY_PRIVATE, DO_DROPLET_IP, etc.) are available.

@@ -5,6 +5,8 @@
  * order as a plain string.
  */
 
+import fs from 'fs';
+
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 function toMinutes(time) {
@@ -58,17 +60,45 @@ export function latestRunSlot(now, runTimes, timeZone) {
   return `${yesterday} ${times[times.length - 1]}`;
 }
 
-/** Whether a process with this PID is still running. */
+/**
+ * A run older than this no longer holds up the next one, whatever its PID
+ * says (the PID may since have been reused). bin/today stops the AI session
+ * after 10 minutes, so a real run ends well before this.
+ */
+export const MAX_RUN_MS = 60 * 60 * 1000;
+
+/**
+ * Whether a PID is a zombie: exited, but not reaped by its parent. A detached
+ * run stays one when the container's PID 1 does not reap orphans. False where
+ * there is no /proc (macOS).
+ */
+function isZombie(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // "pid (comm) state ..."; comm may itself contain spaces or parentheses.
+    return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a process with this PID is still running. A zombie is not. */
 export function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
   }
   try {
     process.kill(pid, 0);
-    return true;
+    return !isZombie(pid);
   } catch (error) {
     return error.code === 'EPERM';
   }
+}
+
+/** Whether the saved run started too long ago to still be going. */
+function isExpired(state, now) {
+  // An unreadable startedAt gives NaN, which never counts as expired.
+  return now.getTime() - Date.parse(state.startedAt) > MAX_RUN_MS;
 }
 
 /**
@@ -80,7 +110,7 @@ export function isProcessAlive(pid) {
  *   'skip'       - due, but the previous run is still going
  *   'start'      - start a run now
  */
-export function decide(slot, state, { isAlive = isProcessAlive } = {}) {
+export function decide(slot, state, { isAlive = isProcessAlive, now = new Date() } = {}) {
   if (!slot) {
     return { action: 'wait', reason: 'no valid run_times configured' };
   }
@@ -90,7 +120,7 @@ export function decide(slot, state, { isAlive = isProcessAlive } = {}) {
   if (state.lastSlot >= slot) {
     return { action: 'wait', reason: `not due (last run slot ${state.lastSlot})` };
   }
-  if (state.pid && isAlive(state.pid)) {
+  if (state.pid && !isExpired(state, now) && isAlive(state.pid)) {
     return { action: 'skip', reason: `the run started ${state.startedAt} is still going; skipped ${slot}` };
   }
   return { action: 'start', reason: `run due for ${slot}` };
