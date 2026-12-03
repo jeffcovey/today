@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+
+// Messages CLI - query synced Apple Messages
+
+import { autoDotenvx } from './lib/dotenvx-loader.js';
+autoDotenvx();
+
+import { getDatabase } from '../src/database-service.js';
+import { ensureSyncForType } from '../src/plugin-loader.js';
+import { colors } from '../src/cli-utils.js';
+import { program } from 'commander';
+
+// Phone numbers compare by their digits, ignoring a leading US country code.
+function handleKey(handle) {
+  if (!handle) return null;
+  if (handle.includes('@')) return handle.trim().toLowerCase();
+  let digits = handle.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1);
+  return digits.length >= 7 ? digits : null;
+}
+
+// Maps phone numbers and emails to names from the contacts table, if any.
+function loadContactNames(db) {
+  const names = new Map();
+  let rows = [];
+  try {
+    rows = db.prepare('SELECT full_name, primary_email, primary_phone, metadata FROM contacts').all();
+  } catch {
+    return names; // contacts plugin not enabled
+  }
+  for (const row of rows) {
+    let meta = {};
+    try { meta = JSON.parse(row.metadata || '{}'); } catch {}
+    const handles = [row.primary_email, row.primary_phone, ...(meta.emails || []), ...(meta.phones || [])];
+    for (const handle of handles) {
+      const key = handleKey(handle);
+      if (key && !names.has(key)) names.set(key, row.full_name);
+    }
+  }
+  return names;
+}
+
+function nameFor(names, handle) {
+  return names.get(handleKey(handle)) || handle;
+}
+
+function conversationName(names, msg) {
+  return msg.chat_name || nameFor(names, msg.chat_id || msg.sender);
+}
+
+function isGroupChat(msg) {
+  return Boolean(msg.chat_name) || /^chat\d+/.test(msg.chat_id || '');
+}
+
+program
+  .name('messages')
+  .description('Query Apple Messages synced by apple-messages plugin');
+
+program
+  .command('recent', { isDefault: true })
+  .description('Show recent messages grouped by conversation')
+  .option('-d, --days <n>', 'Days to look back', '2')
+  .option('--from <contact>', 'Filter by sender or chat name')
+  .option('--limit <n>', 'Maximum messages to show', '100')
+  .option('--all', 'Show all messages, not just the latest per conversation')
+  .action(async (options) => {
+    const db = getDatabase();
+    await ensureSyncForType(db, 'messages');
+
+    const days = parseInt(options.days) || 2;
+    const limit = parseInt(options.limit) || 100;
+
+    const names = loadContactNames(db);
+
+    let rows = db.prepare(`
+      SELECT chat_id, chat_name, sender, is_from_me, text, date, service, attachments
+      FROM messages
+      WHERE date > datetime('now', '-${days} days', 'localtime')
+      ORDER BY date DESC
+    `).all();
+
+    // Filter here rather than in SQL so --from also matches contact names.
+    if (options.from) {
+      const needle = options.from.toLowerCase();
+      rows = rows.filter(row => [
+        row.sender, row.chat_id, row.chat_name,
+        nameFor(names, row.sender), nameFor(names, row.chat_id)
+      ].some(value => value && value.toLowerCase().includes(needle)));
+    }
+    rows = rows.slice(0, limit);
+
+    if (rows.length === 0) {
+      console.log(colors.yellow(`No messages in the last ${days} day(s).`));
+      console.log(colors.gray("Run 'bin/plugins sync apple-messages' to refresh."));
+      return;
+    }
+
+    // Group by conversation
+    const conversations = new Map();
+    for (const row of rows) {
+      const key = row.chat_id || row.sender;
+      if (!conversations.has(key)) conversations.set(key, []);
+      conversations.get(key).push(row);
+    }
+
+    console.log(colors.cyan(`\n💬 Messages (last ${days} day(s)):\n`));
+
+    for (const [, messages] of conversations) {
+      const name = conversationName(names, messages[0]);
+      const group = isGroupChat(messages[0]);
+      const service = messages[0].service || 'iMessage';
+      const icon = service === 'SMS' ? '📱' : '💬';
+
+      console.log(colors.bold(`  ${icon} ${name}`));
+
+      const toShow = options.all ? messages : messages.slice(0, 5);
+
+      for (const msg of toShow) {
+        const time = new Date(msg.date).toLocaleString('en-US', {
+          month: 'short', day: 'numeric',
+          hour: 'numeric', minute: '2-digit'
+        });
+        const arrow = msg.is_from_me ? colors.gray('→') : colors.green('←');
+        const text = (msg.text || (msg.attachments ? '[attachment]' : ''))
+          .replace(/\uFFFC/g, '[attachment]')
+          .replace(/\n/g, ' ')
+          .slice(0, 120);
+        const who = group && !msg.is_from_me ? `${nameFor(names, msg.sender)}: ` : '';
+        console.log(`    ${arrow} ${colors.gray(time)}: ${who}${text}`);
+      }
+
+      if (!options.all && messages.length > 5) {
+        console.log(colors.gray(`    … and ${messages.length - 5} more`));
+      }
+      console.log('');
+    }
+
+    // Footer
+    const syncMeta = db.prepare(`
+      SELECT last_synced_at FROM sync_metadata WHERE source LIKE 'apple-messages/%' LIMIT 1
+    `).get();
+    if (syncMeta?.last_synced_at) {
+      const ago = Math.round((Date.now() - new Date(syncMeta.last_synced_at + 'Z').getTime()) / 60000);
+      console.log(colors.gray(`Last synced: ${ago}m ago (auto-syncs after 30m).`));
+    }
+    console.log(colors.gray("Run 'bin/plugins sync apple-messages' to refresh."));
+  });
+
+program
+  .command('stats')
+  .description('Show message database statistics')
+  .action(async () => {
+    const db = getDatabase();
+    await ensureSyncForType(db, 'messages');
+
+    const stats = db.prepare(`
+      SELECT
+        COUNT(*) as total,
+        MIN(date) as oldest,
+        MAX(date) as newest
+      FROM messages
+    `).get();
+
+    if (!stats.total) {
+      console.log(colors.yellow('No messages synced yet.'));
+      return;
+    }
+
+    console.log(colors.cyan('\n📊 Messages Statistics\n'));
+    console.log(`  Total: ${stats.total}`);
+    console.log(`  Oldest: ${stats.oldest ? new Date(stats.oldest).toLocaleDateString() : 'N/A'}`);
+    console.log(`  Newest: ${stats.newest ? new Date(stats.newest).toLocaleDateString() : 'N/A'}`);
+
+    const byService = db.prepare(`
+      SELECT service, COUNT(*) as count FROM messages GROUP BY service ORDER BY count DESC
+    `).all();
+    if (byService.length) {
+      console.log(colors.blue('\n  By service:'));
+      for (const s of byService) {
+        console.log(`    ${s.service || '(unknown)'}: ${s.count}`);
+      }
+    }
+
+    const names = loadContactNames(db);
+    const byChat = db.prepare(`
+      SELECT chat_name, chat_id, MAX(sender) as sender, COUNT(*) as count
+      FROM messages GROUP BY chat_id ORDER BY count DESC LIMIT 10
+    `).all();
+    if (byChat.length) {
+      console.log(colors.blue('\n  Top conversations:'));
+      for (const c of byChat) {
+        console.log(`    ${conversationName(names, c)}: ${c.count} messages`);
+      }
+    }
+    console.log('');
+  });
+
+program.parse();

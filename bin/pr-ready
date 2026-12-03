@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+/**
+ * Is this pull request ready to merge?  Usage: bin/pr-ready [--json] [--all | N...]
+ *
+ * READY, NOT READY (something to do), WAITING, or UNVERIFIED (threads could
+ * not be read). The review rule is defined in src/pr-ready.js. Exit 0 only
+ * when every PR named is READY, 1 when one is not, 2 on a read error.
+ *
+ * Read-only on GitHub: REST GETs, and one GraphQL query for review threads. A
+ * Claude Code cloud session refuses GraphQL but serves threads over REST, so
+ * that is tried first. Locally it only fetches commits.
+ */
+import { spawnSync } from 'child_process';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { THREADS_QUERY, assertReadOnly, checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const REPO = process.env.PR_READY_REPO || 'jeffcovey/today';
+const BASE = 'main';
+// Branch protection's list. Reading protection needs admin, so it is kept here.
+const REQUIRED = ['Run tests', 'Lint', 'npm audit'];
+
+// The only place a process starts.
+function start(cmd, args) {
+  assertReadOnly(cmd, args);
+  return spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 << 20 });
+}
+function run(cmd, args) {
+  const out = start(cmd, args);
+  if (out.error) throw out.error;
+  if (out.status !== 0) throw new Error(out.stderr.trim() || `${cmd} ${args[0]} failed`);
+  return out.stdout;
+}
+const git = (...args) => run('git', args).trim();
+function gitOk(...args) {
+  const { status } = start('git', args);
+  // merge-base says no with 1; anything else is an error, never an answer.
+  if (args[0] === 'merge-base' && status !== 0 && status !== 1) throw new Error(`git ${args.join(' ')} failed`);
+  return status;
+}
+const get = p => JSON.parse(run('gh', ['api', '-X', 'GET', `repos/${REPO}/${p}`]));
+
+// Pages by number: the cloud proxy refuses the Link header's rel="next" URLs.
+function getAll(p, pick = x => x) {
+  const all = [];
+  for (let page = 1; page <= 30; page++) {
+    const rows = pick(get(`${p}${p.includes('?') ? '&' : '?'}per_page=100&page=${page}`));
+    all.push(...rows);
+    if (rows.length < 100) return all;
+  }
+  throw new Error(`${p}: more than 3000 rows`);
+}
+
+function readThreads(number) {
+  try {
+    // Unpaged: the proxy returns every thread (measured).
+    const rows = get(`pulls/${number}/ccr/review_threads`);
+    const list = Array.isArray(rows) ? rows : rows.review_threads || rows.threads;
+    if (!Array.isArray(list)) return null;
+    const state = t => t.is_resolved ?? t.isResolved ?? t.resolved;
+    if (list.some(t => typeof state(t) !== 'boolean')) return null;
+    return { unresolved: list.filter(t => !state(t)).map(t => (t.comment_ids?.[0] ? `https://github.com/${REPO}/pull/${number}#discussion_r${t.comment_ids[0]}` : t.html_url || t.path || String(t.id))) };
+  } catch { /* not a cloud session */ }
+  try {
+    const [owner, name] = REPO.split('/');
+    const out = JSON.parse(run('gh', ['api', 'graphql', '-f', `query=${THREADS_QUERY}`, '-f', `o=${owner}`, '-f', `n=${name}`, '-F', `p=${number}`]));
+    const threads = out.data.repository.pullRequest.reviewThreads;
+    if (threads.pageInfo.hasNextPage) return null;
+    return { unresolved: threads.nodes.filter(t => !t.isResolved).map(t => t.comments.nodes[0]?.url || 'thread') };
+  } catch {
+    return null;
+  }
+}
+
+// A merge of main with nothing added: the tree git itself produces for it.
+function isCleanMerge(sha, mainTip) {
+  const parents = git('rev-list', '--parents', '-n', '1', sha).split(' ').slice(1);
+  if (parents.length !== 2 || gitOk('merge-base', '--is-ancestor', parents[1], mainTip) !== 0) return false;
+  const merged = start('git', ['merge-tree', '--write-tree', parents[0], parents[1]]);
+  return merged.status === 0 && merged.stdout.trim().split('\n')[0] === git('rev-parse', `${sha}^{tree}`);
+}
+
+function judge(number) {
+  const pr = get(`pulls/${number}`);
+  const info = { number, title: pr.title, head: pr.head.sha, author: pr.user.login };
+  if (pr.state !== 'open') return { ...info, verdict: 'NOT READY', reasons: [`PR is ${pr.state}`] };
+  if (pr.base.ref !== BASE) return { ...info, verdict: 'NOT READY', reasons: [`base is ${pr.base.ref}, not ${BASE}`] };
+  const head = pr.head.sha;
+  // Writes no refs, so parallel runs cannot collide on one.
+  const isShallow = () => git('rev-parse', '--is-shallow-repository') === 'true';
+  const fetch = (...extra) => git('fetch', '-q', '--no-write-fetch-head', '--refmap=', ...extra, 'origin', `refs/pull/${number}/head`, `refs/heads/${BASE}`);
+  if (isShallow()) {
+    try { fetch('--unshallow'); } catch (error) { if (isShallow()) throw error; }
+  }
+  fetch();
+  const mainTip = get(`branches/${BASE}`).commit.sha;
+  if ([head, mainTip].some(sha => gitOk('cat-file', '-e', `${sha}^{commit}`) !== 0)) return { ...info, verdict: 'WAITING', reasons: ['the PR changed while it was being read'] };
+
+  const commits = git('rev-list', '--reverse', '--topo-order', `${mainTip}..${head}`).split('\n').filter(Boolean);
+  const cleanMerges = new Set(commits.filter(sha => isCleanMerge(sha, mainTip)));
+  const comments = getAll(`issues/${number}/comments`);
+  const memo = new Map();
+  const isAncestor = (a, b) => {
+    const key = `${a} ${b}`;
+    if (!memo.has(key)) memo.set(key, gitOk('merge-base', '--is-ancestor', a, b) === 0);
+    return memo.get(key);
+  };
+  const resolve = sha => {
+    const out = start('git', ['rev-parse', '--verify', '-q', `${sha}^{commit}`]);
+    return out.status === 0 ? out.stdout.trim() : null;
+  };
+  const review = reviewReasons({ head, commits, cleanMerges, comments, resolve, isAncestor });
+  const runs = getAll(`commits/${head}/check-runs`, r => r.check_runs);
+  const statuses = getAll(`commits/${head}/status`, r => r.statuses);
+  const checks = checkReasons(runs, statuses, REQUIRED);
+  const threads = readThreads(number);
+  const after = get(`pulls/${number}`);
+  // A marker posted or edited mid-read matters as much as a push.
+  const sign = list => list.map(c => `${c.id}:${c.updated_at}`).join();
+  const moved = after.head.sha !== head || after.draft !== pr.draft || after.state !== 'open' || after.base.ref !== BASE || sign(getAll(`issues/${number}/comments`)) !== sign(comments);
+  return { ...info, ...verdict({ pr: after, review, checks, threads, headMoved: moved }) };
+}
+
+const args = process.argv.slice(2);
+const json = args.includes('--json');
+let numbers = args.filter(a => /^\d+$/.test(a)).map(Number);
+let exit = 0;
+const results = [];
+try {
+  if (args.some(a => !/^\d+$/.test(a) && !['--json', '--all'].includes(a)) || (!numbers.length && !args.includes('--all'))) {
+    console.error('usage: bin/pr-ready [--json] [--all | N...]');
+    process.exit(2);
+  }
+  if (args.includes('--all')) numbers = getAll('pulls?state=open').map(p => p.number);
+} catch (error) {
+  console.error(`could not list PRs: ${error.message}`);
+  process.exit(2);
+}
+for (const number of numbers) {
+  try {
+    const result = judge(number);
+    results.push(result);
+    if (result.verdict !== 'READY' && exit === 0) exit = 1;
+    if (!json) {
+      console.log(`#${number} ${result.verdict}  ${result.title} (${result.author}, ${result.head.slice(0, 8)})`);
+      for (const reason of result.reasons) console.log(`    - ${reason}`);
+    }
+  } catch (error) {
+    exit = 2;
+    const reason = String(error.message).trim();
+    results.push({ number, verdict: 'ERROR', reasons: [reason] });
+    if (!json) console.error(`could not read #${number}: ${reason}`);
+  }
+}
+if (json) console.log(JSON.stringify(results, null, 2));
+process.exitCode = exit;

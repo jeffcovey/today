@@ -275,9 +275,11 @@ if (args.includes('projectsV2(') && !args.includes('mutation')) {
 describe('trusted-housesitters', () => {
   test('READ_ONLY reports cached listings without scraping or writing', () => {
     const root = tempRoot();
+    // The reader drops sits that have started, so a fixed date would expire.
+    const daysAhead = days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
     const listing = {
       id: 'l1', title: 'Sit in Lisbon', url: 'https://example.invalid/l1', date_added: '2026-10-01',
-      start_date: '2026-12-01', end_date: '2026-12-10', duration_days: 9,
+      start_date: daysAhead(30), end_date: daysAhead(39), duration_days: 9,
       city: 'Lisbon', state: null, country: 'Portugal', animals: [],
     };
     write(root, '.data/trusted-housesitters/listings.json', JSON.stringify([listing]));

@@ -83,6 +83,7 @@ source = { type = "string", default = "health", description = "Data source (run 
 metric = { type = "string", default = "", description = "Single metric name (run bin/graph metrics <source> to see options)" }
 metrics = { type = "string", default = "", description = "JSON array of metric names for multi-curve charts" }
 time_period = { type = "string", default = "6 months", description = "Time period (e.g., '6 months', '1 year', '30 days')" }
+start_date = { type = "string", default = "", description = "Fixed first day (YYYY-MM-DD); overrides time_period" }
 filename = { type = "string", default = "", description = "Output filename (without extension; defaults to source name)" }
 
 # Output settings

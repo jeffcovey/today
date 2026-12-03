@@ -8,6 +8,12 @@
 
   const socketPath = (document.currentScript && document.currentScript.dataset.socketPath) || '/_console/socket';
   const socketUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + socketPath;
+  // A Focus launch is used by the first connection only: reconnecting or
+  // reloading gets the plain configured shell, which reattaches to tmux.
+  let launchToken = document.currentScript && document.currentScript.dataset.launch;
+  if (launchToken) history.replaceState(null, '', location.pathname);
+  // Page sessions store their path so reconnect can fetch a fresh launch token.
+  const pageUrl = (document.currentScript && document.currentScript.dataset.pageUrl) || '';
 
   // xterm.js has one set of these for both modes, and it can't read well on both.
   // minimumContrastRatio would be simpler, but it greys out reverse-video text.
@@ -91,7 +97,8 @@
   const connect = () => {
     exited = false;
     setStatus('Connecting…', false);
-    socket = new WebSocket(socketUrl);
+    socket = new WebSocket(launchToken ? socketUrl + '?launch=' + encodeURIComponent(launchToken) : socketUrl);
+    launchToken = null;
     socket.addEventListener('open', () => {
       setStatus('Connected', false);
       refit();
@@ -119,18 +126,42 @@
     });
   };
 
+  let _reconnecting = false;
+  const reconnect = async () => {
+    if (socket !== null || _reconnecting) return;
+    _reconnecting = true;
+    if (pageUrl) {
+      setStatus('Getting session…', false);
+      try {
+        const resp = await fetch('/api/claude-session/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urlPath: pageUrl })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || resp.statusText);
+        const freshUrl = new URL(data.url, location.href);
+        launchToken = freshUrl.searchParams.get('launch');
+      } catch (err) {
+        setStatus('Could not reconnect: ' + err.message, true);
+        _reconnecting = false;
+        return;
+      }
+    }
+    _reconnecting = false;
+    connect();
+    term.focus();
+  };
+
   term.onData((data) => {
     if (isOpen()) {
       sendJson({ type: 'input', data });
     } else if (socket === null && data === '\r') {
-      connect();
+      reconnect();
     }
   });
   term.onResize(({ cols, rows }) => sendJson({ type: 'resize', cols, rows }));
-  reconnectBtn.addEventListener('click', () => {
-    if (socket === null) connect();
-    term.focus();
-  });
+  reconnectBtn.addEventListener('click', () => { reconnect(); });
 
   window.addEventListener('resize', refit);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);
