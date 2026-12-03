@@ -30,6 +30,15 @@ Junk rescue: mail in the server's junk folder from a sender whose rule you made
 the inbox, and marked $NotJunk so the server's filter can learn. Rules the AI
 made don't count, so a forged sender can't pull spam out.
 
+Junk learning: move a message from the inbox or a filed folder to the server's
+junk folder, and that sender's inbox mail goes there from now on, marked $Junk.
+Move one back to the inbox to undo it. Only mail the plugin has already seen
+counts, so what the server itself calls spam teaches nothing. Your own
+addresses and your contacts are never learned as junk, though a hand-written
+rule with the folder "JUNK" is obeyed. If your mail app moves junk by itself,
+those moves look like yours: turn that off, or set learn_junk = false. A
+configured folder that is the junk mailbox itself is ignored.
+
 Rules live in email-rules.toml in the vault's app directory (today/ by
 default), where you can read and edit them. Which folder the plugin last saw a
 message in is kept on the server as an IMAP keyword ($TodayIn_...), so nothing
@@ -57,4 +66,5 @@ learn_days = { type = "number", default = 30, description = "How many days back 
 max_ai_messages = { type = "number", default = 100, description = "Most messages to send to the AI per sync (the rest wait for the next sync)" }
 dry_run = { type = "boolean", default = false, description = "Log what would be filed and learned without moving mail or writing rules" }
 rescue_junk = { type = "boolean", default = true, description = "Move mail out of the junk folder when its sender has a rule you made (learned or hand-written)" }
+learn_junk = { type = "boolean", default = true, description = "When you move a message to the junk folder, send its sender's later mail there too" }
 junk_folder = { type = "string", default = "", description = "Junk mailbox path (empty = find the one marked \\Junk, or named Junk or Spam)" }
