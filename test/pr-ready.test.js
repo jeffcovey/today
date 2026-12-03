@@ -32,6 +32,16 @@ describe('review rule', () => {
   });
   test('an earlier clean review does not settle findings', () => expect(reasons([mark(A, D, 'clean'), mark(A, D, '1 finding')])).toHaveLength(1));
   test('re-reviewing part of the range does not settle findings', () => expect(reasons([mark(A, D, '1 finding'), mark(C, D, 'clean')])).toHaveLength(1));
+  test('a review of only a clean merge does not settle findings', () => {
+    const merge = { cleanMerges: new Set([D]) };
+    expect(reasons([mark(A, C, '3 findings'), mark(C, D, 'clean')], merge)).toHaveLength(1);
+    expect(reasons([mark(A, C, '3 findings'), mark(A, D, 'clean')], merge)).toEqual([]);
+  });
+  test('findings on a bad range block until a later review reaches the head', () => {
+    const bad = mark(sha('e'), D, '3 findings');
+    expect(reasons([mark(A, D, 'clean'), bad])[0]).toMatch(/not in this PR/);
+    expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
+  });
   test('a range outside the history counts for nothing', () => expect(reasons([mark(A, sha('e'), 'clean')])).toEqual(['no Claude review']));
   test('only the owner counts', () => {
     for (const author_association of ['COLLABORATOR', 'CONTRIBUTOR', 'NONE']) {
@@ -43,6 +53,7 @@ describe('review rule', () => {
     const bad = comment(`Claude review: ${A}..${D} - clean${FOOTER}`);
     expect(reasons([mark(A, D, 'clean'), bad])[0]).toMatch(/malformed/);
     expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
+    expect(reasons([bad, mark(A, C, 'clean')], { cleanMerges: new Set([D]) })).toEqual([]);
   });
   test('a missing footer and a zero count are malformed', () => {
     expect(parseReview(comment(`Claude review: ${A}..${D} — clean`)).malformed).toMatch(/footer/);
@@ -75,6 +86,8 @@ describe('verdict', () => {
     expect(of({ pr: { ...good.pr, mergeable: null } })).toBe('WAITING');
     expect(of({ threads: { unresolved: ['t'] } })).toBe('NOT READY');
     expect(of({ threads: null })).toBe('UNVERIFIED');
+    expect(of({ threads: null, pr: { ...good.pr, mergeable_state: 'unstable' } })).toBe('NOT READY');
+    expect(verdict({ ...good, threads: null, pr: { ...good.pr, mergeable_state: 'blocked' } }).reasons[0]).toMatch(/blocked/);
     expect(of({ headMoved: true })).toBe('WAITING');
     expect(of({ review: ['no Claude review'] })).toBe('NOT READY');
   });
@@ -84,6 +97,12 @@ test('bin/pr-ready cannot write to GitHub', () => {
   const source = readFileSync(new URL('../bin/pr-ready', import.meta.url), 'utf8');
   const calls = source.match(/run\('gh', \[[^\]]*/g);
   expect(calls).toHaveLength(2);
+  expect(source.match(/['"`]gh['"`]/g)).toHaveLength(2);
+  expect(source).not.toMatch(/fetch\(|https?\.request|curl/);
+  // Every process starts here, and runs gh (above) or one of these git commands.
+  expect(source.match(/\b(?:spawnSync|execFileSync)\((?!'git')[^)]*/g)).toEqual(['execFileSync(cmd, args, { cwd: ROOT, encoding: \'utf8\', maxBuffer: 64 << 20, stdio: [\'ignore\', \'pipe\', \'pipe\'] }']);
+  const git = [...source.matchAll(/\b(?:git|gitOk)\('([^']+)'|spawnSync\('git', \['([^']+)'/g)].map(m => m[1] || m[2]);
+  expect([...new Set(git)].sort()).toEqual(['fetch', 'merge-base', 'merge-tree', 'rev-list', 'rev-parse', 'update-ref']);
   expect(calls[0]).toContain("'-X', 'GET'");
   expect(calls[1]).toContain("'graphql'");
   expect(source).not.toMatch(/mutation|POST|PATCH|DELETE/);

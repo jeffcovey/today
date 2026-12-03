@@ -39,6 +39,7 @@ function getAll(p, pick = x => x) {
 
 function readThreads(number) {
   try {
+    // Unpaged: the proxy returns every thread (measured in OlderGay.Men #9139).
     const rows = get(`pulls/${number}/ccr/review_threads`);
     const list = Array.isArray(rows) ? rows : rows.review_threads || rows.threads;
     if (!Array.isArray(list)) return null;
@@ -73,10 +74,14 @@ function judge(number) {
   if (pr.base.ref !== BASE) return { ...info, verdict: 'NOT READY', reasons: [`base is ${pr.base.ref}, not ${BASE}`] };
   const head = pr.head.sha;
   const shallow = git('rev-parse', '--is-shallow-repository') === 'true' ? ['--unshallow'] : [];
-  const ref = `refs/pr-ready/${number}`;
-  git('fetch', '-q', ...shallow, 'origin', `+refs/pull/${number}/head:${ref}`, `+refs/heads/${BASE}:refs/pr-ready/${BASE}`);
-  const mainTip = git('rev-parse', `refs/pr-ready/${BASE}`);
-  if (git('rev-parse', ref) !== head) return { ...info, verdict: 'WAITING', reasons: ['the PR changed while it was being read'] };
+  // Own refs per run, so parallel runs cannot collide.
+  const ref = `refs/pr-ready/${process.pid}/${number}`;
+  const baseRef = `refs/pr-ready/${process.pid}/${BASE}`;
+  git('fetch', '-q', ...shallow, 'origin', `+refs/pull/${number}/head:${ref}`, `+refs/heads/${BASE}:${baseRef}`);
+  const mainTip = git('rev-parse', baseRef);
+  const fetched = git('rev-parse', ref);
+  for (const r of [ref, baseRef]) git('update-ref', '-d', r);
+  if (fetched !== head) return { ...info, verdict: 'WAITING', reasons: ['the PR changed while it was being read'] };
 
   const commits = git('rev-list', '--reverse', '--topo-order', `${mainTip}..${head}`).split('\n').filter(Boolean);
   const cleanMerges = new Set(commits.filter(sha => isCleanMerge(sha, mainTip)));
@@ -93,7 +98,7 @@ function judge(number) {
   };
   const review = reviewReasons({ head, commits, cleanMerges, comments, resolve, isAncestor });
   const runs = getAll(`commits/${head}/check-runs`, r => r.check_runs);
-  const statuses = get(`commits/${head}/status`).statuses;
+  const statuses = getAll(`commits/${head}/status`, r => r.statuses);
   const checks = checkReasons(runs, statuses, REQUIRED);
   const threads = readThreads(number);
   const after = get(`pulls/${number}`);

@@ -9,8 +9,9 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
 
 1. **Fix the range.** `<head>` is the PR's current head. `<base>` is where the
    last valid marker ended, or `git merge-base origin/main <head>` if there is
-   none, or if its range is no longer in the PR's history. If nothing was pushed
-   because every finding was answered "stays, because…", reuse the last range.
+   none, or if its range is no longer in the PR's history. If nothing but clean
+   merges of `main` came after it (every finding was answered "stays, because…",
+   or a malformed marker needs clearing), keep the last marker's `<base>`.
 2. **Choose the effort.** `high` normally; `medium` for a small fix after a
    round; `max` only where R13, migrations, or authentication are touched.
 3. **Launch a fresh general-purpose subagent** with only the brief below. Give no
