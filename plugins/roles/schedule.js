@@ -61,26 +61,44 @@ export function latestRunSlot(now, runTimes, timeZone) {
 }
 
 /**
- * A run older than this no longer holds up the next one, whatever its PID
- * says: the PID may have been reused, or the run may be hung. bin/today stops
- * a Claude CLI session after 10 minutes, but other AI providers have no limit,
- * so a run that really does take longer than this can overlap the next one.
- * That is preferred to one hung run stopping all later ones.
+ * Used only where a run cannot be identified by its process start time (no
+ * /proc, or a state file from before start times were saved): a run older than
+ * this no longer holds up the next one, since its PID may have been reused.
  */
 export const MAX_RUN_MS = 60 * 60 * 1000;
 
-/**
- * Whether a PID is a zombie: exited, but not reaped by its parent. A detached
- * run stays one when the container's PID 1 does not reap orphans. False where
- * there is no /proc (macOS).
- */
-function isZombie(pid) {
+/** The fields of /proc/<pid>/stat from the state on, or null without /proc (macOS). */
+function procStat(pid) {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     // "pid (comm) state ..."; comm may itself contain spaces or parentheses.
-    return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
   } catch {
-    return false;
+    return null;
+  }
+}
+
+/**
+ * Whether a PID is a zombie: exited, but not reaped by its parent. A detached
+ * run stays one when the container's PID 1 does not reap orphans.
+ */
+function isZombie(pid) {
+  return procStat(pid)?.[0] === 'Z';
+}
+
+/**
+ * When this process started, as a string that a later process with the same
+ * PID will not share, or null where it cannot be read.
+ */
+export function processStart(pid) {
+  const ticks = procStat(pid)?.[19]; // field 22, starttime: ticks since boot
+  if (!ticks) {
+    return null;
+  }
+  try {
+    return `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${ticks}`;
+  } catch {
+    return null;
   }
 }
 
@@ -103,16 +121,25 @@ function isExpired(state, now) {
   return now.getTime() - Date.parse(state.startedAt) > MAX_RUN_MS;
 }
 
+/** Whether the saved run is still going, however long it has taken. */
+function isGoing(state, { isAlive, startOf, now }) {
+  if (!state.pid || !isAlive(state.pid)) {
+    return false;
+  }
+  const start = state.pidStart ? startOf(state.pid) : null;
+  return start ? start === state.pidStart : !isExpired(state, now);
+}
+
 /**
  * Decide what this sync should do, given the latest run slot and the saved
- * state ({ lastSlot, pid, startedAt }, or null before the first sync).
+ * state ({ lastSlot, pid, pidStart, startedAt }, or null before the first sync).
  * Returns { action, reason } where action is one of:
  *   'initialize' - first sync: remember the slot, wait for the next run time
  *   'wait'       - nothing due
  *   'skip'       - due, but the previous run is still going
  *   'start'      - start a run now
  */
-export function decide(slot, state, { isAlive = isProcessAlive, now = new Date() } = {}) {
+export function decide(slot, state, { isAlive = isProcessAlive, startOf = processStart, now = new Date() } = {}) {
   if (!slot) {
     return { action: 'wait', reason: 'no valid run_times configured' };
   }
@@ -122,7 +149,7 @@ export function decide(slot, state, { isAlive = isProcessAlive, now = new Date()
   if (state.lastSlot >= slot) {
     return { action: 'wait', reason: `not due (last run slot ${state.lastSlot})` };
   }
-  if (state.pid && !isExpired(state, now) && isAlive(state.pid)) {
+  if (isGoing(state, { isAlive, startOf, now })) {
     return { action: 'skip', reason: `the run started ${state.startedAt} is still going; skipped ${slot}` };
   }
   return { action: 'start', reason: `run due for ${slot}` };

@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { normalizeRunTimes, latestRunSlot, decide, isProcessAlive, MAX_RUN_MS } from '../plugins/roles/schedule.js';
+import { normalizeRunTimes, latestRunSlot, decide, isProcessAlive, processStart, MAX_RUN_MS } from '../plugins/roles/schedule.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -60,7 +60,24 @@ describe('a run that is no longer going', () => {
     startedAt: new Date(now.getTime() - ms).toISOString()
   });
 
-  test('a run past the maximum age does not block the next, even if its PID is alive', () => {
+  test('a run identified by its start time never overlaps, however old', () => {
+    const state = { ...startedAgo(MAX_RUN_MS * 10), pidStart: 'boot:1' };
+    expect(decide(slot, state, { isAlive: () => true, startOf: () => 'boot:1', now }).action).toBe('skip');
+    expect(decide(slot, state, { isAlive: () => false, startOf: () => 'boot:1', now }).action).toBe('start');
+  });
+
+  test('a reused PID does not block the next run, however recent', () => {
+    const state = { ...startedAgo(1000), pidStart: 'boot:1' };
+    expect(decide(slot, state, { isAlive: () => true, startOf: () => 'boot:2', now }).action).toBe('start');
+  });
+
+  (process.platform === 'linux' ? test : test.skip)('processStart is stable for a process and null for none', () => {
+    expect(processStart(process.pid)).toMatch(/^[0-9a-f-]+:\d+$/);
+    expect(processStart(process.pid)).toBe(processStart(process.pid));
+    expect(processStart(999999999)).toBeNull();
+  });
+
+  test('without a start time, a run past the maximum age does not block the next', () => {
     const opts = { isAlive: () => true, now };
     expect(decide(slot, startedAgo(MAX_RUN_MS - 1000), opts).action).toBe('skip');
     expect(decide(slot, startedAgo(MAX_RUN_MS + 1000), opts).action).toBe('start');
@@ -170,6 +187,7 @@ describe('roles plugin read.js', () => {
     expect(json.log).toBe('.data/roles/roles_default.log');
     const state = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
     expect(state.pid).toBe(json.pid);
+    if (process.platform === 'linux') expect(state.pidStart).toMatch(/:\d+$/);
     expect(state.lastSlot).not.toBe('2000-01-01 00:00');
   });
 

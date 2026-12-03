@@ -14,7 +14,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { getTimezone } from '../../src/config.js';
-import { decide, latestRunSlot } from './schedule.js';
+import { decide, latestRunSlot, processStart } from './schedule.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -113,7 +113,7 @@ function main() {
 
   const pid = startRun(chiefSkillPath, timeZone);
   const startedAt = new Date().toISOString();
-  writeState({ lastSlot: slot, pid, startedAt });
+  writeState({ lastSlot: slot, pid, pidStart: processStart(pid), startedAt });
   output({ started: true, slot, pid, startedAt, log: path.relative(projectRoot, logPath), reason });
 }
 

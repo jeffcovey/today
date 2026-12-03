@@ -268,9 +268,10 @@ the chief of staff (`bin/today --non-interactive --no-sync`, following
 so the run takes as long as it needs; its output goes to
 `.data/roles/roles_default.log` (one log per plugin source). If a run is still
 going when the next run time
-arrives, that run time is skipped; a run more than an hour old no longer counts
-as going, so one hung run cannot stop all later ones (a run that really takes
-longer than that can overlap the next). When the plugin is first enabled, it waits
+arrives, that run time is skipped, however long the run has taken. A run is
+identified by its process start time, so a reused process ID is not mistaken for
+it; where that cannot be read (macOS outside a container), a run counts as going
+for at most an hour. A run that hangs holds up later ones until it is stopped. When the plugin is first enabled, it waits
 for the next run time rather than starting a run at once. Settings:
 `run_times`, `roles_directory` (default `roles`), and `chief_role` (default
 `chief-of-staff`).
