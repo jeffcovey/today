@@ -23,7 +23,8 @@ Claude reviews and fixes pull requests on a schedule. The owner merges.
 
 Sessions that open a PR keep watching it, but leave review fixes to the pass, or
 the two fix the same findings twice. Label a PR `hands-off` while working on it
-yourself, and remove the label after. It keeps the pass away. Only PRs by the owner, and
+yourself, and remove the label after. It keeps the pass away, and the pass
+takes `ready-to-merge` off it, since the new commits are not reviewed. Only PRs by the owner, and
 Dependabot's, are worked on.
 
 ## Setting up the Routine
@@ -31,7 +32,10 @@ Dependabot's, are worked on.
 Create one Routine at <https://claude.ai/code/routines>:
 
 - **Repository:** `jeffcovey/today`, with unrestricted branch pushes allowed.
-  Without that, a run may push only to `claude/` branches and cannot fix others.
+  Without that, a run may push only to `claude/` branches. A fix for another
+  branch then goes to a `claude/pr-<N>-<slug>` branch, and the PR is handed to
+  the owner with a `Claude needs Jeff at <sha>:` comment naming it, once per
+  head.
 - **Setup script** for its environment: the one below
 - **Network access** that reaches GitHub and npm.
 - **Schedule:** hourly during the day, such as `23 5-20 * * *` Eastern.
