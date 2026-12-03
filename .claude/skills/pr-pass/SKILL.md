@@ -97,7 +97,10 @@ branch, and the exact reasons and finding links:
 > Do not weaken a test, a check, or an audit to make it pass. Run `npm test`
 > and, for Markdown, `npx markdownlint-cli2 <changed .md files>`. Never use `--no-verify`.
 > Commit with the attribution lines your session gives, then
-> `git push origin HEAD:<branch>`, never forced: if refused, stop and report.
+> `git push origin HEAD:<branch>`, never forced: if refused, push the work to a new `claude/pr-<N>-<slug>` branch
+> instead, so it outlives this container, link it in a PR comment with the footer,
+> and stop. Just before pushing, check for `hands-off` and for a push by anyone
+> else since you started, and treat either as a refusal.
 > If the pre-push hook fails only on tests that also fail on `main`, report that
 > the push waits for `main`, and stop without replying or resolving anything. In a cloud session GraphQL is refused: resolve
 > threads with the GitHub MCP tools.
@@ -121,5 +124,8 @@ skipped until the head moves or the owner replies.
 Review these too (R12: changelog, our calls, peer ranges). Post the marker, but
 never push: a push stops Dependabot rebasing. Take one at a time: the oldest with
 something to do (not READY, WAITING, handed off, `hands-off`, at a limit, or
-failing only what `main` fails). Bring it up to date before reviewing it. If it is behind or conflicted, comment `@dependabot rebase` once per head, with the footer below it. If it needs code changes, hand it to
-the owner.
+failing only what `main` fails). It must be up to date before review. If it is
+behind or conflicted, do not comment: Claude's GitHub safety filter disables bot
+commands. List it in the final report, for the owner to post `@dependabot rebase`
+(`@dependabot recreate` if someone else has pushed to it). If it needs code
+changes, hand it to the owner.

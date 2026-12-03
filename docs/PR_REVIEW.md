@@ -21,7 +21,9 @@ Claude reviews and fixes pull requests on a schedule. The owner merges.
 5. The owner merges. If the pass needs a decision first, it comments
    `Claude needs Jeff at <sha>:` and waits for a reply or a push.
 
-Label a PR `hands-off` to keep the pass away from it. Only PRs by the owner, and
+Sessions that open a PR keep watching it, but leave review fixes to the pass, or
+the two fix the same findings twice. Label a PR `hands-off` while working on it
+yourself, and remove the label after. It keeps the pass away. Only PRs by the owner, and
 Dependabot's, are worked on.
 
 ## Setting up the Routine
