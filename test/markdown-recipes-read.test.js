@@ -185,4 +185,37 @@ describe('markdown-recipes read', () => {
     ], 'stats');
     expect(result.stdout).toContain('Recipe library: 5 recipes, 1 with nutrition');
   });
+
+  test('stats does not count an empty container or a boolean as a nutrient value', () => {
+    const result = runRecipes([
+      { title: 'Empty Object', nutrition: { calories: {} } },
+      { title: 'Empty List', nutrition: { calories: [] } },
+      { title: 'False', nutrition: { calories: false } },
+      { title: 'With Calories', nutrition: { calories: '200 kcal' } }
+    ], 'stats');
+    expect(result.stdout).toContain('Recipe library: 4 recipes, 1 with nutrition');
+  });
+
+  test.each([
+    ['empty values', { calories: '', proteinContent: '  ' }],
+    ['a list', ['200 kcal', '8 g protein']],
+    ['only schema keys and a serving size', { '@type': 'NutritionInformation', servingSize: '1 bowl' }],
+    ['an empty container or a boolean', { calories: {}, fatContent: false }]
+  ])('show prints no nutrition for %s, as stats counts none', (_, nutrition) => {
+    const result = runRecipes([{ title: 'Soup', nutrition }], 'show', 'Soup');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Soup');
+    expect(result.stdout).not.toContain('Nutrition');
+  });
+
+  test('show prints only the nutrient values that stats counts', () => {
+    const result = runRecipes([{ title: 'Soup', nutrition: {
+      '@type': 'NutritionInformation', calories: '200 kcal', proteinContent: '', fatContent: 0, sugarContent: false
+    } }], 'show', 'Soup');
+    expect(result.stdout).toContain('Nutrition (per serving)');
+    expect(result.stdout).toContain('calories: 200 kcal · fat: 0\n');
+    expect(result.stdout).not.toContain('type');
+    expect(result.stdout).not.toContain('protein');
+    expect(result.stdout).not.toContain('sugar');
+  });
 });

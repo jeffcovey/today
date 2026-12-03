@@ -25,6 +25,22 @@ function parseJson(value, fallback) {
   try { return JSON.parse(value); } catch { return fallback; }
 }
 
+// The nutrient values in a recipe's nutrition block: a plain object's entries,
+// skipping schema.org keys (@type) and values that are empty, a container, or
+// a boolean. `show` prints these and `stats` counts a recipe only if one of
+// them is a nutrient rather than the serving size, so the two always agree.
+function nutrientEntries(nutrition) {
+  if (!nutrition || typeof nutrition !== 'object' || Array.isArray(nutrition)) return [];
+  return Object.entries(nutrition).filter(([key, value]) =>
+    !key.startsWith('@') &&
+    ((typeof value === 'number' && Number.isFinite(value)) ||
+     (typeof value === 'string' && value.trim() !== '')));
+}
+
+function hasNutrients(nutrition) {
+  return nutrientEntries(nutrition).some(([key]) => key !== 'servingSize');
+}
+
 function formatMinutes(minutes) {
   if (minutes == null) return null;
   const h = Math.floor(minutes / 60);
@@ -148,10 +164,10 @@ program
     }
 
     const nutrition = parseJson(recipe.nutrition, {});
-    if (Object.keys(nutrition).length) {
+    if (hasNutrients(nutrition)) {
       console.log(`\n${colors.bold('Nutrition (per serving)')}`);
       const label = key => key.replace(/Content$/, '').replace(/([A-Z])/g, ' $1').toLowerCase();
-      console.log('  ' + Object.entries(nutrition).map(([k, v]) => `${label(k)}: ${v}`).join(' · '));
+      console.log('  ' + nutrientEntries(nutrition).map(([k, v]) => `${label(k)}: ${v}`).join(' · '));
     }
 
     if (recipe.notes) console.log(`\n${colors.bold('Notes')}\n${recipe.notes}`);
@@ -162,22 +178,18 @@ program
   .description('Summarize the library')
   .action(async () => {
     const db = await openLibrary();
-    const { total, with_nutrition } = db.prepare(
-      // Count only an object with at least one nutrient that has a value:
-      // empty frontmatter fields and YAML lists are not nutrition.
-      `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE json_type(recipes.nutrition) = 'object' AND EXISTS (
-         SELECT 1 FROM json_each(recipes.nutrition)
-         WHERE key NOT LIKE '@%' AND key <> 'servingSize'
-           AND value IS NOT NULL AND trim(value) <> ''
-       )) AS with_nutrition FROM recipes`
-    ).get();
+    // Count with the same rule `show` prints by: empty frontmatter fields,
+    // YAML lists, containers and booleans are not nutrition.
+    const nutritionRows = db.prepare('SELECT nutrition FROM recipes').all();
+    const total = nutritionRows.length;
+    const withNutrition = nutritionRows.filter(r => hasNutrients(parseJson(r.nutrition, null))).length;
     const categories = db.prepare(`
       SELECT lower(json_each.value) AS category, COUNT(*) AS n
       FROM recipes, json_each(recipes.categories)
       GROUP BY category ORDER BY n DESC, category
     `).all();
 
-    console.log(`Recipe library: ${total} recipes, ${with_nutrition} with nutrition`);
+    console.log(`Recipe library: ${total} recipes, ${withNutrition} with nutrition`);
     if (categories.length) {
       console.log(`By category: ${categories.map(c => `${c.category} ${c.n}`).join(', ')}`);
     }
