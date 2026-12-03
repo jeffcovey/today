@@ -126,8 +126,12 @@ function isGoing(state, { isAlive, startOf, now }) {
   if (!state.pid || !isAlive(state.pid)) {
     return false;
   }
-  const start = state.pidStart ? startOf(state.pid) : null;
-  return start ? start === state.pidStart : !isExpired(state, now);
+  if (state.pidStart) {
+    // The start time was readable when the run began, so an unreadable one now
+    // means the process ended after the liveness check.
+    return startOf(state.pid) === state.pidStart;
+  }
+  return !isExpired(state, now);
 }
 
 /**

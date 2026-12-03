@@ -71,6 +71,11 @@ describe('a run that is no longer going', () => {
     expect(decide(slot, state, { isAlive: () => true, startOf: () => 'boot:2', now }).action).toBe('start');
   });
 
+  test('a run whose saved start time can no longer be read has ended, however recent', () => {
+    const state = { ...startedAgo(1000), pidStart: 'boot:1' };
+    expect(decide(slot, state, { isAlive: () => true, startOf: () => null, now }).action).toBe('start');
+  });
+
   (process.platform === 'linux' ? test : test.skip)('processStart is stable for a process and null for none', () => {
     expect(processStart(process.pid)).toMatch(/^[0-9a-f-]+:\d+$/);
     expect(processStart(process.pid)).toBe(processStart(process.pid));
