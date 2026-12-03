@@ -84,10 +84,10 @@ describe('AI Provider (Vercel AI SDK)', () => {
   });
 
   describe('getInteractiveModel', () => {
-    test('gives the Claude CLI (the default provider) the sonnet alias', () => {
+    test('gives the Claude CLI (the default provider) no model, so it uses its own default', () => {
       getFullConfig.mockReturnValue({});
 
-      expect(getInteractiveModel()).toBe('sonnet');
+      expect(getInteractiveModel()).toBeNull();
     });
 
     test('gives the anthropic-api provider a full model ID, not the CLI alias', () => {
