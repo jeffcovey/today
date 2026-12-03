@@ -37,15 +37,17 @@ Create one Routine at <https://claude.ai/code/routines>:
 - **Prompt:** `Run the pr-pass skill.`
 
 The setup script does not start in the repository, so it has to find it. If it
-runs before the clone, it does nothing, and the pass installs dependencies itself.
+finds no lockfile, because it ran before the clone or the clone is elsewhere, it
+says where it looked and does nothing, and the pass installs dependencies itself.
 
 ```bash
 #!/bin/bash
-lock=$(find "$PWD" /home /workspace -maxdepth 3 -path '*/today/package-lock.json' -print -quit 2>/dev/null)
+roots=("$PWD" /home /workspace)
+lock=$(find "${roots[@]}" -maxdepth 3 -path '*/today/package-lock.json' -print -quit 2>/dev/null)
 if [ -n "$lock" ]; then
   cd "$(dirname "$lock")" && npm ci
 else
-  echo "today is not cloned yet; the pass will run npm ci"
+  echo "no today/package-lock.json within 3 levels of ${roots[*]}; the pass will run npm ci"
 fi
 ```
 
