@@ -23,9 +23,10 @@ export function canonicalFolder(name) {
   return upper === INBOX || upper === JUNK ? upper : name;
 }
 
+const keywordFor = (key) => KEYWORD_PREFIX + crypto.createHash('sha1').update(key).digest('hex').slice(0, 10);
+
 export function folderKeyword(folderName) {
-  const key = canonicalFolder(folderName);
-  return KEYWORD_PREFIX + crypto.createHash('sha1').update(key).digest('hex').slice(0, 10);
+  return keywordFor(canonicalFolder(folderName));
 }
 
 export function isFilingKeyword(flag) {
@@ -224,14 +225,21 @@ export function mergeRuleChanges(senders, changes, snapshot, folderNames) {
  * `aliases` are other folder names the junk mailbox may have been filed under.
  */
 function movedToJunk(message, aliases) {
-  const own = new Set([JUNK, ...aliases].map(folderKeyword));
+  // Before JUNK was reserved, a folder named "Junk" was hashed as written.
+  const own = new Set([folderKeyword(JUNK), ...aliases.flatMap(a => [folderKeyword(a), keywordFor(a)])]);
   return (message.flags || []).some(f => isFilingKeyword(f) && !own.has(f));
 }
 
-/** Names under which a configured folder could have been the junk mailbox. */
-export function junkAliases(junkPath, delimiter, clashing) {
+/**
+ * Names under which a configured folder could have been the junk mailbox:
+ * its path, its last part, the `clashing` names, and "Junk" or "Spam" in
+ * common cases when `resolvesToJunk(name)` says that name is the junk mailbox.
+ * A "Spam" folder that is some other mailbox is not one.
+ */
+export function junkAliases(junkPath, delimiter, clashing, resolvesToJunk = () => false) {
   const leaf = junkPath.split(delimiter || '/').pop();
-  return [...new Set([junkPath, leaf, 'Junk', 'Spam', ...clashing])];
+  const fixed = ['Junk', 'junk', 'JUNK', 'Spam', 'spam', 'SPAM'].filter(n => resolvesToJunk(n));
+  return [...new Set([junkPath, leaf, ...fixed, ...clashing])];
 }
 
 /**
@@ -262,6 +270,31 @@ export function planInboxTags(messages, movedUids) {
   return messages
     .filter(m => !movedUids.has(m.uid) && !(m.flags || []).includes(keyword) && !(m.flags || []).includes('\\Deleted'))
     .map(m => m.uid);
+}
+
+/**
+ * Folder and junk candidates for learning, together, so that the newest
+ * message wins whichever kind it is (see learnFromFolders). Junk messages
+ * count only when `protectedAddresses` is known; null means learning from
+ * junk waits. Returns { candidates, learned }.
+ */
+export function gatherMoves(folderCandidates, junkMessages, protectedAddresses, aliases = []) {
+  const candidates = [...folderCandidates];
+  if (protectedAddresses) {
+    candidates.push(...learnFromJunk(junkMessages, protectedAddresses, aliases).map(m => ({ ...m, folder: JUNK })));
+  }
+  return { candidates, learned: learnFromFolders(candidates) };
+}
+
+/**
+ * The addresses junk learning must not block, or null when it must wait:
+ * a contacts source is enabled (`contactSources` > 0) but has not synced yet
+ * (`contactsSynced` false), so its contacts are unknown. A synced source with
+ * no contacts protects only `own`.
+ */
+export function junkProtection(own, contacts, { contactSources = 0, contactsSynced = false } = {}) {
+  if (contactSources > 0 && !contactsSynced) return null;
+  return collectProtectedAddresses(own, contacts);
 }
 
 /**

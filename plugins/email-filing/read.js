@@ -14,9 +14,10 @@ import { getEncryptedEnvVarName, getEnvVar } from '../../src/encrypted-settings.
 import { resolveAppPath } from '../../src/vault-app-files.js';
 import { writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { createCompletion, isAIAvailable } from '../../src/ai-provider.js';
+import { getReadSourcesForType, getOldestSyncTimeForType } from '../../src/plugin-loader.js';
 import {
   INBOX, JUNK, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
-  learnFromFolders, learnFromJunk, junkAliases, alreadyRuled, planInboxTags, collectProtectedAddresses, planInbox, planJunk, findJunkMailbox, setRule, buildClassificationPrompt,
+  gatherMoves, junkProtection, junkAliases, alreadyRuled, planInboxTags, planInbox, planJunk, findJunkMailbox, setRule, buildClassificationPrompt,
   parseClassification, resolveMailboxPath, mergeRuleChanges,
 } from './filing.js';
 
@@ -63,21 +64,22 @@ function imapSettings() {
 }
 
 // The user's own addresses and their contacts', or null when the contacts
-// can't be read: learning then waits rather than risk blocking one.
+// can't be read or haven't synced yet: learning then waits rather than risk
+// blocking one.
 function protectedAddresses(username) {
   const own = [username, getFullConfig().profile?.email];
   const dbPath = path.join(process.env.PROJECT_ROOT || process.cwd(), '.data', 'today.db');
-  // With contacts synced, none in the cache means it is still being rebuilt.
-  const expected = Object.entries(getFullConfig().plugins || {}).some(([name, sources]) => name.endsWith('-contacts')
-    && Object.values(sources || {}).some(source => source?.enabled === true));
-  if (!expected && !fs.existsSync(dbPath)) return collectProtectedAddresses(own, []);
+  const contactSources = getReadSourcesForType('contacts').length;
+  if (contactSources === 0 && !fs.existsSync(dbPath)) return junkProtection(own, []);
   let db;
   try {
-    db = new Database(dbPath, { readonly: true, timeout: 5000 });
+    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 5000 });
+    const contactsSynced = contactSources > 0 && getOldestSyncTimeForType(db, 'contacts') !== null;
     const hasContacts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contacts'").get();
     const contacts = hasContacts ? db.prepare('SELECT primary_email, metadata FROM contacts').all() : [];
-    if (expected && contacts.length === 0) throw new Error('none are cached yet');
-    return collectProtectedAddresses(own, contacts);
+    const safe = junkProtection(own, contacts, { contactSources, contactsSynced });
+    if (!safe) log('  Contacts have not synced yet; learning from junk waits for the next sync');
+    return safe;
   } catch (err) {
     log(`  Could not read contacts; learning from junk waits for the next sync: ${err.message}`);
     return null;
@@ -328,7 +330,12 @@ async function main() {
         folders = folders.filter(f => !clash.includes(f.name));
         folderNames = folders.map(f => f.name);
       }
-      aliases = junkAliases(junkPath, nsOpts.delimiter, clash);
+      // A configured "Junk" folder is dropped as reserved, but mail filed
+      // there before still carries its keyword.
+      const reserved = Object.keys(config.folders || {}).map(n => n.trim())
+        .filter(n => n.toUpperCase() === JUNK && resolveMailboxPath(n, existingPaths, nsOpts).path === junkPath);
+      aliases = junkAliases(junkPath, nsOpts.delimiter, [...clash, ...reserved],
+        n => resolveMailboxPath(n, existingPaths, nsOpts).path === junkPath);
       paths[JUNK] = { path: junkPath, exists: true };
     } else if (config.junk_folder) {
       log(`  Junk folder "${config.junk_folder}" not found`);
@@ -342,22 +349,22 @@ async function main() {
     // applying it. This precedes rescue, or a rescue would undo a move to junk.
     const canLearnJunk = learnJunk && keywordsSupported;
     const since = new Date(Date.now() - learnDays * 86400000);
-    const candidates = [];
+    const folderCandidates = [];
     if (keywordsSupported) {
       for (const name of folderNames) {
         if (!paths[name].exists) continue;
         await client.mailboxOpen(paths[name].path);
-        candidates.push(...await fetchMessages(client, name, { since, unKeyword: folderKeyword(name) }));
+        folderCandidates.push(...await fetchMessages(client, name, { since, unKeyword: folderKeyword(name) }));
       }
     }
     let junk = [];
     if (junkPath && (rescueJunk || canLearnJunk)) {
       await client.mailboxOpen(junkPath);
       junk = await fetchMessages(client, junkPath, { since });
-      const safe = canLearnJunk ? protectedAddresses(imap.auth.user) : null;
-      if (safe) candidates.push(...learnFromJunk(junk, safe, aliases).map(m => ({ ...m, folder: JUNK })));
     }
-    for (const { address, folder } of learnFromFolders(candidates)) {
+    const safe = canLearnJunk && junk.length ? protectedAddresses(imap.auth.user) : null;
+    const { candidates, learned: learnedMoves } = gatherMoves(folderCandidates, junk, safe, aliases);
+    for (const { address, folder } of learnedMoves) {
       if (alreadyRuled(senders, address, folder, folderNames)) continue;
       record(address, folder, 'learned');
       learned++;

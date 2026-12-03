@@ -34,8 +34,9 @@ Junk learning: move a message from the inbox or a filed folder to the server's
 junk folder, and that sender's inbox mail goes there from now on, marked $Junk.
 Move one back to the inbox to undo it. Only mail the plugin has already seen
 counts, so what the server itself calls spam teaches nothing. Your own
-addresses and your contacts are never learned as junk, though a hand-written
-rule with the folder "JUNK" is obeyed. If your mail app moves junk by itself,
+addresses and your contacts are never learned as junk (with a contacts plugin
+enabled, junk learning waits until it has synced), though a hand-written rule
+with the folder "JUNK" is obeyed. If your mail app moves junk by itself,
 those moves look like yours: turn that off, or set learn_junk = false. A
 configured folder that is the junk mailbox itself is ignored.
 

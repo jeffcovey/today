@@ -1,5 +1,6 @@
+import crypto from 'crypto';
 import {
-  INBOX, JUNK, learnFromJunk, junkAliases, alreadyRuled, planInboxTags, collectProtectedAddresses, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
+  INBOX, JUNK, gatherMoves, junkProtection, learnFromJunk, junkAliases, alreadyRuled, planInboxTags, collectProtectedAddresses, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
   lookupRule, learnFromFolders, planInbox, planJunk, findJunkMailbox, setRule, mergeRuleChanges, buildClassificationPrompt,
   parseClassification, resolveMailboxPath,
 } from '../plugins/email-filing/filing.js';
@@ -349,11 +350,46 @@ describe('junk learning', () => {
   });
 
   test('the newest message wins between junk and a folder', () => {
-    const learned = learnFromFolders([
-      { folder: JUNK, address: 'a@x.com', date: '2026-01-01', flags: [inboxTag] },
-      { folder: 'Receipts', address: 'a@x.com', date: '2026-01-02', flags: [] },
-    ]);
-    expect(learned.at(-1).folder).toBe('Receipts');
+    const older = { uid: 1, address: 'a@x.com', date: '2026-01-01', flags: [inboxTag] };
+    const newer = { uid: 2, folder: 'Receipts', address: 'a@x.com', date: '2026-01-02', flags: [] };
+    expect(gatherMoves([newer], [older], new Set()).learned.at(-1).folder).toBe('Receipts');
+    const { candidates, learned } = gatherMoves([{ ...newer, date: '2025-12-31' }], [older], new Set());
+    expect(learned.at(-1).folder).toBe(JUNK);
+    expect(candidates.map(c => c.folder).sort()).toEqual([JUNK, 'Receipts']);
+    expect(gatherMoves([newer], [older], null).learned).toEqual([{ address: 'a@x.com', folder: 'Receipts' }]);
+  });
+
+  test('mail filed in a "Junk" folder before the name was reserved teaches nothing', () => {
+    // Keywords were then the hash of the name as written.
+    const legacy = (name) => '$TodayIn_' + crypto.createHash('sha1').update(name).digest('hex').slice(0, 10);
+    const message = { address: 'a@x.com', flags: [legacy('Junk')] };
+    expect(learnFromJunk([message], new Set(), junkAliases('Junk', '/', []))).toEqual([]);
+    expect(learnFromJunk([message], new Set(), junkAliases('INBOX.Junk', '.', []))).toEqual([]);
+    const lower = { address: 'a@x.com', flags: [legacy('junk')] };
+    expect(learnFromJunk([lower], new Set(), junkAliases('Junk', '/', ['junk']))).toEqual([]);
+    expect(learnFromJunk([message], new Set(), junkAliases('Bulk Mail', '/', []))).toHaveLength(1);
+  });
+
+  test('a "Spam" folder that is not the junk mailbox is an ordinary folder', () => {
+    const message = { uid: 1, address: 'a@x.com', flags: [folderKeyword('Spam')] };
+    const aliases = junkAliases('Bulk Mail', '/', []);
+    expect(aliases).not.toContain('Spam');
+    expect(learnFromJunk([message], new Set(), aliases)).toHaveLength(1);
+    const senders = { 'a@x.com': { folder: 'Spam', source: 'learned' } };
+    expect(planJunk([message], senders, ['Spam'], { keepMoved: true, aliases })).toEqual([]);
+    const isJunk = (name) => name.toLowerCase() === 'spam';
+    expect(learnFromJunk([message], new Set(), junkAliases('Spam', '/', [], isJunk))).toEqual([]);
+    expect(junkAliases('INBOX.Spam', '.', [], isJunk)).toEqual(expect.arrayContaining(['Spam', 'spam', 'SPAM']));
+  });
+
+  test('junk learning waits only until enabled contacts have synced', () => {
+    const own = ['me@x.com'];
+    const contacts = [{ primary_email: 'friend@x.com', metadata: null }];
+    expect(junkProtection(own, [], { contactSources: 1, contactsSynced: false })).toBeNull();
+    expect(junkProtection(own, contacts, { contactSources: 1, contactsSynced: false })).toBeNull();
+    expect([...junkProtection(own, [], { contactSources: 1, contactsSynced: true })]).toEqual(['me@x.com']);
+    expect([...junkProtection(own, contacts, { contactSources: 1, contactsSynced: true })].sort()).toEqual(['friend@x.com', 'me@x.com']);
+    expect([...junkProtection(own, [])]).toEqual(['me@x.com']);
   });
 
   test('a user rule, but not an AI rule, already covers its folder', () => {
