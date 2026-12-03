@@ -55,16 +55,19 @@ Design and setup: `docs/PR_REVIEW.md`.
    | behind main, and the same failure was fixed on `main` since | Merge `origin/main` in and push |
    | a check failed | Fixer. A flake is re-run once, with the evidence |
    | unresolved thread by the owner or a Claude review | Fixer fixes or answers it, then resolves it |
-   | unresolved thread by anyone else | Hand it to the owner |
    | findings (any reason that links them), any unanswered | Fixer, for those |
    | malformed marker, or findings not in this PR | Review round of the whole PR |
    | findings with no later review, all answered | Review round |
    | no Claude review, or commits not reviewed | Review round |
    | check running, WAITING, or ERROR | Nothing this run |
    | behind main, and only skipped reasons besides | Merge `origin/main` in and push, if it is the oldest such PR and `main` is green |
-   | UNVERIFIED | Read the threads with the GitHub MCP tools. Any open: fixer. None, and merge state `clean`: READY. Otherwise nothing this run |
+   | UNVERIFIED | Read the threads with the GitHub MCP tools. Any open: the thread rows. None, and merge state `clean`: READY, here and in step 6. Otherwise nothing this run |
+   | unresolved thread by anyone else, and nothing above | Hand it to the owner |
    | `merge state:` or `no commits` | Hand it to the owner |
    | only skipped reasons | Nothing this run |
+
+   A merge of `main` is made in a new worktree too, never the main checkout.
+   An owner comment asking for a change counts as an unanswered finding.
 
    Merge `main` in last, because each merge restarts CI. A clean one needs no new
    review. Only bring up to date the oldest otherwise-ready PR: the next merge to
@@ -92,7 +95,7 @@ branch, and the exact reasons and finding links:
 > Commit with the attribution lines your session gives, then
 > `git push origin HEAD:<branch>`, never forced: if refused, stop and report.
 > If the pre-push hook fails only on tests that also fail on `main`, report that
-> the push waits for `main`. In a cloud session GraphQL is refused: resolve
+> the push waits for `main`, and stop without replying or resolving anything. In a cloud session GraphQL is refused: resolve
 > threads with the GitHub MCP tools.
 > Reply to each finding or thread on the PR, citing the commit or the reason,
 > with the last line
@@ -112,6 +115,8 @@ skipped until the head moves or the owner replies.
 ## Dependabot
 
 Review these too (R12: changelog, our calls, peer ranges). Post the marker, but
-never push: a push stops Dependabot rebasing. Take one at a time: the oldest that is not
-handed off or at a limit. If it is behind or conflicted, comment `@dependabot rebase` once per head, with the footer below it. If it needs code changes, hand it to
+never push: a push stops Dependabot rebasing. Take one at a time: the oldest with
+something to do (not READY, WAITING, handed off, `hands-off`, at a limit, or
+failing only what `main` fails). Reviewers read it and do not install or run
+the new version. If it is behind or conflicted, comment `@dependabot rebase` once per head, with the footer below it. If it needs code changes, hand it to
 the owner.

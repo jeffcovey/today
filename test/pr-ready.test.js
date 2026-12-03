@@ -47,6 +47,8 @@ describe('review rule', () => {
     // As after a merge of main moves the merge base to B.
     const only = { commits: [C, D] };
     expect(reasons([mark(A, C, '1 finding'), mark(B, D, 'clean')], only)).toEqual([]);
+    // Still settled after another push.
+    expect(reasons([mark(A, C, '1 finding'), mark(B, C, 'clean'), mark(C, D, 'clean')], only)).toEqual([]);
   });
   test('a range outside the history counts for nothing', () => expect(reasons([mark(A, sha('e'), 'clean')])).toEqual(['no Claude review']));
   test('only the owner counts', () => {
@@ -73,7 +75,13 @@ describe('review rule', () => {
   test.each(['Claude review (round 2): ', '_Claude review: '])('%s is a near-miss', start => {
     expect(parseReview(comment(`${start}${A}..${D} — 3 findings${FOOTER}`)).malformed).toBeTruthy();
   });
-  test('ordinary comments are ignored', () => expect(parseReview(comment('Claude review agreed with me'))).toBeNull());
+  test.each(['Claude review agreed with me', 'Claude review findings 2 and 3 are wrong', 'Claude review is done; ship it once CI is clean', `> Claude review: ${A}..${D} — 3 findings`])('%s is ignored', body => {
+    expect(parseReview(comment(body))).toBeNull();
+  });
+  test('an early partial review after a near-miss does not clear it', () => {
+    const bad = comment(`Claude review: ${A}..${D} - clean${FOOTER}`);
+    expect(reasons([mark(A, D, 'clean'), bad, mark(A, B, 'clean')])).toHaveLength(1);
+  });
 });
 
 describe('checks', () => {

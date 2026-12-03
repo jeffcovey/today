@@ -33,7 +33,12 @@ function run(cmd, args) {
   return out.stdout;
 }
 const git = (...args) => run('git', args).trim();
-const gitOk = (...args) => start('git', args).status;
+function gitOk(...args) {
+  const { status } = start('git', args);
+  // merge-base says no with 1; anything else is an error, never an answer.
+  if (args[0] === 'merge-base' && status !== 0 && status !== 1) throw new Error(`git ${args.join(' ')} failed`);
+  return status;
+}
 const get = p => JSON.parse(run('gh', ['api', '-X', 'GET', `repos/${REPO}/${p}`]));
 
 // Pages by number: the cloud proxy refuses the Link header's rel="next" URLs.
@@ -113,7 +118,7 @@ function judge(number) {
   const after = get(`pulls/${number}`);
   // A marker posted or edited mid-read matters as much as a push.
   const sign = list => list.map(c => `${c.id}:${c.updated_at}`).join();
-  const moved = after.head.sha !== head || after.draft !== pr.draft || sign(getAll(`issues/${number}/comments`)) !== sign(comments);
+  const moved = after.head.sha !== head || after.draft !== pr.draft || after.state !== 'open' || after.base.ref !== BASE || sign(getAll(`issues/${number}/comments`)) !== sign(comments);
   return { ...info, ...verdict({ pr: after, review, checks, threads, headMoved: moved }) };
 }
 

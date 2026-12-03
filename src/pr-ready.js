@@ -28,7 +28,9 @@
  */
 
 const MARKER = /^Claude review: ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40}) — (?:(clean)|1 finding|([2-9]|[1-9]\d+) findings)$/;
-const CLAIM = /^[\W_]*claude review(?:ed)?\b(?:\W*[:—–-]|.*(?:\bfindings?\b|\bclean\b|[0-9a-f]{6,40}\.\.))/i;
+const CLAIM = /^[^a-z0-9>]*claude review(?:ed)?\b(?:\W*[:—–-]|.*[0-9a-f]{6,40}\.\.)/i;
+// Looser wording counts only from a session (footer): the owner may write it as prose.
+const SESSION_CLAIM = /^[^a-z0-9>]*claude review(?:ed)?\b.*\b(?:findings?|clean)\b/i;
 const FOOTER = /Generated with \[Claude Code\]\(https:\/\/claude\.(?:ai|com)\//;
 
 export const THREADS_QUERY = 'query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{url}}}}}}}';
@@ -54,7 +56,8 @@ export function assertReadOnly(cmd, args) {
 export function parseReview(comment) {
   if (comment.author_association !== 'OWNER' || comment.user?.type === 'Bot') return null;
   const body = comment.body || '';
-  if (!CLAIM.test(body.trimStart().split('\n')[0])) return null;
+  const opening = body.trimStart().split('\n')[0];
+  if (!CLAIM.test(opening) && !(FOOTER.test(body) && SESSION_CLAIM.test(opening))) return null;
   const match = body.split('\n')[0].trimEnd().match(MARKER);
   const at = { url: comment.html_url, createdAt: comment.created_at };
   if (!match) return { ...at, malformed: 'first line is not exactly a marker' };
@@ -94,7 +97,9 @@ export function reviewReasons({ head, commits, cleanMerges, comments, resolve, i
 
   const work = commits.filter(sha => !cleanMerges.has(sha));
   const inRange = (sha, r) => isAncestor(sha, r.end) && !isAncestor(sha, r.base);
-  const coversAll = r => work.every(sha => inRange(sha, r));
+  // The whole PR as it stood at that review: later pushes do not undo it.
+  const coversAll = r => work.every(sha => !isAncestor(sha, r.end) || inRange(sha, r))
+    && reviews.every(other => other.order >= r.order || isAncestor(other.end, r.end));
   const reasons = [];
   for (const bad of malformed) {
     if (!reviews.some(r => r.order > bad.order && coversAll(r))) {
