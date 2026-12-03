@@ -36,14 +36,21 @@ const requested = fileFilter
 const incremental = requested !== null && requested.every(f => fs.existsSync(f));
 const recipeFiles = incremental ? requested : findRecipeFiles(rootDir);
 
+// A read that could not see the whole library reports an error, so the loader
+// keeps the rows it has instead of replacing them with a partial set.
+function fail(message) {
+  console.log(JSON.stringify({ entries: [], error: message }));
+}
+
 const entries = [];
+const unreadable = [];
 for (const filePath of recipeFiles) {
   const relativePath = path.relative(projectRoot, filePath);
   let content;
   try {
     content = fs.readFileSync(filePath, 'utf8');
   } catch (error) {
-    console.error(`Error reading ${filePath}: ${error.message}`);
+    unreadable.push(`${relativePath} (${error.code || error.message})`);
     continue;
   }
 
@@ -74,11 +81,16 @@ for (const filePath of recipeFiles) {
   });
 }
 
-// A full read omits files_processed so the loader replaces every row.
-const output = { entries };
-if (incremental) {
-  output.files_processed = recipeFiles.map(f => path.relative(projectRoot, f));
-  output.incremental = true;
+if (!incremental && !fs.existsSync(rootDir)) {
+  fail(`Recipe directory not found: ${path.relative(projectRoot, rootDir) || rootDir}. Check recipes_directory in the markdown-recipes plugin settings.`);
+} else if (unreadable.length) {
+  fail(`Could not read ${unreadable.length} recipe file(s): ${unreadable.join(', ')}`);
+} else {
+  // A full read omits files_processed so the loader replaces every row.
+  const output = { entries };
+  if (incremental) {
+    output.files_processed = recipeFiles.map(f => path.relative(projectRoot, f));
+    output.incremental = true;
+  }
+  console.log(JSON.stringify(output));
 }
-
-console.log(JSON.stringify(output));

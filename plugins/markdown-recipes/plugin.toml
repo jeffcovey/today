@@ -19,8 +19,8 @@ The body holds the photo, description, ingredients, steps and notes:
 ```markdown
 ---
 name: Butter Chickpeas
-url: https://thealmondeater.com/butter-chickpeas/
-image: https://thealmondeater.com/butter-chickpeas.jpg
+url: https://example.com/butter-chickpeas/
+image: https://example.com/butter-chickpeas.jpg
 author: Jane Cook
 dateAdded: 2025-03-01
 recipeCategory: [dinner]
@@ -40,7 +40,7 @@ aggregateRating:
 
 # Butter Chickpeas
 
-![Butter Chickpeas](https://thealmondeater.com/butter-chickpeas.jpg)
+![Butter Chickpeas](https://example.com/butter-chickpeas.jpg)
 
 A short description.
 
@@ -60,8 +60,11 @@ Anything else.
 ```
 
 Every field and section is optional. Times can be ISO 8601 (`PT1H30M`) or
-plain (`1h 30m`). `### Headings` inside Instructions split the steps into
-sections.
+plain (`1h 30m`). `### Headings` inside Ingredients or Instructions label the
+items under them (`### Sauce` gives `Sauce: 2 tbsp butter`). A line indented
+under an ingredient or step, wrapped text or a nested sub-item, belongs to that
+item. If the recipe directory is missing or a recipe file cannot be read, the
+sync reports an error and keeps the library it already has.
 """
 
 aiInstructions = """

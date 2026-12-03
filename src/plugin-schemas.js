@@ -1140,6 +1140,98 @@ Common queries:
     indexes: ['source', 'full_name', 'birthday']
   },
 
+  'messages': {
+    table: 'messages',
+    staleMinutes: 30,
+    ai: {
+      name: 'Apple Messages',
+      description: `Recent messages from Apple Messages (iMessage and SMS).
+These are personal text conversations with contacts.
+Use this to understand recent communications, pending replies, and personal context.`,
+      defaultCommand: 'bin/messages recent -d 2',
+      queryInstructions: `Commands: bin/messages recent [-d N] [--from CONTACT]
+SQL: SELECT chat_name, sender, text, date FROM messages WHERE date > datetime('now', '-2 days') ORDER BY date DESC`
+    },
+    fields: {
+      id: {
+        sqlType: 'TEXT PRIMARY KEY',
+        jsType: 'string',
+        required: false,
+        description: 'Unique identifier (source:message_guid)'
+      },
+      source: {
+        sqlType: 'TEXT NOT NULL',
+        dbOnly: true,
+        description: 'Plugin source identifier'
+      },
+      chat_id: {
+        sqlType: 'TEXT NOT NULL',
+        jsType: 'string',
+        required: true,
+        description: 'Conversation identifier (phone/email for 1:1, group id for group chats)'
+      },
+      chat_name: {
+        sqlType: 'TEXT',
+        jsType: 'string',
+        required: false,
+        description: 'Display name of the conversation (contact name or group name)'
+      },
+      sender: {
+        sqlType: 'TEXT NOT NULL',
+        jsType: 'string',
+        required: true,
+        description: 'Sender handle (phone/email) or "me" for outgoing messages'
+      },
+      is_from_me: {
+        sqlType: 'INTEGER NOT NULL DEFAULT 0',
+        jsType: 'number',
+        required: false,
+        description: 'Whether the message was sent by the user (1) or received (0)'
+      },
+      text: {
+        sqlType: 'TEXT',
+        jsType: 'string',
+        required: false,
+        description: 'Message text content'
+      },
+      date: {
+        sqlType: 'DATETIME NOT NULL',
+        jsType: 'string',
+        required: true,
+        description: 'Message timestamp (ISO 8601)'
+      },
+      service: {
+        sqlType: 'TEXT',
+        jsType: 'string',
+        required: false,
+        description: 'Messaging service: iMessage or SMS'
+      },
+      attachments: {
+        sqlType: 'TEXT',
+        jsType: 'string',
+        required: false,
+        description: 'JSON array of attachment metadata'
+      },
+      metadata: {
+        sqlType: 'TEXT',
+        jsType: 'string',
+        required: false,
+        description: 'JSON blob for extra data (reactions, tapbacks, etc.)'
+      },
+      created_at: {
+        sqlType: 'DATETIME DEFAULT CURRENT_TIMESTAMP',
+        dbOnly: true,
+        description: 'Record creation timestamp'
+      },
+      updated_at: {
+        sqlType: 'DATETIME DEFAULT CURRENT_TIMESTAMP',
+        dbOnly: true,
+        description: 'Record update timestamp'
+      }
+    },
+    indexes: ['source', 'date', 'chat_id', 'sender']
+  },
+
   'recipes': {
     table: 'recipes',
     staleMinutes: 30, // Recipe files change rarely; the vault watcher catches edits
@@ -1304,98 +1396,6 @@ SQL: SELECT title, categories, total_time_minutes, calories, protein_grams FROM 
       }
     },
     indexes: ['source', 'title']
-  },
-
-  'messages': {
-    table: 'messages',
-    staleMinutes: 30,
-    ai: {
-      name: 'Apple Messages',
-      description: `Recent messages from Apple Messages (iMessage and SMS).
-These are personal text conversations with contacts.
-Use this to understand recent communications, pending replies, and personal context.`,
-      defaultCommand: 'bin/messages recent -d 2',
-      queryInstructions: `Commands: bin/messages recent [-d N] [--from CONTACT]
-SQL: SELECT chat_name, sender, text, date FROM messages WHERE date > datetime('now', '-2 days') ORDER BY date DESC`
-    },
-    fields: {
-      id: {
-        sqlType: 'TEXT PRIMARY KEY',
-        jsType: 'string',
-        required: false,
-        description: 'Unique identifier (source:message_guid)'
-      },
-      source: {
-        sqlType: 'TEXT NOT NULL',
-        dbOnly: true,
-        description: 'Plugin source identifier'
-      },
-      chat_id: {
-        sqlType: 'TEXT NOT NULL',
-        jsType: 'string',
-        required: true,
-        description: 'Conversation identifier (phone/email for 1:1, group id for group chats)'
-      },
-      chat_name: {
-        sqlType: 'TEXT',
-        jsType: 'string',
-        required: false,
-        description: 'Display name of the conversation (contact name or group name)'
-      },
-      sender: {
-        sqlType: 'TEXT NOT NULL',
-        jsType: 'string',
-        required: true,
-        description: 'Sender handle (phone/email) or "me" for outgoing messages'
-      },
-      is_from_me: {
-        sqlType: 'INTEGER NOT NULL DEFAULT 0',
-        jsType: 'number',
-        required: false,
-        description: 'Whether the message was sent by the user (1) or received (0)'
-      },
-      text: {
-        sqlType: 'TEXT',
-        jsType: 'string',
-        required: false,
-        description: 'Message text content'
-      },
-      date: {
-        sqlType: 'DATETIME NOT NULL',
-        jsType: 'string',
-        required: true,
-        description: 'Message timestamp (ISO 8601)'
-      },
-      service: {
-        sqlType: 'TEXT',
-        jsType: 'string',
-        required: false,
-        description: 'Messaging service: iMessage or SMS'
-      },
-      attachments: {
-        sqlType: 'TEXT',
-        jsType: 'string',
-        required: false,
-        description: 'JSON array of attachment metadata'
-      },
-      metadata: {
-        sqlType: 'TEXT',
-        jsType: 'string',
-        required: false,
-        description: 'JSON blob for extra data (reactions, tapbacks, etc.)'
-      },
-      created_at: {
-        sqlType: 'DATETIME DEFAULT CURRENT_TIMESTAMP',
-        dbOnly: true,
-        description: 'Record creation timestamp'
-      },
-      updated_at: {
-        sqlType: 'DATETIME DEFAULT CURRENT_TIMESTAMP',
-        dbOnly: true,
-        description: 'Record update timestamp'
-      }
-    },
-    indexes: ['source', 'date', 'chat_id', 'sender']
   },
 
   'utility': {

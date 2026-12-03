@@ -8,15 +8,16 @@ export function parseDuration(value) {
   if (value == null || value === '') return null;
   if (typeof value === 'number') return value;
   const text = String(value);
-  const iso = text.match(/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i);
+  const n = '(\\d+(?:\\.\\d+)?)';
+  const iso = text.match(new RegExp(`^P(?:${n}D)?(?:T(?:${n}H)?(?:${n}M)?(?:${n}S)?)?$`, 'i'));
   if (iso && (iso[1] || iso[2] || iso[3] || iso[4])) {
     const seconds = (+iso[1] || 0) * 86400 + (+iso[2] || 0) * 3600 + (+iso[3] || 0) * 60 + (+iso[4] || 0);
     return Math.round(seconds / 60);
   }
-  const hours = text.match(/(\d+)\s*h/i);
-  const minutes = text.match(/(\d+)\s*m/i);
+  const hours = text.match(new RegExp(`${n}\\s*h`, 'i'));
+  const minutes = text.match(new RegExp(`${n}\\s*m`, 'i'));
   if (!hours && !minutes) return null;
-  return (hours ? +hours[1] * 60 : 0) + (minutes ? +minutes[1] : 0);
+  return Math.round((hours ? +hours[1] * 60 : 0) + (minutes ? +minutes[1] : 0));
 }
 
 function toList(value) {
@@ -25,9 +26,49 @@ function toList(value) {
   return items.map(item => String(item).trim()).filter(Boolean);
 }
 
+// The first number in a value like "1,250 kcal" or "approx. 8 g". A comma is
+// read as a thousands separator only in groups of three digits.
 function leadingNumber(value) {
-  const match = value == null ? null : String(value).match(/[\d.]+/);
-  return match ? parseFloat(match[0]) : null;
+  const match = value == null ? null : String(value).match(/(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+/);
+  return match ? parseFloat(match[0].replace(/,/g, '')) : null;
+}
+
+// schema.org lets a value be text, a Thing ({name} or {url}) or an array of
+// either.
+function names(value, key) {
+  const items = Array.isArray(value) ? value : [value];
+  return items
+    .map(item => (item && typeof item === 'object' ? item[key] ?? (key === 'url' ? item.contentUrl : undefined) : item))
+    .filter(item => item != null && item !== '')
+    .map(item => String(item).trim())
+    .filter(Boolean);
+}
+
+// List sections (ingredients, instructions): a line indented deeper than the
+// item before it continues that item (a wrapped line or a nested sub-item);
+// `###` headings label the items under them.
+function listItems(lines) {
+  const items = [];
+  let last = null;
+  for (const { line, subsection } of lines) {
+    if (!line.trim()) continue;
+    const indent = line.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+    const text = stripMarker(line.trim());
+    if (last && indent > last.indent && last.subsection === subsection) {
+      const nested = text !== line.trim() && !last.text.endsWith(':');
+      last.text += (nested ? '; ' : ' ') + text;
+    } else {
+      last = { text, subsection, indent };
+      items.push(last);
+    }
+  }
+  return items.map(item => (item.subsection ? `${item.subsection}: ${item.text}` : item.text));
+}
+
+// Prose sections (notes) keep their paragraphs and headings.
+function proseText(lines) {
+  const text = lines.map(({ line }) => line.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return text || null;
 }
 
 function splitFrontmatter(content) {
@@ -64,9 +105,9 @@ export function parseRecipe(content, fallbackTitle) {
       subsection = null;
     } else if (h && current) {
       subsection = h[2];
+      sections[current].push({ line, subsection: null, heading: true });
     } else if (current) {
-      const text = line.trim();
-      if (text) sections[current].push(subsection && current === 'instructions' ? `${subsection}: ${stripMarker(text)}` : text);
+      sections[current].push({ line, subsection });
     } else {
       intro.push(line);
     }
@@ -76,9 +117,11 @@ export function parseRecipe(content, fallbackTitle) {
     .filter(line => !/^\s*!\[[^\]]*\]\([^)]*\)\s*$/.test(line))
     .join('\n').trim();
 
-  const images = toList(data.image);
+  const listSection = name => listItems((sections[name] || []).filter(entry => !entry.heading));
+  const images = names(data.image, 'url');
   const nutrition = data.nutrition && typeof data.nutrition === 'object' ? data.nutrition : {};
-  const author = typeof data.author === 'object' ? data.author?.name : data.author;
+  const author = names(data.author, 'name').join(', ');
+  const servings = names(data.recipeYield, 'name')[0];
 
   return {
     title: String(data.name || heading || fallbackTitle),
@@ -89,17 +132,17 @@ export function parseRecipe(content, fallbackTitle) {
     prep_time_minutes: parseDuration(data.prepTime),
     cook_time_minutes: parseDuration(data.cookTime),
     total_time_minutes: parseDuration(data.totalTime),
-    servings: data.recipeYield != null ? String(data.recipeYield) : null,
+    servings: servings || null,
     url: data.url ? String(data.url) : null,
     author: author ? String(author) : null,
     image_url: images[0] || null,
     rating: leadingNumber(data.aggregateRating?.ratingValue),
-    ingredients: (sections.ingredients || []).map(stripMarker),
-    instructions: (sections.instructions || []).map(stripMarker),
+    ingredients: listSection('ingredients'),
+    instructions: listSection('instructions'),
     nutrition,
     calories: leadingNumber(nutrition.calories),
     protein_grams: leadingNumber(nutrition.proteinContent),
-    notes: (sections.notes || []).join('\n') || null,
+    notes: proseText(sections.notes || []),
     date_added: data.dateAdded ? String(data.dateAdded) : null,
     extra: {
       ...(data.aggregateRating?.ratingCount != null ? { rating_count: data.aggregateRating.ratingCount } : {}),

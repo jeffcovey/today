@@ -94,12 +94,55 @@ describe('parseRecipe', () => {
     expect(broken.title).toBe('Pie');
     expect(broken.extra.frontmatter_error).toBeTruthy();
   });
+
+  test('reads numbers with thousands separators or a leading abbreviation', () => {
+    const r = parseRecipe('---\nnutrition:\n  calories: "1,250 kcal"\n  proteinContent: approx. 8 g\naggregateRating:\n  ratingValue: ".5"\n---\n', 'x');
+    expect(r.calories).toBe(1250);
+    expect(r.protein_grams).toBe(8);
+    expect(r.rating).toBe(0.5);
+  });
+
+  test('reads schema.org ImageObject, author arrays and yield arrays', () => {
+    const r = parseRecipe([
+      '---',
+      'image: {url: "https://example.com/c.jpg"}',
+      'author: [{name: Ann Baker}, {name: Bo Chef}]',
+      'recipeYield: ["4", "4 servings"]',
+      '---',
+      ''
+    ].join('\n'), 'x');
+    expect(r.image_url).toBe('https://example.com/c.jpg');
+    expect(r.author).toBe('Ann Baker, Bo Chef');
+    expect(r.servings).toBe('4');
+    expect(parseRecipe('---\nimage: [{contentUrl: "https://example.com/d.jpg"}]\nauthor: {name: Ann Baker}\n---\n', 'x'))
+      .toMatchObject({ image_url: 'https://example.com/d.jpg', author: 'Ann Baker' });
+  });
+
+  test('labels grouped ingredients with their group heading', () => {
+    const r = parseRecipe('## Ingredients\n\n### Sauce\n\n- 1 cup tomato\n\n### Dough\n\n- 2 cups flour\n', 'x');
+    expect(r.ingredients).toEqual(['Sauce: 1 cup tomato', 'Dough: 2 cups flour']);
+  });
+
+  test('joins wrapped lines and nested sub-items to their item', () => {
+    const r = parseRecipe([
+      '## Ingredients', '', '  - 1 egg', '  - 1 cup milk', '',
+      '## Instructions', '', '1. Whisk the egg', '   with the milk.', '2. Bake:', '   - 10 minutes covered', '   - 5 uncovered', '3. Serve.'
+    ].join('\n'), 'x');
+    expect(r.ingredients).toEqual(['1 egg', '1 cup milk']);
+    expect(r.instructions).toEqual(['Whisk the egg with the milk.', 'Bake: 10 minutes covered; 5 uncovered', 'Serve.']);
+  });
+
+  test('keeps paragraphs and headings in notes', () => {
+    const r = parseRecipe('## Notes\n\nFirst paragraph.\n\n\n### Storage\n\nKeeps two days.\n', 'x');
+    expect(r.notes).toBe('First paragraph.\n\n### Storage\n\nKeeps two days.');
+  });
 });
 
 describe('parseDuration', () => {
   test.each([
     ['PT25M', 25], ['PT1H', 60], ['PT8H10M', 490], ['PT3M40S', 4], ['P1D', 1440],
-    ['25m', 25], ['1h 30m', 90], ['', null], ['about a while', null], [null, null]
+    ['25m', 25], ['1h 30m', 90], ['', null], ['about a while', null], [null, null],
+    ['1.5 hours', 90], ['PT0.5H', 30], ['PT1.5M', 2], ['2.5 h 10 min', 160]
   ])('%s → %s', (text, minutes) => {
     expect(parseDuration(text)).toBe(minutes);
   });

@@ -21,8 +21,8 @@ describe('markdown-recipes read', () => {
 
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  function runReader(fileFilter) {
-    const result = spawnSync(process.execPath, [readScript], {
+  function runReader(fileFilter, nodeArgs = []) {
+    const result = spawnSync(process.execPath, [...nodeArgs, readScript], {
       cwd: root,
       env: {
         ...process.env,
@@ -51,6 +51,31 @@ describe('markdown-recipes read', () => {
     expect(result.output.entries).toEqual([]);
     expect(result.output.files_processed).toEqual([]);
     expect(result.output.incremental).toBe(true);
+  });
+
+  test('a missing recipe directory is an error, not an empty library', () => {
+    fs.rmSync(path.join(root, 'vault/recipes'), { recursive: true });
+    const result = runReader('');
+
+    expect(result.status).toBe(0);
+    expect(result.output.error).toMatch(/Recipe directory not found: vault\/recipes/);
+    expect(result.output.entries).toEqual([]);
+  });
+
+  test('an unreadable recipe file is an error, so the full read does not drop its row', () => {
+    fs.writeFileSync(path.join(root, 'vault/recipes/locked.md'), '# Locked\n');
+    // Make that one read fail the way a permission error or cloud placeholder does.
+    const failRead = `import fs from 'fs';
+      const read = fs.readFileSync;
+      fs.readFileSync = function (file, ...rest) {
+        if (String(file).endsWith('locked.md')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return read.call(this, file, ...rest);
+      };`;
+    const result = runReader('', ['--import', `data:text/javascript,${encodeURIComponent(failRead)}`]);
+
+    expect(result.status).toBe(0);
+    expect(result.output.error).toBe('Could not read 1 recipe file(s): vault/recipes/locked.md (EACCES)');
+    expect(result.output.entries).toEqual([]);
   });
 
   test('show finds a recipe using the file path it prints', () => {
@@ -86,5 +111,58 @@ describe('markdown-recipes read', () => {
     expect(result.stdout).toContain('Keep');
     expect(result.stdout).toContain(`File: ${filePath}`);
     expect(result.stdout).toContain('Water');
+  });
+
+  function runRecipes(recipes, ...args) {
+    const configPath = path.join(root, 'config.toml');
+    fs.writeFileSync(configPath, 'timezone = "UTC"\n');
+    fs.mkdirSync(path.join(root, '.data'), { recursive: true });
+    const db = new Database(path.join(root, '.data/today.db'));
+    db.exec(`CREATE TABLE recipes (${getSqlColumns('recipes')})`);
+    const insert = db.prepare(`INSERT INTO recipes (
+      id, source, title, categories, cuisines, keywords, ingredients, instructions, nutrition, calories, metadata
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const r of recipes) {
+      insert.run(`markdown-recipes/default:${r.title}`, 'markdown-recipes/default', r.title, '[]', '[]', '[]',
+        JSON.stringify(r.ingredients || []), '[]', r.nutrition ? JSON.stringify(r.nutrition) : null,
+        r.calories ?? null, '{}');
+    }
+    db.close();
+    return spawnSync(process.execPath, [recipesBin, ...args], {
+      cwd: root,
+      env: { ...process.env, TODAY_CONFIG: configPath },
+      encoding: 'utf8'
+    });
+  }
+
+  const LIBRARY = [
+    { title: 'Bean Stew', ingredients: ['1 can beans', '2 cups stock'] },
+    { title: '100% Rye', ingredients: ['rye flour'] }
+  ];
+
+  test.each([
+    ['_', []],
+    ['%', ['100% Rye']],
+    ['"', []],
+    [',', []],
+    ['cups stock', ['Bean Stew']]
+  ])('search %s matches literally, not the JSON text', (term, titles) => {
+    const result = runRecipes(LIBRARY, 'search', term);
+    expect(result.status).toBe(0);
+    const found = LIBRARY.map(r => r.title).filter(title => result.stdout.includes(title));
+    expect(found).toEqual(titles);
+  });
+
+  test('show does not treat _ in a title as a wildcard', () => {
+    const result = runRecipes(LIBRARY, 'show', 'n_S');
+    expect(result.stdout).toContain('No recipe matches "n_S"');
+  });
+
+  test('stats counts a recipe with nutrition but no calories as having nutrition', () => {
+    const result = runRecipes([
+      { title: 'Protein Only', nutrition: { proteinContent: '8 g' } },
+      { title: 'Plain' }
+    ], 'stats');
+    expect(result.stdout).toContain('Recipe library: 2 recipes, 1 with nutrition');
   });
 });

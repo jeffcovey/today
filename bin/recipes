@@ -15,6 +15,11 @@ function tableExists(db) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'recipes'").get());
 }
 
+// A LIKE pattern that matches the term literally: % and _ are not wildcards.
+function containsPattern(term) {
+  return `%${term.replace(/[\\%_]/g, ch => `\\${ch}`)}%`;
+}
+
 function parseJson(value, fallback) {
   if (!value) return fallback;
   try { return JSON.parse(value); } catch { return fallback; }
@@ -80,13 +85,16 @@ program
   .description('Search titles, ingredients, categories, cuisines, keywords, descriptions and notes')
   .action(async (term) => {
     const db = await openLibrary();
-    const like = `%${term}%`;
+    // List columns hold JSON arrays; search their values, not the JSON text,
+    // so a quote or comma in the term does not match every recipe.
+    const inList = column =>
+      `EXISTS (SELECT 1 FROM json_each(recipes.${column}) WHERE json_each.value LIKE @like ESCAPE '\\')`;
     const rows = db.prepare(`
       SELECT ${SUMMARY_COLUMNS} FROM recipes
-      WHERE title LIKE ? OR ingredients LIKE ? OR categories LIKE ? OR cuisines LIKE ?
-         OR keywords LIKE ? OR description LIKE ? OR notes LIKE ?
+      WHERE title LIKE @like ESCAPE '\\' OR description LIKE @like ESCAPE '\\' OR notes LIKE @like ESCAPE '\\'
+         OR ${['ingredients', 'categories', 'cuisines', 'keywords'].map(inList).join(' OR ')}
       ORDER BY title
-    `).all(like, like, like, like, like, like, like);
+    `).all({ like: containsPattern(term) });
     printRows(db, rows, `No recipes match "${term}".`);
   });
 
@@ -98,7 +106,7 @@ program
     const recipe =
       db.prepare(`SELECT * FROM recipes
                   WHERE lower(title) = lower(?) OR json_extract(metadata, '$.file_path') = ?`).get(title, title) ||
-      db.prepare('SELECT * FROM recipes WHERE title LIKE ? ORDER BY length(title) LIMIT 1').get(`%${title}%`);
+      db.prepare("SELECT * FROM recipes WHERE title LIKE ? ESCAPE '\\' ORDER BY length(title) LIMIT 1").get(containsPattern(title));
     if (!recipe) {
       console.log(`No recipe matches "${title}".`);
       return;
@@ -155,7 +163,7 @@ program
   .action(async () => {
     const db = await openLibrary();
     const { total, with_nutrition } = db.prepare(
-      'SELECT COUNT(*) AS total, COUNT(calories) AS with_nutrition FROM recipes'
+      'SELECT COUNT(*) AS total, COUNT(nutrition) AS with_nutrition FROM recipes'
     ).get();
     const categories = db.prepare(`
       SELECT lower(json_each.value) AS category, COUNT(*) AS n
