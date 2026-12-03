@@ -620,6 +620,7 @@ npm run test:coverage          # Coverage report
 ## Documentation
 
 - [Architecture Guide](docs/ARCHITECTURE.md) - System architecture, data flow, schema, sync, deployment, and API overview
+- [Pull Request Review](docs/PR_REVIEW.md) - How Claude reviews and fixes PRs, and how to schedule it
 - [Email Setup Guide](docs/EMAIL_SETUP.md) - Configure email integration
 
 ## License

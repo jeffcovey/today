@@ -115,3 +115,66 @@ describe('finance graph source', () => {
     expect(names).toContain('Business: Expenses');
   });
 });
+
+describe('Debt', () => {
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const daysAgo = (n) => { const d = new Date(); d.setUTCDate(d.getUTCDate() - n); return iso(d); };
+  // The last day of the month `back` months before this one.
+  const monthEnd = (back) => { const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - back + 1); d.setUTCDate(0); return iso(d); };
+
+  function debtDb() {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE financial_transactions (
+      id TEXT PRIMARY KEY, source TEXT, date DATE, account TEXT, amount REAL,
+      scheduled INTEGER DEFAULT 0, superseded_by TEXT, metadata TEXT
+    )`);
+    db.exec(`CREATE TABLE account_balances (
+      id TEXT, source TEXT, budget_id TEXT, account_id TEXT, account TEXT, type TEXT, balance REAL
+    )`);
+    return db;
+  }
+
+  function tx(db, id, budget, account, date, amount) {
+    db.prepare(`INSERT INTO financial_transactions VALUES (?, 'ynab-api/p', ?, 'Visa', ?, 0, NULL, ?)`)
+      .run(id, date, amount, JSON.stringify({ budget_id: budget, account_id: account }));
+  }
+
+  function debt(db, modifier) {
+    return db.prepare(buildQuery('finance', 'Debt', modifier)).raw().all()
+      .map(([month, value]) => [month, Math.round(value)]);
+  }
+
+  test('each month-end balance is today\'s with later transactions undone', () => {
+    const db = debtDb();
+    db.prepare(`INSERT INTO account_balances VALUES ('b1:visa', 'ynab-api/p', 'b1', 'visa', 'Visa', 'creditCard', -1500)`).run();
+    tx(db, 't0', 'b1', 'visa', daysAgo(400), -1000);
+    tx(db, 't1', 'b1', 'visa', `${monthEnd(0).slice(0, 7)}-01`, -500);
+    const rows = debt(db, '-2 months');
+    expect(rows.at(-1)[1]).toBe(1500);
+    expect(rows.at(-2)[1]).toBe(1000);
+  });
+
+  test('an account of the same name in another budget is not mixed in', () => {
+    const db = debtDb();
+    db.prepare(`INSERT INTO account_balances VALUES ('b1:visa', 'ynab-api/p', 'b1', 'visa', 'Visa', 'creditCard', -1500)`).run();
+    tx(db, 't0', 'b1', 'visa', daysAgo(400), -1500);
+    tx(db, 'other', 'b2', 'visa2', `${monthEnd(0).slice(0, 7)}-01`, -9999);
+    expect(debt(db, '-2 months').every(([, v]) => v === 1500)).toBe(true);
+  });
+
+  test('months older than the stored history are left out, not guessed', () => {
+    const db = debtDb();
+    db.prepare(`INSERT INTO account_balances VALUES ('b1:visa', 'ynab-api/p', 'b1', 'visa', 'Visa', 'creditCard', -100)`).run();
+    tx(db, 't0', 'b1', 'visa', daysAgo(45), -100);
+    const months = debt(db, '-5 years').map(r => r[0]);
+    expect(months.length).toBeLessThanOrEqual(3);
+    expect(months.at(-1)).toBe(monthEnd(0).slice(0, 7));
+  });
+
+  test('windows longer than two years reach back as far as history allows', () => {
+    const db = debtDb();
+    db.prepare(`INSERT INTO account_balances VALUES ('b1:visa', 'ynab-api/p', 'b1', 'visa', 'Visa', 'creditCard', -100)`).run();
+    tx(db, 't0', 'b1', 'visa', daysAgo(4 * 365), -100);
+    expect(debt(db, '-3 years').length).toBeGreaterThanOrEqual(36);
+  });
+});

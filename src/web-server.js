@@ -38,7 +38,7 @@ import { getDatabase } from './database-service.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 import { convertEmojisToIcons } from './emoji-mappings.js';
 import { getMarkdownFileCache } from './markdown-file-cache.js';
-import { getAbsoluteVaultPath, getAppDirectory, getConfig, getPublicBaseUrl, getVaultPath } from './config.js';
+import { getAbsoluteVaultPath, getAppDirectory, getConfig, getFocusPresets, getPublicBaseUrl, getVaultPath } from './config.js';
 import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-utils.js';
 import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
 import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
@@ -73,7 +73,7 @@ import {
   buildMessages,
 } from './ai-chat/index.js';
 import { getNavbar, getThemeBootstrapScript, getDisplayMenuHtml, getToolLinksHtml, getSearchToggleHtml, getSearchFormHtml, getSearchRowHtml, THEME_COOKIE_NAME } from './web/navbar.js';
-import { attachConsole, getConsoleConfig, CONSOLE_PATH, CONSOLE_SOCKET_PATH } from './web-console.js';
+import { attachConsole, createConsoleLaunch, getConsoleConfig, originMatchesHost, CONSOLE_PATH, CONSOLE_SOCKET_PATH } from './web-console.js';
 import { attachMcp, getMcpConfig, getOrCreateMcpToken, MCP_PATH, MCP_TOKEN_ENV } from './web-mcp.js';
 import { getStoredThemeMode, setStoredThemeMode, isThemeMode, THEME_MODES,
   getStoredThemeName, setStoredThemeName, isThemeName, readWebPreferences } from './web-preferences.js';
@@ -104,6 +104,9 @@ import { injectRoleReplyForms, saveRoleReply, ROLE_REPLY_ENDPOINT } from '../plu
 import { roleBlocksToCards } from '../plugins/roles/web-cards.js';
 import { CANCELLED_CHECKBOX_ATTRS, enableTaskCheckboxes, isCancelledTaskLine, markTaskListItems } from './task-checkboxes.js';
 import { getProjectsDueForReview } from './projects.js';
+import { pullVault } from './git-pull.js';
+import { warmRequestAllowed, WARM_TOKEN_HEADER } from './cache-warm-auth.js';
+import { configuredToken as trmnlToken, trmnlTarget, TRMNL_PREFIX } from './trmnl-access.js';
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
@@ -279,7 +282,7 @@ const CACHE_MAX_SIZE = 100; // Maximum number of cached files
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour TTL for cache entries
 // Bump when rendered HTML or the head bootstrap changes.
 // 2: the head gained the <link> to /theme.css.
-const HTML_CACHE_RENDER_VERSION = 2;
+const HTML_CACHE_RENDER_VERSION = 3;
 
 // Disk-based HTML cache (persists across server restarts)
 const DISK_CACHE_DIR = path.join(__dirname, '..', '.data', 'html-cache');
@@ -427,6 +430,8 @@ const validPassword = getOrCreatePassword();
 // headers. Shared with the console's WebSocket upgrade.
 function isAuthenticatedRequest(req) {
   if (req.session && req.session.authenticated) return true;
+  // Set only by the /trmnl handler below, for a GET or HEAD with the token
+  if (req.trmnlAuthorized && (req.method === 'GET' || req.method === 'HEAD')) return true;
   const authHeader = req.headers.authorization;
   return Boolean(authHeader && authHeader.startsWith('Bearer ') && authHeader.slice(7) === validPassword);
 }
@@ -485,6 +490,17 @@ app.get("/auth/logout", (req,res) => req.session.destroy(() => res.redirect("/au
 
 const authMiddleware = sessionAuth;
 app.use('/static', express.static(path.join(__dirname, 'web', 'public'), { maxAge: '1d' }));
+
+// TRMNL can't log in, so /trmnl/<TRMNL_TOKEN>/<path> serves /<path> read-only
+// (src/trmnl-access.js). Anything else under /trmnl/ is a 404.
+app.use(TRMNL_PREFIX, (req, res, next) => {
+  const target = trmnlTarget(req.method, req.url, trmnlToken());
+  if (!target) return res.status(404).type('text/plain').send('Not found');
+  req.url = target;
+  req.originalUrl = target;
+  req.trmnlAuthorized = true;
+  app.handle(req, res, next);
+});
 
 // The chosen palette, as a stylesheet. Public, like /static, because the
 // login page wears it too.
@@ -686,18 +702,26 @@ function getBreadcrumb(filePath) {
 }
 
 // Helper to get AI assistant chat panel
-function getAIAssistantPanel(placeholderText = 'Ask me anything...') {
+function claudeSessionEnabled() {
+  return getConsoleConfig().enabled && (getConfig('ai')?.interactive_provider || 'anthropic') === 'anthropic';
+}
+
+function getAIAssistantPanel(placeholderText = 'Ask me anything...', urlPath = '', consoleEnabled = false) {
+  const urlPathAttr = urlPath ? ` data-url-path="${urlPath.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
+  const sessionToggleBtn = (urlPath && consoleEnabled)
+    ? `\n        <button class="btn btn-sm btn-outline-light ms-2 py-0 px-2" id="claudeSessionToggleBtn" onclick="event.stopPropagation();toggleClaudeSessionMode()" title="Talk about this page with a Claude Code session"><i class="fas fa-terminal me-1"></i><span class="claude-session-toggle-label">Claude&nbsp;Session</span></button>`
+    : '';
   return `
-    <div class="ai-assistant-wrapper" id="aiAssistantWrapper">
+    <div class="ai-assistant-wrapper" id="aiAssistantWrapper"${urlPathAttr}>
     <div class="card shadow-sm">
       <div class="card-header bg-primary d-flex align-items-center" id="aiAssistantHeader">
         <i class="fas fa-robot me-2"></i>
-        <span>AI Assistant</span>
+        <span>AI Assistant</span>${sessionToggleBtn}
         <button class="toggle-btn desktop-only ms-auto" onclick="toggleAIAssistant()" title="Collapse">
           <i class="fas fa-chevron-right" id="toggleIcon"></i>
         </button>
       </div>
-      <div class="chat-container">
+      <div class="chat-container" id="chatContainer">
         <div class="chat-messages" id="chatMessages">
           <div class="text-center text-muted p-3">
             <small>${placeholderText}</small>
@@ -716,6 +740,12 @@ function getAIAssistantPanel(placeholderText = 'Ask me anything...') {
             </button>
           </div>
         </div>
+      </div>
+      <div class="claude-session-container d-none" id="claudeSessionContainer">
+        <div class="claude-session-loading" id="claudeSessionLoading">
+          <i class="fas fa-spinner fa-spin me-2"></i>Starting Claude session…
+        </div>
+        <iframe id="claudeSessionIframe" class="claude-session-iframe d-none" src="" allow="same-origin" title="Claude Code session"></iframe>
       </div>
     </div>
     </div>`;
@@ -2077,7 +2107,7 @@ function renderMomentPanel(displayName, stageNames, links = []) {
 // plugin: that arrives from a CDN, and a card whose only content is behind a
 // tab should not depend on a third-party script to open.
 function renderHomeTabCard(tabs, links = null) {
-  const nav = tabs.map((tab, index) => `
+  const renderTab = (tab, index) => `
             <li class="nav-item" role="presentation">
               <button type="button" role="tab" id="homeTab-${tab.id}" data-home-tab="${tab.id}"
                 class="nav-link${index === 0 ? ' active' : ''}"
@@ -2085,7 +2115,10 @@ function renderHomeTabCard(tabs, links = null) {
                 tabindex="${index === 0 ? '0' : '-1'}" onclick="selectHomeTab('${tab.id}')">
                 <i class="fas ${tab.icon} me-2" aria-hidden="true"></i>${tab.label}
               </button>
-            </li>`).join('');
+            </li>`;
+  // A trailing tab sits after the links, at the far end of the row.
+  const nav = tabs.map((tab, index) => (tab.trailing ? '' : renderTab(tab, index))).join('');
+  const trailingNav = tabs.map((tab, index) => (tab.trailing ? renderTab(tab, index) : '')).join('');
 
   // Deliberately a second list, outside the tablist. These leave the page
   // rather than swapping a panel, and a link inside role="tablist" would tell
@@ -2110,6 +2143,8 @@ function renderHomeTabCard(tabs, links = null) {
             <ul class="nav home-tabs" role="tablist" onkeydown="moveHomeTab(event)">${nav}
             </ul>${linkNav ? `
             <ul class="nav home-tabs home-tab-links">${linkNav}
+            </ul>` : ''}${trailingNav ? `
+            <ul class="nav home-tabs" role="tablist" onkeydown="moveHomeTab(event)">${trailingNav}
             </ul>` : ''}
           </div>${panels}
         </div>`;
@@ -2338,6 +2373,33 @@ async function renderDirectory(dirPath, urlPath) {
                   </div>
                 </div>`
     });
+
+    if (getConsoleConfig().enabled) {
+      let focusBody = `
+                <div class="list-group list-group-flush" id="focusList">
+                  <div class="list-group-item focus-custom-item">
+                    <div class="d-flex align-items-start gap-2 py-1">
+                      <i class="fas fa-terminal text-muted mt-1 flex-shrink-0" aria-hidden="true"></i>
+                      <div class="flex-grow-1">
+                        <textarea id="focusCustomCommand" class="form-control form-control-sm mb-2"
+                          placeholder="Optional command or question (leave blank for a general session)" rows="2"
+                          style="resize:vertical"></textarea>
+                        <button class="btn btn-sm btn-outline-primary" type="button"
+                          onclick="openFocusConsole('')">Open Today</button>
+                      </div>
+                    </div>
+                  </div>`;
+      for (const [name, preset] of Object.entries(getFocusPresets())) {
+        focusBody += `
+                  <button type="button" class="list-group-item list-group-item-action focus-preset-item"
+                    onclick="openFocusConsole(${escapeHtmlEntities(JSON.stringify(name))})">
+                    <i class="fas fa-crosshairs text-muted me-2" aria-hidden="true"></i>${escapeHtmlEntities(preset.description || name)}
+                  </button>`;
+      }
+      focusBody += `
+                </div>`;
+      homeTabs.push({ id: 'focus', label: 'Focus', icon: 'fa-crosshairs', body: focusBody, trailing: true });
+    }
   }
   
   let listingHtml = '';
@@ -2748,7 +2810,7 @@ Contents:
       ? `<nav aria-label="breadcrumb"><ol class="breadcrumb">${breadcrumbHtml}</ol></nav>`
       : '',
     content: contentHtml,
-    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents'),
+    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents', urlPath, claudeSessionEnabled()),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript: dirInlineScript,
   });
@@ -3013,7 +3075,7 @@ async function renderToml(filePath, urlPath) {
 
           <!-- Chat column (order-1 on mobile so it appears first) -->
           <div class="col-12 col-md-5 mb-3 order-1 order-md-2">
-            ${getAIAssistantPanel('Ask me about this configuration file')}
+            ${getAIAssistantPanel('Ask me about this configuration file', urlPath, claudeSessionEnabled())}
           </div>
         </div>
       </div>
@@ -6012,7 +6074,7 @@ ${cleanContent}
     toc: toc ? `<div class="mt-2 pt-2 border-top">${toc}</div>` : '',
     properties: renderProperties(properties),
     content: htmlContent,
-    aiPanel: getAIAssistantPanel('Start a conversation about this document'),
+    aiPanel: getAIAssistantPanel('Start a conversation about this document', urlPath, claudeSessionEnabled()),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript,
   });
@@ -6139,12 +6201,12 @@ app.post('/_cache/clear', sessionAuth, async (req, res) => {
 // Restricted to localhost so no session auth is required (safe for cron jobs).
 let cacheWarmInProgress = false;
 app.post('/_cache/warm', async (req, res) => {
-  // Use the raw socket address (not req.ip) to bypass trust-proxy header spoofing.
-  // This endpoint must only be reachable from the local machine.
+  // The local machine, or a caller with the warm token (the scheduler in its
+  // own container). Uses the raw socket address, not req.ip, which trusts
+  // proxy headers.
   const ip = req.socket?.remoteAddress || '';
-  const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-  if (!isLocal) {
-    return res.status(403).json({ error: 'Forbidden - localhost only' });
+  if (!warmRequestAllowed(ip, req.get(WARM_TOKEN_HEADER), process.env.SESSION_SECRET)) {
+    return res.status(403).json({ error: 'Forbidden - localhost or warm token only' });
   }
 
   if (cacheWarmInProgress) {
@@ -6245,12 +6307,80 @@ app.use(`${CONSOLE_PATH}/vendor`, (req, res, next) => (getConsoleConfig().enable
 // a connector holds a secret that can be revoked without changing the password.
 attachMcp(app, { token: () => process.env[MCP_TOKEN_ENV] });
 
+const shellQuote = (value) => `'${String(value).replace(/'/g, `'"'"'`)}'`;
+
+// The Focus tab's launch: the command is built here from a configured preset
+// or the typed request, never taken from the browser. A POST with a matching
+// Origin, so another site can't start one with the user's session.
+app.post(`${CONSOLE_PATH}/launch`, authMiddleware, express.json(), (req, res) => {
+  if (!getConsoleConfig().enabled) return res.status(404).json({ error: 'The console is switched off.' });
+  if (!originMatchesHost(req)) return res.status(403).json({ error: 'Forbidden' });
+
+  const { preset, request } = req.body || {};
+  let todayCommand;
+  let windowName;
+  if (preset !== undefined) {
+    if (typeof preset !== 'string' || !Object.hasOwn(getFocusPresets(), preset)) {
+      return res.status(400).json({ error: 'Unknown focus preset.' });
+    }
+    todayCommand = `bin/today --focus ${shellQuote(preset)} --no-sync`;
+    windowName = preset;
+  } else {
+    const text = typeof request === 'string' ? request.replace(/[\r\n]+/g, ' ').trim() : '';
+    todayCommand = text ? `bin/today --no-sync ${shellQuote(text)}` : 'bin/today --no-sync';
+    windowName = 'today';
+  }
+  const command = `tmux has-session 2>/dev/null && tmux new-window -n ${shellQuote(windowName)} ${shellQuote(todayCommand)} && tmux attach || ${todayCommand}`;
+  res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}` });
+});
+
+// Launch (or reattach to) a named Claude Code session for a specific vault page.
+// Each page gets its own dedicated tmux session so attaching from one page never
+// changes another page's current window.
+app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res) => {
+  if (!getConsoleConfig().enabled) return res.status(404).json({ error: 'The console is switched off.' });
+  if (!originMatchesHost(req)) return res.status(403).json({ error: 'Forbidden' });
+  const interactiveProvider = getConfig('ai')?.interactive_provider || 'anthropic';
+  if (interactiveProvider !== 'anthropic') {
+    return res.status(400).json({ error: 'Claude Code sessions require the Anthropic provider.' });
+  }
+
+  const { urlPath } = req.body || {};
+  if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
+
+  // Stable session name: human-readable prefix + 8-char hash avoids collisions between
+  // paths that share their first N characters or differ only in directory depth.
+  const hash = crypto.createHash('sha256').update(urlPath).digest('hex').slice(0, 8);
+  const baseName = urlPath
+    .replace(/^\/+/, '')
+    .replace(/\.[^./]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 20);
+  const sessionName = `page-${baseName || 'doc'}-${hash}`;
+  const sessQ = shellQuote(sessionName);
+
+  // Each page gets its own tmux session so its current-window selection is never
+  // shared with another page's terminal.
+  const todayCommand = `bin/today --no-sync ${shellQuote(`I'm looking at the page /${urlPath.replace(/^\/+/, '')}`)}`;
+  const command = `if tmux has-session -t ${sessQ} 2>/dev/null; then tmux attach-session -t ${sessQ}; else tmux new-session -d -s ${sessQ} -n ${sessQ} ${shellQuote(todayCommand)} && tmux attach-session -t ${sessQ}; fi`;
+
+  res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
+});
+
 app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   if (!getConsoleConfig().enabled) {
     res.status(404).send(await renderError(404,
       'The console is switched off. Add a [console] section with enabled = true to config.toml to turn it on.'));
     return;
   }
+  const launchToken = typeof req.query.launch === 'string' && /^[0-9a-f]{48}$/.test(req.query.launch) ? req.query.launch : '';
+  const commandAttr = launchToken ? ` data-launch="${launchToken}"` : '';
+  const isFrame = req.query.frame === '1';
+  // In frame mode, pass the originating page path so reconnect can fetch a fresh launch token.
+  const rawPage = isFrame && typeof req.query.page === 'string' ? req.query.page : '';
+  const pageUrlAttr = rawPage ? ` data-page-url="${rawPage.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
   res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6258,8 +6388,8 @@ app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   ${pageStyle}
   <link href="${CONSOLE_PATH}/vendor/xterm/css/xterm.css" rel="stylesheet"/>
 </head>
-<body class="console-page">
-  ${getNavbar('Console', 'fa-terminal', { showSearch: false })}
+<body class="console-page${isFrame ? ' console-frame' : ''}">
+  ${isFrame ? '' : getNavbar('Console', 'fa-terminal', { showSearch: false })}
   <main class="console-main">
     <div id="terminal" class="console-terminal" role="region" aria-label="Terminal"></div>
     <div class="console-status">
@@ -6270,7 +6400,7 @@ app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
   <script src="${CONSOLE_PATH}/vendor/xterm/lib/xterm.js"></script>
   <script src="${CONSOLE_PATH}/vendor/addon-fit/lib/addon-fit.js"></script>
   <script src="${CONSOLE_PATH}/vendor/addon-web-links/lib/addon-web-links.js"></script>
-  <script src="/static/js/console.js?v=${STATIC_VERSION}" data-socket-path="${CONSOLE_SOCKET_PATH}"></script>
+  <script src="/static/js/console.js?v=${STATIC_VERSION}" data-socket-path="${CONSOLE_SOCKET_PATH}"${commandAttr}${pageUrlAttr}></script>
   ${pageScripts}
 </body>
 </html>`);
@@ -6737,6 +6867,23 @@ app.get('/_git', authMiddleware, async (req, res) => {
       }
     }
 
+    // The alert text for a Pull result, or '' when there's nothing to say.
+    // Files set aside are listed on failure too, since they've moved.
+    function pullResultMessage(data) {
+      const aside = data.setAside && data.setAside.length > 0 ? data.setAside.join('\\n') : '';
+      if (data.error) {
+        return aside ? data.error + '\\n\\nYour copies of these files were moved aside and kept as:\\n' + aside : data.error;
+      }
+      const notes = [];
+      if (data.resolved && data.resolved.length > 0) {
+        notes.push('Conflicts in ' + data.resolved.length + ' file(s) were auto-resolved (union merge):\\n' + data.resolved.join('\\n'));
+      } else if (data.stashed) {
+        notes.push('Local changes were stashed and re-applied.');
+      }
+      if (aside) notes.push('Your copies of these files differed from the pulled versions and were kept as:\\n' + aside);
+      return notes.length ? 'Pull succeeded.\\n\\n' + notes.join('\\n\\n') : '';
+    }
+
     async function gitPull() {
       const btn = document.getElementById('pullBtn');
       if (!btn) return;
@@ -6744,12 +6891,9 @@ app.get('/_git', authMiddleware, async (req, res) => {
       btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Pulling...';
       try {
         const data = await postGit('/_git/pull', {});
-        if (data.error) { alert(data.error); return; }
-        if (data.resolved && data.resolved.length > 0) {
-          alert('Pull succeeded. Conflicts in ' + data.resolved.length + ' file(s) were auto-resolved (union merge):\\n\\n' + data.resolved.join('\\n'));
-        } else if (data.stashed) {
-          alert('Pull succeeded (local changes were stashed and re-applied).');
-        }
+        const message = pullResultMessage(data);
+        if (data.error) { alert(message); return; }
+        if (message) alert(message);
         location.reload();
       } catch (err) {
         alert('Pull failed: ' + err.message);
@@ -6868,61 +7012,9 @@ app.post('/_git/commit', authMiddleware, (req, res) => {
 });
 
 app.post('/_git/pull', authMiddleware, (req, res) => {
-  try {
-    gitExec(['pull'], { timeout: 30000 });
-    res.json({ ok: true });
-  } catch (pullErr) {
-    // Pull failed — try stash, pull, stash pop
-    try {
-      gitExec(['stash', '--include-untracked'], { timeout: 10000 });
-      try {
-        gitExec(['pull'], { timeout: 30000 });
-      } catch (retryErr) {
-        // Pull still failed after stash — restore stash and report error
-        try { gitExec(['stash', 'pop']); } catch {}
-        console.error('Error pulling (after stash):', retryErr);
-        return res.status(500).json({ error: retryErr.stderr || 'Pull failed even after stashing changes' });
-      }
-      let resolved = [];
-      try {
-        gitExec(['stash', 'pop']);
-      } catch {
-        // stash pop produced merge conflicts — auto-resolve with union merge
-        try {
-          const conflicted = gitExec(['diff', '--name-only', '--diff-filter=U']).trim();
-          if (conflicted) {
-            const files = conflicted.split('\n');
-            const tmpDir = fsSync.mkdtempSync(path.join(require('os').tmpdir(), 'git-union-'));
-            for (const file of files) {
-              try {
-                // Extract the three merge stages from the index:
-                // stage 1 = base, stage 2 = ours (pulled), stage 3 = theirs (stashed)
-                const base = path.join(tmpDir, 'base');
-                const ours = path.join(tmpDir, 'ours');
-                const theirs = path.join(tmpDir, 'theirs');
-                try { fsSync.writeFileSync(base, gitExec(['show', ':1:' + file])); }
-                catch { fsSync.writeFileSync(base, ''); } // no base = new file on one side
-                fsSync.writeFileSync(ours, gitExec(['show', ':2:' + file]));
-                fsSync.writeFileSync(theirs, gitExec(['show', ':3:' + file]));
-                // merge-file writes result into the first file; --union keeps both sides
-                try { execFileSync('git', ['merge-file', '--union', ours, base, theirs], { cwd: VAULT_PATH, encoding: 'utf8' }); } catch {}
-                fsSync.copyFileSync(ours, path.join(VAULT_PATH, file));
-                gitExec(['add', '--', file]);
-                resolved.push(file);
-              } catch (e) {
-                console.error('Union merge failed for ' + file + ':', e.message);
-              }
-            }
-            try { fsSync.rmSync(tmpDir, { recursive: true }); } catch {}
-          }
-        } catch {}
-      }
-      res.json({ ok: true, stashed: true, resolved });
-    } catch (stashErr) {
-      console.error('Error pulling:', pullErr);
-      res.status(500).json({ error: pullErr.stderr || 'Failed to pull' });
-    }
-  }
+  const { status, body } = pullVault(VAULT_PATH);
+  if (status !== 200) console.error('Error pulling:', body.error);
+  res.status(status).json(body);
 });
 
 app.post('/_git/push', authMiddleware, (req, res) => {
@@ -8937,7 +9029,10 @@ try {
 }
 
 // Start server with extended timeout
-const server = app.listen(PORT, '127.0.0.1', () => {
+// Bind to loopback by default (nginx fronts it on a VPS). Docker sets
+// WEB_HOST=0.0.0.0 so the published port can reach the container.
+const HOST = process.env.WEB_HOST || '127.0.0.1';
+const server = app.listen(PORT, HOST, () => {
   console.log(`Web server running on http://localhost:${PORT}`);
   console.log(`Username: ${process.env.WEB_USER || 'admin'}`);
   console.log(`Password: ${process.env.WEB_PASSWORD || '(set WEB_PASSWORD in .env)'}`);

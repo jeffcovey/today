@@ -84,9 +84,12 @@ async function getGoogleModel(modelName) {
 async function getOllamaModel(modelName, options = {}) {
   if (!ollamaProvider) {
     const { createOllama } = await import('ollama-ai-provider-v2');
-    ollamaProvider = createOllama({
-      baseURL: options.baseURL || process.env.OLLAMA_BASE_URL || 'http://localhost:11434/api',
-    });
+    // base_url / OLLAMA_BASE_URL is the server's root (as the availability and
+    // context-size checks use it); the provider wants its /api endpoint.
+    const root = (options.baseURL || process.env.OLLAMA_BASE_URL || 'http://localhost:11434')
+      .replace(/\/+$/, '')
+      .replace(/\/api$/, '');
+    ollamaProvider = createOllama({ baseURL: `${root}/api` });
   }
   return ollamaProvider(modelName);
 }
@@ -742,9 +745,13 @@ export function getInteractiveProviderName() {
 export function getInteractiveModel() {
   const config = getFullConfig();
   const interactiveProvider = config.ai?.interactive_provider || 'anthropic';
+  if (config.ai?.interactive_model) return config.ai.interactive_model;
   // Map anthropic-api to anthropic for DEFAULT_MODELS lookup
   const providerKey = interactiveProvider === 'anthropic-api' ? 'anthropic' : interactiveProvider;
-  return config.ai?.interactive_model || DEFAULT_MODELS[providerKey] || DEFAULT_MODELS.anthropic;
+  // For the Claude CLI, return null so the caller omits --model and the CLI
+  // picks its own current default instead of being pinned to a specific version.
+  if (interactiveProvider === 'anthropic') return null;
+  return DEFAULT_MODELS[providerKey] || DEFAULT_MODELS.anthropic;
 }
 
 /**

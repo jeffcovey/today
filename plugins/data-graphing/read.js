@@ -35,11 +35,26 @@ const colorConfig = config.colors
   ? (Array.isArray(config.colors) ? config.colors : JSON.parse(config.colors))
   : (config.data_color ? [config.data_color] : []);
 
+// A fixed start date becomes the period from it to today, so the queries and
+// the chart window both begin on that day.
+function periodFrom(startDate) {
+  if (!startDate) return null;
+  const start = Date.parse(`${startDate}T00:00:00Z`);
+  const today = getTodayDate();
+  const real = /^\d{4}-\d{2}-\d{2}$/.test(startDate) && Number.isFinite(start)
+    && new Date(start).toISOString().slice(0, 10) === startDate;
+  if (!real || startDate > today) {
+    console.error(`Error: start_date must be a real date (YYYY-MM-DD) no later than today, got "${startDate}"`);
+    process.exit(1);
+  }
+  return `${Math.round((Date.parse(`${today}T00:00:00Z`) - start) / 86400000)} days`;
+}
+
 const settings = {
   source: config.source || 'health',
   metrics,
   colors: colorConfig,
-  timePeriod: config.time_period || '6 months',
+  timePeriod: periodFrom(config.start_date) || config.time_period || '6 months',
   filename: config.filename || sourceName,
   outputPath: config.output_path || 'vault/graphs',
   imageFormat: (config.image_format || 'svg').toLowerCase(),
@@ -47,6 +62,7 @@ const settings = {
   height: parseInt(config.height) || 450,
   chartType: config.chart_type || 'auto',
   goal: config.goal === undefined || config.goal === '' ? NaN : Number(config.goal),
+  includeCurrent: config.include_current === true || config.include_current === 'true',
   averageDays: config.average_days === undefined || config.average_days === '' ? 0 : parseInt(config.average_days, 10),
   chartTitle: config.chart_title || '',
   xAxisLabel: config.x_axis_label || '',
