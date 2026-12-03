@@ -337,10 +337,12 @@ describe('junk learning', () => {
   });
 
   test('mail filed under a former name of the junk mailbox teaches nothing', () => {
+    const nsOpts = { prefix: 'INBOX.', delimiter: '.' };
+    const isJunk = (name) => resolveMailboxPath(name, ['INBOX', 'INBOX.Spam'], nsOpts).path === 'INBOX.Spam';
     const message = { address: 'a@x.com', flags: [folderKeyword('Spam')] };
-    expect(learnFromJunk([message], new Set(), junkAliases('INBOX.Spam', '.', []))).toEqual([]);
+    expect(learnFromJunk([message], new Set(), junkAliases('INBOX.Spam', '.', [], isJunk))).toEqual([]);
     const other = { address: 'a@x.com', flags: [folderKeyword('Bin')] };
-    expect(learnFromJunk([other], new Set(), junkAliases('INBOX.Spam', '.', ['Bin']))).toEqual([]);
+    expect(learnFromJunk([other], new Set(), junkAliases('INBOX.Spam', '.', ['Bin'], isJunk))).toEqual([]);
   });
 
   test('an AI rule naming JUNK is ignored and replaceable', () => {
@@ -364,7 +366,9 @@ describe('junk learning', () => {
     const legacy = (name) => '$TodayIn_' + crypto.createHash('sha1').update(name).digest('hex').slice(0, 10);
     const message = { address: 'a@x.com', flags: [legacy('Junk')] };
     expect(learnFromJunk([message], new Set(), junkAliases('Junk', '/', []))).toEqual([]);
-    expect(learnFromJunk([message], new Set(), junkAliases('INBOX.Junk', '.', []))).toEqual([]);
+    const nsOpts = { prefix: 'INBOX.', delimiter: '.' };
+    const isJunk = (name) => resolveMailboxPath(name, ['INBOX', 'INBOX.Junk'], nsOpts).path === 'INBOX.Junk';
+    expect(learnFromJunk([message], new Set(), junkAliases('INBOX.Junk', '.', [], isJunk))).toEqual([]);
     const lower = { address: 'a@x.com', flags: [legacy('junk')] };
     expect(learnFromJunk([lower], new Set(), junkAliases('Junk', '/', ['junk']))).toEqual([]);
     expect(learnFromJunk([message], new Set(), junkAliases('Bulk Mail', '/', []))).toHaveLength(1);
@@ -380,6 +384,17 @@ describe('junk learning', () => {
     const isJunk = (name) => name.toLowerCase() === 'spam';
     expect(learnFromJunk([message], new Set(), junkAliases('Spam', '/', [], isJunk))).toEqual([]);
     expect(junkAliases('INBOX.Spam', '.', [], isJunk)).toEqual(expect.arrayContaining(['Spam', 'spam', 'SPAM']));
+  });
+
+  test('a folder sharing only its last path part with the junk mailbox is ordinary', () => {
+    const existing = ['INBOX', 'Spam', 'Filters/Spam'];
+    const isJunk = (name) => resolveMailboxPath(name, existing).path === 'Filters/Spam';
+    const aliases = junkAliases('Filters/Spam', '/', [], isJunk);
+    expect(aliases).not.toContain('Spam');
+    const message = { uid: 1, address: 'a@x.com', flags: [folderKeyword('Spam')] };
+    expect(learnFromJunk([message], new Set(), aliases)).toHaveLength(1);
+    const senders = { 'a@x.com': { folder: 'Spam', source: 'learned' } };
+    expect(planJunk([message], senders, ['Spam'], { keepMoved: true, aliases })).toEqual([]);
   });
 
   test('junk learning waits only until enabled contacts have synced', () => {

@@ -232,14 +232,15 @@ function movedToJunk(message, aliases) {
 
 /**
  * Names under which a configured folder could have been the junk mailbox:
- * its path, its last part, the `clashing` names, and "Junk" or "Spam" in
+ * its path, the `clashing` names, and its last part or "Junk" or "Spam" in
  * common cases when `resolvesToJunk(name)` says that name is the junk mailbox.
- * A "Spam" folder that is some other mailbox is not one.
+ * A "Spam" folder that is some other mailbox is not one, even when the junk
+ * mailbox's path ends in "Spam".
  */
 export function junkAliases(junkPath, delimiter, clashing, resolvesToJunk = () => false) {
   const leaf = junkPath.split(delimiter || '/').pop();
-  const fixed = ['Junk', 'junk', 'JUNK', 'Spam', 'spam', 'SPAM'].filter(n => resolvesToJunk(n));
-  return [...new Set([junkPath, leaf, ...fixed, ...clashing])];
+  const guessed = [leaf, 'Junk', 'junk', 'JUNK', 'Spam', 'spam', 'SPAM'].filter(n => resolvesToJunk(n));
+  return [...new Set([junkPath, ...guessed, ...clashing])];
 }
 
 /**
