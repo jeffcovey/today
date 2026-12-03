@@ -1,5 +1,5 @@
 import {
-  INBOX, JUNK, learnFromJunk, planInboxTags, collectProtectedAddresses, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
+  INBOX, JUNK, learnFromJunk, junkAliases, alreadyRuled, planInboxTags, collectProtectedAddresses, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
   lookupRule, learnFromFolders, planInbox, planJunk, findJunkMailbox, setRule, mergeRuleChanges, buildClassificationPrompt,
   parseClassification, resolveMailboxPath,
 } from '../plugins/email-filing/filing.js';
@@ -333,5 +333,33 @@ describe('junk learning', () => {
       { primary_email: null, metadata: 'not json' },
     ]);
     expect([...set].sort()).toEqual(['a@x.com', 'b@x.com', 'c@x.com', 'me@x.com']);
+  });
+
+  test('mail filed under a former name of the junk mailbox teaches nothing', () => {
+    const message = { address: 'a@x.com', flags: [folderKeyword('Spam')] };
+    expect(learnFromJunk([message], new Set(), junkAliases('INBOX.Spam', '.', []))).toEqual([]);
+    const other = { address: 'a@x.com', flags: [folderKeyword('Bin')] };
+    expect(learnFromJunk([other], new Set(), junkAliases('INBOX.Spam', '.', ['Bin']))).toEqual([]);
+  });
+
+  test('an AI rule naming JUNK is ignored and replaceable', () => {
+    const senders = { 'a@x.com': { folder: 'Junk', source: 'ai' } };
+    expect(lookupRule(senders, 'a@x.com', FOLDERS)).toBeNull();
+    expect(setRule(senders, 'a@x.com', 'Receipts', 'ai', FOLDERS)).toBe(true);
+  });
+
+  test('the newest message wins between junk and a folder', () => {
+    const learned = learnFromFolders([
+      { folder: JUNK, address: 'a@x.com', date: '2026-01-01', flags: [inboxTag] },
+      { folder: 'Receipts', address: 'a@x.com', date: '2026-01-02', flags: [] },
+    ]);
+    expect(learned.at(-1).folder).toBe('Receipts');
+  });
+
+  test('a user rule, but not an AI rule, already covers its folder', () => {
+    const senders = { 'x.com': { folder: 'Receipts', source: 'manual' }, 'y.com': { folder: 'Receipts', source: 'ai' } };
+    expect(alreadyRuled(senders, 'a@x.com', 'Receipts', FOLDERS)).toBe(true);
+    expect(alreadyRuled(senders, 'a@x.com', 'Newsletters', FOLDERS)).toBe(false);
+    expect(alreadyRuled(senders, 'a@y.com', 'Receipts', FOLDERS)).toBe(false);
   });
 });

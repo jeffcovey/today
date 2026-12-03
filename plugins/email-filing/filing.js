@@ -103,13 +103,19 @@ export function serializeRules(rules) {
   return out.join('\n') + '\n';
 }
 
+function isReserved({ folder, source }) {
+  const name = canonicalFolder(folder);
+  return name === INBOX || (name === JUNK && source !== 'ai');
+}
+
 /**
  * The rule for a sender: the address, then its domain and each parent domain.
- * A rule naming a folder that is no longer configured is ignored.
+ * A rule naming a folder that is no longer configured is ignored, as is an AI
+ * rule naming JUNK (left from a folder of that name).
  */
 export function lookupRule(senders, address, folderNames) {
   if (!senders) return null;
-  const valid = (rule) => rule && ([INBOX, JUNK].includes(rule.folder.toUpperCase()) || folderNames.includes(rule.folder));
+  const valid = (rule) => rule && (isReserved(rule) || folderNames.includes(rule.folder));
   const addr = normalizeAddress(address);
   if (valid(senders[addr])) return senders[addr];
   const domain = addr.split('@')[1];
@@ -181,8 +187,8 @@ export function planInbox(messages, senders, folderNames, { keywordsSupported = 
 export function setRule(senders, address, folder, source, folderNames) {
   const key = normalizeAddress(address);
   const existing = senders[key];
-  const isConfigured = (name) => [INBOX, JUNK].includes(name.toUpperCase()) || folderNames.includes(name);
-  const canReplaceObsoleteAi = existing?.source === 'ai' && !isConfigured(existing.folder);
+  const isConfigured = (rule) => isReserved(rule) || folderNames.includes(rule.folder);
+  const canReplaceObsoleteAi = existing?.source === 'ai' && !isConfigured(existing);
   if (source === 'ai' && existing && !canReplaceObsoleteAi) return false;
   if (existing && existing.folder === folder && existing.source === source) return false;
   senders[key] = { folder, source };
@@ -213,10 +219,28 @@ export function mergeRuleChanges(senders, changes, snapshot, folderNames) {
   return { changed, nextSnapshot };
 }
 
-/** Whether the plugin last saw this junk-folder message somewhere else. */
-function movedToJunk(message) {
-  const junkKeyword = folderKeyword(JUNK);
-  return (message.flags || []).some(f => isFilingKeyword(f) && f !== junkKeyword);
+/**
+ * Whether the plugin last saw this junk-folder message somewhere else.
+ * `aliases` are other folder names the junk mailbox may have been filed under.
+ */
+function movedToJunk(message, aliases) {
+  const own = new Set([JUNK, ...aliases].map(folderKeyword));
+  return (message.flags || []).some(f => isFilingKeyword(f) && !own.has(f));
+}
+
+/** Names under which a configured folder could have been the junk mailbox. */
+export function junkAliases(junkPath, delimiter, clashing) {
+  const leaf = junkPath.split(delimiter || '/').pop();
+  return [...new Set([junkPath, leaf, 'Junk', 'Spam', ...clashing])];
+}
+
+/**
+ * Whether a rule the user made already sends this sender to `folder`, so that
+ * a message there teaches nothing. Covers rescued mail not yet tagged.
+ */
+export function alreadyRuled(senders, address, folder, folderNames) {
+  const rule = lookupRule(senders, address, folderNames);
+  return Boolean(rule) && rule.source !== 'ai' && canonicalFolder(rule.folder) === folder;
 }
 
 /**
@@ -225,10 +249,10 @@ function movedToJunk(message) {
  * Senders in `protectedAddresses` are left out, as forged mail must not block
  * the user's own address or a contact.
  */
-export function learnFromJunk(messages, protectedAddresses = new Set()) {
+export function learnFromJunk(messages, protectedAddresses = new Set(), aliases = []) {
   return messages.filter(m => m.address
     && !(m.flags || []).includes('\\Deleted')
-    && movedToJunk(m)
+    && movedToJunk(m, aliases)
     && !protectedAddresses.has(normalizeAddress(m.address)));
 }
 
@@ -272,14 +296,14 @@ export function collectProtectedAddresses(own, contacts) {
  * spam back out. A message the user moved to junk is never rescued when
  * `keepMoved` is set. Returns [{ uid, address, folder }]; folder may be INBOX.
  */
-export function planJunk(messages, senders, folderNames, { keepMoved = false } = {}) {
+export function planJunk(messages, senders, folderNames, { keepMoved = false, aliases = [] } = {}) {
   const rescues = [];
   for (const m of messages) {
     if (!m.address || (m.flags || []).includes('\\Deleted')) continue;
     const rule = lookupRule(senders, m.address, folderNames);
     if (!rule || rule.source === 'ai') continue;
     const folder = canonicalFolder(rule.folder);
-    if (folder === JUNK || (keepMoved && movedToJunk(m))) continue;
+    if (folder === JUNK || (keepMoved && movedToJunk(m, aliases))) continue;
     rescues.push({ uid: m.uid, address: normalizeAddress(m.address), folder, flags: m.flags || [] });
   }
   return rescues;

@@ -16,7 +16,7 @@ import { writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { createCompletion, isAIAvailable } from '../../src/ai-provider.js';
 import {
   INBOX, JUNK, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
-  learnFromFolders, learnFromJunk, planInboxTags, collectProtectedAddresses, planInbox, planJunk, findJunkMailbox, setRule, buildClassificationPrompt,
+  learnFromFolders, learnFromJunk, junkAliases, alreadyRuled, planInboxTags, collectProtectedAddresses, planInbox, planJunk, findJunkMailbox, setRule, buildClassificationPrompt,
   parseClassification, resolveMailboxPath, mergeRuleChanges,
 } from './filing.js';
 
@@ -67,12 +67,16 @@ function imapSettings() {
 function protectedAddresses(username) {
   const own = [username, getFullConfig().profile?.email];
   const dbPath = path.join(process.env.PROJECT_ROOT || process.cwd(), '.data', 'today.db');
-  if (!fs.existsSync(dbPath)) return collectProtectedAddresses(own, []);
+  // With contacts synced, none in the cache means it is still being rebuilt.
+  const expected = Object.entries(getFullConfig().plugins || {}).some(([name, sources]) => name.endsWith('-contacts')
+    && Object.values(sources || {}).some(source => source?.enabled === true));
+  if (!expected && !fs.existsSync(dbPath)) return collectProtectedAddresses(own, []);
   let db;
   try {
     db = new Database(dbPath, { readonly: true, timeout: 5000 });
     const hasContacts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contacts'").get();
     const contacts = hasContacts ? db.prepare('SELECT primary_email, metadata FROM contacts').all() : [];
+    if (expected && contacts.length === 0) throw new Error('none are cached yet');
     return collectProtectedAddresses(own, contacts);
   } catch (err) {
     log(`  Could not read contacts; learning from junk waits for the next sync: ${err.message}`);
@@ -239,7 +243,7 @@ async function moveMessages(client, moves, paths, { keywordsSupported, extraAdd 
 
 async function classify(unknown) {
   const decisions = new Map();
-  if (unknown.length === 0) return decisions;
+  if (unknown.length === 0 || folders.length === 0) return decisions;
   if (!(await isAIAvailable())) {
     log('  AI is not available; unfiled messages wait for the next sync');
     return decisions;
@@ -276,6 +280,10 @@ async function main() {
     return;
   }
 
+  for (const name of Object.keys(config.folders)) {
+    if (name.trim().toUpperCase() === JUNK) log(`  Ignoring folder "${name}": the name is reserved for the server's junk mailbox`);
+  }
+
   const imap = imapSettings();
   const file = rulesPath();
   const allRules = parseRules(readRulesFile(file) || '');
@@ -310,6 +318,7 @@ async function main() {
     const paths = Object.fromEntries(folderNames.map(n => [n, resolveMailboxPath(n, existingPaths, nsOpts)]));
 
     const junkPath = findJunkMailbox(mailboxes, { configured: config.junk_folder || '', prefix: nsOpts.prefix });
+    let aliases = [];
     if (junkPath) {
       // Filing into the junk mailbox as an ordinary folder would learn a rule
       // from everything the server's own filter put there.
@@ -319,6 +328,7 @@ async function main() {
         folders = folders.filter(f => !clash.includes(f.name));
         folderNames = folders.map(f => f.name);
       }
+      aliases = junkAliases(junkPath, nsOpts.delimiter, clash);
       paths[JUNK] = { path: junkPath, exists: true };
     } else if (config.junk_folder) {
       log(`  Junk folder "${config.junk_folder}" not found`);
@@ -328,63 +338,55 @@ async function main() {
     const keywordsSupported = !inboxBox.permanentFlags || inboxBox.permanentFlags.has('\\*');
     if (!keywordsSupported) log('  Server does not allow custom keywords; learning from moves is off');
 
-    // 1. Gather folder-learning evidence across folders before applying it.
-    const folderCandidates = [];
+    // 1. Gather learning evidence across folders, junk included, before
+    // applying it. This precedes rescue, or a rescue would undo a move to junk.
+    const canLearnJunk = learnJunk && keywordsSupported;
+    const since = new Date(Date.now() - learnDays * 86400000);
+    const candidates = [];
     if (keywordsSupported) {
-      const since = new Date(Date.now() - learnDays * 86400000);
       for (const name of folderNames) {
         if (!paths[name].exists) continue;
         await client.mailboxOpen(paths[name].path);
-        const candidates = await fetchMessages(client, name, { since, unKeyword: folderKeyword(name) });
-        folderCandidates.push(...candidates);
-        learned += candidates.length;
+        candidates.push(...await fetchMessages(client, name, { since, unKeyword: folderKeyword(name) }));
       }
-      for (const { address, folder } of learnFromFolders(folderCandidates)) {
-        record(address, folder, 'learned');
-      }
-      persistChanges();
-      if (!dryRun) {
-        for (const name of folderNames) {
-          const candidates = folderCandidates.filter(candidate => candidate.folder === name);
-          if (candidates.length === 0) continue;
-          await client.mailboxOpen(paths[name].path);
-          for (const m of candidates) {
-            await retag(client, m.uid, m.flags, name);
-          }
+    }
+    let junk = [];
+    if (junkPath && (rescueJunk || canLearnJunk)) {
+      await client.mailboxOpen(junkPath);
+      junk = await fetchMessages(client, junkPath, { since });
+      const safe = canLearnJunk ? protectedAddresses(imap.auth.user) : null;
+      if (safe) candidates.push(...learnFromJunk(junk, safe, aliases).map(m => ({ ...m, folder: JUNK })));
+    }
+    for (const { address, folder } of learnFromFolders(candidates)) {
+      if (alreadyRuled(senders, address, folder, folderNames)) continue;
+      record(address, folder, 'learned');
+      learned++;
+    }
+    persistChanges();
+    if (!dryRun) {
+      for (const name of [...folderNames, JUNK]) {
+        const tagging = candidates.filter(candidate => candidate.folder === name);
+        if (tagging.length === 0) continue;
+        await client.mailboxOpen(paths[name].path);
+        for (const m of tagging) {
+          await retag(client, m.uid, m.flags, name);
+          if (name !== JUNK) continue;
+          await client.messageFlagsRemove(String(m.uid), ['$NotJunk', 'NonJunk'], { uid: true });
+          await client.messageFlagsAdd(String(m.uid), ['$Junk'], { uid: true });
         }
       }
     }
 
-    // 2. Learn from mail moved to the junk folder, then rescue mail from
-    // senders you have ruled on. Learning is first, or a rescue would undo it.
+    // 2. Rescue mail from senders you have ruled on out of the junk folder.
     let rescued = 0;
-    const canLearnJunk = learnJunk && keywordsSupported;
-    if (junkPath && (rescueJunk || canLearnJunk)) {
+    if (junkPath && rescueJunk) {
       await client.mailboxOpen(junkPath);
-      const since = new Date(Date.now() - learnDays * 86400000);
-      const junk = await fetchMessages(client, junkPath, { since });
-      const safe = canLearnJunk ? protectedAddresses(imap.auth.user) : null;
-      if (safe) {
-        const junked = learnFromJunk(junk, safe);
-        for (const m of junked) record(m.address, JUNK, 'learned');
-        learned += junked.length;
-        persistChanges();
-        if (!dryRun) {
-          for (const m of junked) {
-            await retag(client, m.uid, m.flags, JUNK);
-            await client.messageFlagsRemove(String(m.uid), ['$NotJunk', 'NonJunk'], { uid: true });
-            await client.messageFlagsAdd(String(m.uid), ['$Junk'], { uid: true });
-          }
-        }
-      }
-      if (rescueJunk) {
-        const subjects = new Map(junk.map(m => [m.uid, m.subject]));
-        const rescues = planJunk(junk, senders, folderNames, { keepMoved: canLearnJunk }).map(r => ({ ...r, subject: subjects.get(r.uid) }));
-        await moveMessages(client, rescues, paths, {
-          keywordsSupported, extraAdd: ['$NotJunk'], extraRemove: ['$Junk', 'Junk'], tagAfter: true, verb: 'Rescuing', dryVerb: 'Would rescue',
-        });
-        rescued = rescues.length;
-      }
+      const subjects = new Map(junk.map(m => [m.uid, m.subject]));
+      const rescues = planJunk(junk, senders, folderNames, { keepMoved: canLearnJunk, aliases }).map(r => ({ ...r, subject: subjects.get(r.uid) }));
+      await moveMessages(client, rescues, paths, {
+        keywordsSupported, extraAdd: ['$NotJunk'], extraRemove: ['$Junk', 'Junk'], tagAfter: true, verb: 'Rescuing', dryVerb: 'Would rescue',
+      });
+      rescued = rescues.length;
       await client.mailboxOpen(INBOX);
     }
 
