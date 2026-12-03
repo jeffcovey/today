@@ -28,10 +28,10 @@
  */
 
 const MARKER = /^Claude review: ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40}) — (?:(clean)|1 finding|([2-9]|[1-9]\d+) findings)$/;
-const CLAIM = /^[^a-z0-9>]*claude review(?:ed)?\b(?:\W*[:—–-]|.*[0-9a-f]{6,40}\.\.)/i;
+const CLAIM = /^[^a-z0-9>]*(?:\d+\. )?claude\s+(?:code\s+)?review(?:ed)?\b(?:\W*:|.*[0-9a-f]{6,40}\.\.)/i;
 // Looser wording counts only from a session (footer): the owner may write it as prose.
-const SESSION_CLAIM = /^[^a-z0-9>]*claude review(?:ed)?\b.*\b(?:findings?|clean)\b/i;
-const FOOTER = /Generated with \[Claude Code\]\(https:\/\/claude\.(?:ai|com)\//;
+const SESSION_CLAIM = /^[^a-z0-9>]*(?:\d+\. )?claude\s+(?:code\s+)?review(?:ed)?\b(?:\W*$|\W*[—–-]|.*\b(?:findings?|clean)\b)/i;
+const FOOTER = /^(?!\s*>).*Generated with \[Claude Code\]\(https:\/\/claude\.(?:ai|com)\//m;
 
 export const THREADS_QUERY = 'query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{url}}}}}}}';
 const FETCH_FLAGS = ['-q', '--no-write-fetch-head', '--refmap=', '--unshallow', 'origin'];
@@ -60,8 +60,10 @@ export function parseReview(comment) {
   if (!CLAIM.test(opening) && !(FOOTER.test(body) && SESSION_CLAIM.test(opening))) return null;
   const match = body.split('\n')[0].trimEnd().match(MARKER);
   const at = { url: comment.html_url, createdAt: comment.created_at };
-  if (!match) return { ...at, malformed: 'first line is not exactly a marker' };
-  if (!FOOTER.test(body)) return { ...at, malformed: 'no Claude Code footer' };
+  if (!match) {
+    return { ...at, malformed: 'first line is not exactly a marker', end: opening.match(/[0-9a-f]{7,40}\W+([0-9a-f]{7,40})\b/)?.[1] };
+  }
+  if (!FOOTER.test(body)) return { ...at, malformed: 'no Claude Code footer', end: match[2] };
   return { ...at, base: match[1], end: match[2], clean: Boolean(match[3]) };
 }
 
@@ -102,7 +104,13 @@ export function reviewReasons({ head, commits, cleanMerges, comments, resolve, i
     && reviews.every(other => other.order >= r.order || isAncestor(other.end, r.end));
   const reasons = [];
   for (const bad of malformed) {
-    if (!reviews.some(r => r.order > bad.order && coversAll(r))) {
+    // It covered the PR as far as its own end. When that end is not in this PR,
+    // only a review of everything there is now can stand in for it.
+    const end = bad.end && resolve(bad.end);
+    const bound = end && work.includes(end) ? end : head;
+    const clears = r => r.order > bad.order && coversAll(r)
+      && work.every(sha => !isAncestor(sha, bound) || isAncestor(sha, r.end));
+    if (!reviews.some(clears)) {
       reasons.push(`malformed review marker (${bad.malformed}): ${bad.url}`);
     }
   }

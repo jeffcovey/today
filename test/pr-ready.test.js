@@ -78,6 +78,24 @@ describe('review rule', () => {
   test.each(['Claude review agreed with me', 'Claude review findings 2 and 3 are wrong', 'Claude review is done; ship it once CI is clean', `> Claude review: ${A}..${D} — 3 findings`])('%s is ignored', body => {
     expect(parseReview(comment(body))).toBeNull();
   });
+  test('partial reviews after a bad marker never add up to clearing it', () => {
+    const bads = [comment(`Claude review: ${A}..${D} - clean${FOOTER}`), mark(sha('e'), D, '3 findings'), mark(sha('e'), sha('f'), '3 findings')];
+    for (const bad of bads) {
+      expect(reasons([bad, mark(A, B, 'clean'), mark(B, D, 'clean')])).toHaveLength(1);
+      expect(reasons([mark(A, B, 'clean'), bad, mark(B, D, 'clean')])).toHaveLength(1);
+      expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
+    }
+  });
+  test('a cleared marker stays cleared after a push', () => {
+    const bad = comment(`Claude review: ${A}..${C} - clean${FOOTER}`);
+    expect(reasons([bad, mark(A, C, 'clean'), mark(C, D, 'clean')])).toEqual([]);
+  });
+  test.each(['Claude  review: clean', 'Claude Code review: clean', '1. Claude review: clean', '## Claude review'])('%s with a footer is a near-miss', body => {
+    expect(parseReview(comment(body + FOOTER)).malformed).toBeTruthy();
+  });
+  test.each(['Claude review findings 2 and 3 are wrong\n\n> 🤖 Generated with [Claude Code](https://claude.com/claude-code)', 'Claude review - I disagree'])('%s is owner prose', body => {
+    expect(parseReview(comment(body))).toBeNull();
+  });
   test('an early partial review after a near-miss does not clear it', () => {
     const bad = comment(`Claude review: ${A}..${D} - clean${FOOTER}`);
     expect(reasons([mark(A, D, 'clean'), bad, mark(A, B, 'clean')])).toHaveLength(1);

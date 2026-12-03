@@ -21,7 +21,8 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
 
    > Review commits `<base>..<head>` of jeffcovey/today PR `<N>`. You did not
    > write this code. Make a temporary worktree outside the repository, detached
-   > at `<head>`, work only there, and remove it when done. Read `REVIEW.md`
+   > at `<head>`, work only there, and remove it when done. On a Dependabot PR, do not
+   > install or run anything. Read `REVIEW.md`
    > from `origin/main`. Invoke the `code-review` skill at effort `<effort>` on
    > the PR, without `--comment` or `--fix`, and check the range against each
    > rule. Report every finding the range introduces or leaves stale, wherever

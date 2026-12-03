@@ -29,13 +29,15 @@ Design and setup: `docs/PR_REVIEW.md`.
 - **Skip a handed-off PR**: the newest comment by the `OWNER`
   with a footer that starts `Claude needs Jeff at <sha>:` names its current head,
   and the owner has not replied since, by the same footer test.
-  After a reply, give the decision to the fixer as the owner's instruction. `@dependabot` commands
+  After a reply, give the decision to the fixer as the owner's instruction;
+  "review again" means one more round, past the daily limit. `@dependabot` commands
   are never a reply.
 - A run with nothing to do writes nothing.
 
 ## Run
 
-1. `git fetch origin`, then `npm ci` if `node_modules` is missing. Cloud sessions
+1. `git fetch origin`. Work from a checkout of `origin/main`, so its skills and
+   gate are the ones used. Then `npm ci` if `node_modules` is missing. Cloud sessions
    refuse GraphQL: use `gh api` over REST, or the GitHub MCP tools. Locally, plain
    `gh` works.
 2. **Is `main` green?** Read the required checks on `main`'s head. If one fails,
@@ -51,7 +53,7 @@ Design and setup: `docs/PR_REVIEW.md`.
    | `bin/pr-ready` says | Do |
    | --- | --- |
    | conflicts with main | Fixer merges `origin/main` and resolves it |
-   | a check failed that also fails on `main` | Skip this reason only (step 2) |
+   | a check failed that also fails on `main`, unless this PR fixes `main` | Skip this reason only (step 2) |
    | behind main, and the same failure was fixed on `main` since | Merge `origin/main` in and push |
    | a check failed | Fixer. A flake is re-run once, with the evidence |
    | unresolved thread by the owner or a Claude review | Fixer fixes or answers it, then resolves it |
@@ -66,8 +68,9 @@ Design and setup: `docs/PR_REVIEW.md`.
    | `merge state:` or `no commits` | Hand it to the owner |
    | only skipped reasons | Nothing this run |
 
-   A merge of `main` is made in a new worktree too, never the main checkout.
-   An owner comment asking for a change counts as an unanswered finding.
+   A merge of `main` is made as the fixer's brief says: a `mktemp -d` worktree,
+   `npm ci`, removed after. Before accepting READY, read the owner's comments:
+   an unanswered request for a change goes to the fixer and withholds the label.
 
    Merge `main` in last, because each merge restarts CI. A clean one needs no new
    review. Only bring up to date the oldest otherwise-ready PR: the next merge to
@@ -117,6 +120,5 @@ skipped until the head moves or the owner replies.
 Review these too (R12: changelog, our calls, peer ranges). Post the marker, but
 never push: a push stops Dependabot rebasing. Take one at a time: the oldest with
 something to do (not READY, WAITING, handed off, `hands-off`, at a limit, or
-failing only what `main` fails). Reviewers read it and do not install or run
-the new version. If it is behind or conflicted, comment `@dependabot rebase` once per head, with the footer below it. If it needs code changes, hand it to
+failing only what `main` fails). Bring it up to date before reviewing it. If it is behind or conflicted, comment `@dependabot rebase` once per head, with the footer below it. If it needs code changes, hand it to
 the owner.
