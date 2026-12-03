@@ -63,7 +63,7 @@ Every field and section is optional. Times can be ISO 8601 (`PT1H30M`) or
 plain (`1h 30m`). `### Headings` inside Ingredients or Instructions label the
 items under them (`### Sauce` gives `Sauce: 2 tbsp butter`). A line indented
 under an ingredient or step, wrapped text or a nested sub-item, belongs to that
-item. If the recipe directory is missing or a recipe file cannot be read, the
+item, as does an unindented line without a list marker directly below it. If the recipe directory is missing or a recipe file cannot be read, the
 sync reports an error and keeps the library it already has.
 """
 

@@ -45,22 +45,32 @@ function names(value, key) {
 }
 
 // List sections (ingredients, instructions): a line indented deeper than the
-// item before it continues that item (a wrapped line or a nested sub-item);
-// `###` headings label the items under them.
+// item before it continues that item (a wrapped line or a nested sub-item), as
+// does an unindented line with no list marker right after a list item (a lazy
+// continuation); `###` headings label the items under them.
 function listItems(lines) {
   const items = [];
   let last = null;
+  let blank = false;
   for (const { line, subsection } of lines) {
-    if (!line.trim()) continue;
+    if (!line.trim()) {
+      blank = true;
+      continue;
+    }
     const indent = line.match(/^\s*/)[0].replace(/\t/g, '    ').length;
     const text = stripMarker(line.trim());
-    if (last && indent > last.indent && last.subsection === subsection) {
-      const nested = text !== line.trim() && !last.text.endsWith(':');
+    const marked = text !== line.trim();
+    const sameGroup = last && last.subsection === subsection;
+    if (sameGroup && indent > last.indent) {
+      const nested = marked && !last.text.endsWith(':');
       last.text += (nested ? '; ' : ' ') + text;
+    } else if (sameGroup && !marked && last.marked && !blank) {
+      last.text += ' ' + text;
     } else {
-      last = { text, subsection, indent };
+      last = { text, subsection, indent, marked };
       items.push(last);
     }
+    blank = false;
   }
   return items.map(item => (item.subsection ? `${item.subsection}: ${item.text}` : item.text));
 }

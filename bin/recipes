@@ -163,7 +163,10 @@ program
   .action(async () => {
     const db = await openLibrary();
     const { total, with_nutrition } = db.prepare(
-      'SELECT COUNT(*) AS total, COUNT(nutrition) AS with_nutrition FROM recipes'
+      `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE EXISTS (
+         SELECT 1 FROM json_each(recipes.nutrition)
+         WHERE key NOT LIKE '@%' AND key <> 'servingSize'
+       )) AS with_nutrition FROM recipes`
     ).get();
     const categories = db.prepare(`
       SELECT lower(json_each.value) AS category, COUNT(*) AS n

@@ -165,4 +165,13 @@ describe('markdown-recipes read', () => {
     ], 'stats');
     expect(result.stdout).toContain('Recipe library: 2 recipes, 1 with nutrition');
   });
+
+  test('stats does not count a nutrition block without nutrient values', () => {
+    const result = runRecipes([
+      { title: 'Serving Only', nutrition: { '@type': 'NutritionInformation', servingSize: '1 bowl' } },
+      { title: 'With Calories', nutrition: { '@type': 'NutritionInformation', calories: '200 kcal' } },
+      { title: 'Plain' }
+    ], 'stats');
+    expect(result.stdout).toContain('Recipe library: 3 recipes, 1 with nutrition');
+  });
 });

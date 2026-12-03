@@ -132,6 +132,20 @@ describe('parseRecipe', () => {
     expect(r.instructions).toEqual(['Whisk the egg with the milk.', 'Bake: 10 minutes covered; 5 uncovered', 'Serve.']);
   });
 
+  test('joins unindented lazy continuation lines to the list item above', () => {
+    const r = parseRecipe([
+      '## Ingredients', '- 1 cup flour, sifted', 'or cake flour', '- 1 egg', '',
+      '## Instructions', '1. Mix the flour', 'and water.', '2. Bake', '', 'Serve warm.'
+    ].join('\n'), 'x');
+    expect(r.ingredients).toEqual(['1 cup flour, sifted or cake flour', '1 egg']);
+    expect(r.instructions).toEqual(['Mix the flour and water.', 'Bake', 'Serve warm.']);
+  });
+
+  test('keeps unmarked lines as separate items when no list item precedes them', () => {
+    const r = parseRecipe('## Ingredients\n1 cup flour\n2 eggs\n', 'x');
+    expect(r.ingredients).toEqual(['1 cup flour', '2 eggs']);
+  });
+
   test('keeps paragraphs and headings in notes', () => {
     const r = parseRecipe('## Notes\n\nFirst paragraph.\n\n\n### Storage\n\nKeeps two days.\n', 'x');
     expect(r.notes).toBe('First paragraph.\n\n### Storage\n\nKeeps two days.');
