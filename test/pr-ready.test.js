@@ -86,6 +86,16 @@ describe('review rule', () => {
       expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
     }
   });
+  test.each([`Claude review: ${D}..${C} — 2 findings`, `Claude review: ${A}..${B}, ${B}..${D} — 3 findings`])('every sha a bad marker names must be covered: %s', first => {
+    const bad = comment(first + FOOTER);
+    expect(reasons([bad, mark(A, B, 'clean'), mark(B, D, 'clean')])).toHaveLength(1);
+    expect(reasons([bad, mark(A, C, 'clean'), mark(C, D, 'clean')])).toHaveLength(1);
+    expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
+  });
+  test('a marker ending at a clean merge stays cleared after a push', () => {
+    const bad = comment(`Claude review: ${A}..${C} - clean${FOOTER}`);
+    expect(reasons([bad, mark(A, C, 'clean'), mark(C, D, 'clean')], { cleanMerges: new Set([C]) })).toEqual([]);
+  });
   test('a cleared marker stays cleared after a push', () => {
     const bad = comment(`Claude review: ${A}..${C} - clean${FOOTER}`);
     expect(reasons([bad, mark(A, C, 'clean'), mark(C, D, 'clean')])).toEqual([]);

@@ -59,11 +59,9 @@ export function parseReview(comment) {
   const opening = body.trimStart().split('\n')[0];
   if (!CLAIM.test(opening) && !(FOOTER.test(body) && SESSION_CLAIM.test(opening))) return null;
   const match = body.split('\n')[0].trimEnd().match(MARKER);
-  const at = { url: comment.html_url, createdAt: comment.created_at };
-  if (!match) {
-    return { ...at, malformed: 'first line is not exactly a marker', end: opening.match(/[0-9a-f]{7,40}\W+([0-9a-f]{7,40})\b/)?.[1] };
-  }
-  if (!FOOTER.test(body)) return { ...at, malformed: 'no Claude Code footer', end: match[2] };
+  const at = { url: comment.html_url, shas: opening.match(/\b[0-9a-f]{7,40}\b/g) || [] };
+  if (!match) return { ...at, malformed: 'first line is not exactly a marker' };
+  if (!FOOTER.test(body)) return { ...at, malformed: 'no Claude Code footer' };
   return { ...at, base: match[1], end: match[2], clean: Boolean(match[3]) };
 }
 
@@ -104,12 +102,13 @@ export function reviewReasons({ head, commits, cleanMerges, comments, resolve, i
     && reviews.every(other => other.order >= r.order || isAncestor(other.end, r.end));
   const reasons = [];
   for (const bad of malformed) {
-    // It covered the PR as far as its own end. When that end is not in this PR,
-    // only a review of everything there is now can stand in for it.
-    const end = bad.end && resolve(bad.end);
-    const bound = end && work.includes(end) ? end : head;
+    // The review that clears it must reach every commit it names. If one cannot
+    // be found, or none is in this PR, it must reach the head.
+    const named = bad.shas.map(resolve);
+    const inPr = named.filter(sha => commits.includes(sha));
+    const bounds = inPr.length && !named.includes(null) ? inPr : [head];
     const clears = r => r.order > bad.order && coversAll(r)
-      && work.every(sha => !isAncestor(sha, bound) || isAncestor(sha, r.end));
+      && work.every(sha => !bounds.some(b => isAncestor(sha, b)) || isAncestor(sha, r.end));
     if (!reviews.some(clears)) {
       reasons.push(`malformed review marker (${bad.malformed}): ${bad.url}`);
     }
