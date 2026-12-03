@@ -1,5 +1,5 @@
 import { readFileSync } from 'fs';
-import { assertReadOnly, parseReview, reviewReasons, checkReasons, verdict } from '../src/pr-ready.js';
+import { THREADS_QUERY, assertReadOnly, parseReview, reviewReasons, checkReasons, verdict } from '../src/pr-ready.js';
 
 const FOOTER = '\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)';
 // Linear history: A (on main) then b, c, d, with d as the head.
@@ -43,6 +43,11 @@ describe('review rule', () => {
     expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
     expect(reasons([mark(A, C, 'clean'), bad, mark(C, D, 'clean')])).toHaveLength(1);
   });
+  test('a later review of the whole PR settles findings whose base it starts after', () => {
+    // As after a merge of main moves the merge base to B.
+    const only = { commits: [C, D] };
+    expect(reasons([mark(A, C, '1 finding'), mark(B, D, 'clean')], only)).toEqual([]);
+  });
   test('a range outside the history counts for nothing', () => expect(reasons([mark(A, sha('e'), 'clean')])).toEqual(['no Claude review']));
   test('only the owner counts', () => {
     for (const author_association of ['COLLABORATOR', 'CONTRIBUTOR', 'NONE']) {
@@ -59,6 +64,11 @@ describe('review rule', () => {
   test('a missing footer and a zero count are malformed', () => {
     expect(parseReview(comment(`Claude review: ${A}..${D} — clean`)).malformed).toMatch(/footer/);
     expect(parseReview(mark(A, D, '0 findings')).malformed).toBeTruthy();
+  });
+  test('wording without a range, and a leading blank line, are near-misses', () => {
+    for (const start of ['Claude review (round 2) — 3 findings', 'Claude reviewed: 3 findings', `\nClaude review: ${A}..${D} — clean`]) {
+      expect(parseReview(comment(start + FOOTER)).malformed).toBeTruthy();
+    }
   });
   test.each(['Claude review (round 2): ', '_Claude review: '])('%s is a near-miss', start => {
     expect(parseReview(comment(`${start}${A}..${D} — 3 findings${FOOTER}`)).malformed).toBeTruthy();
@@ -97,12 +107,13 @@ describe('verdict', () => {
   });
 });
 
-describe('bin/pr-ready cannot write to GitHub', () => {
+// A guard against mistakes; review, not this, is what stops a deliberate bypass.
+describe('bin/pr-ready runs only reads', () => {
   test('every process goes through the guard', () => {
     const source = readFileSync(new URL('../bin/pr-ready', import.meta.url), 'utf8');
     expect(source.match(/^import .*$/gm)).toEqual([
       "import { spawnSync } from 'child_process';", "import path from 'path';", "import { fileURLToPath } from 'url';",
-      "import { assertReadOnly, checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';",
+      "import { THREADS_QUERY, assertReadOnly, checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';",
     ]);
     expect(source.match(/spawnSync/g)).toHaveLength(2);
     expect(source).toContain('assertReadOnly(cmd, args);\n  return spawnSync(cmd, args,');
@@ -112,10 +123,12 @@ describe('bin/pr-ready cannot write to GitHub', () => {
     ['git', ['push', 'origin']], ['git', ['update-ref', 'x']], ['gh', ['pr', 'merge', '1']], ['sh', ['-c', 'x']],
     ['gh', ['api', 'repos/x']], ['gh', ['api', '-X', 'POST', 'x']], ['gh', ['api', '-X', 'GET', 'x', '-f', 'a=b']],
     ['gh', ['api', 'graphql', '-f', 'query=mutation{x}']],
+    ['gh', ['api', 'graphql', '-f', `query=${THREADS_QUERY}`, '--input', 'm.json']],
+    ['git', ['fetch', '.', '+HEAD:refs/heads/main']], ['git', ['fetch', '--upload-pac=x', 'origin']],
   ])('%s %j is refused', (cmd, args) => expect(() => assertReadOnly(cmd, args)).toThrow('not a read'));
   test('reads pass', () => {
-    assertReadOnly('gh', ['api', '-X', 'GET', 'x']);
-    assertReadOnly('gh', ['api', 'graphql', '-f', 'query=query($o:String!){x}']);
+    assertReadOnly('gh', ['api', '-X', 'GET', 'repos/x']);
+    assertReadOnly('gh', ['api', 'graphql', '-f', `query=${THREADS_QUERY}`, '-f', 'o=a', '-f', 'n=b', '-F', 'p=1']);
     assertReadOnly('git', ['rev-parse', 'HEAD']);
   });
 });

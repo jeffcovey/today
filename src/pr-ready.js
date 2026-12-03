@@ -15,7 +15,7 @@
  *      of main that is exactly what `git merge-tree` produces needs no review.
  *   2. A review with findings is settled only by a LATER review that starts at
  *      or before its end and covers new work past it, or re-reviews its whole
- *      range (when every finding was answered "stays, because…"). A clean merge
+ *      range or the whole PR (when every finding was answered "stays, because…"). A clean merge
  *      is not new work.
  *   3. An owner comment that looks like a marker but is not exactly one blocks
  *      until one later review covers the whole PR. So does a review with
@@ -28,18 +28,25 @@
  */
 
 const MARKER = /^Claude review: ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40}) — (?:(clean)|1 finding|([2-9]|[1-9]\d+) findings)$/;
-const CLAIM = /^[\W_]*claude review\b(?:\W*[:—–-]|.*[0-9a-f]{6,40}\.\.)/i;
+const CLAIM = /^[\W_]*claude review(?:ed)?\b(?:\W*[:—–-]|.*(?:\bfindings?\b|\bclean\b|[0-9a-f]{6,40}\.\.))/i;
 const FOOTER = /Generated with \[Claude Code\]\(https:\/\/claude\.(?:ai|com)\//;
 
-const GIT_READS = ['cat-file', 'fetch', 'merge-base', 'merge-tree', 'rev-list', 'rev-parse'];
+export const THREADS_QUERY = 'query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{url}}}}}}}';
+const FETCH_FLAGS = ['-q', '--no-write-fetch-head', '--refmap=', '--unshallow', 'origin'];
 
-/** bin/pr-ready starts every process through this, so it cannot write to GitHub. */
+/** bin/pr-ready starts every process through this: only these exact reads run. */
 export function assertReadOnly(cmd, args) {
-  const graphql = args.filter(a => a.startsWith('query='));
-  const ok = cmd === 'git' ? GIT_READS.includes(args[0]) && !args.some(a => a.startsWith('--upload-pack'))
-    : cmd === 'gh' && args[0] === 'api' && (
-      (args[1] === '-X' && args[2] === 'GET' && args.length === 4)
-      || (args[1] === 'graphql' && graphql.length === 1 && /^query=query\(/.test(graphql[0]) && !/\bmutation\b/i.test(graphql[0])));
+  const [first, ...rest] = args;
+  let ok = false;
+  if (cmd === 'git' && first === 'fetch') {
+    ok = rest.every(a => FETCH_FLAGS.includes(a) || /^refs\/(?:pull\/\d+\/head|heads\/main)$/.test(a));
+  } else if (cmd === 'git') {
+    ok = ['cat-file', 'merge-base', 'merge-tree', 'rev-list', 'rev-parse'].includes(first);
+  } else if (cmd === 'gh' && first === 'api') {
+    ok = (rest.length === 3 && rest[0] === '-X' && rest[1] === 'GET' && rest[2].startsWith('repos/'))
+      || (rest.length === 9 && rest[0] === 'graphql' && [1, 3, 5].every(i => rest[i] === '-f') && rest[7] === '-F'
+        && rest[2] === `query=${THREADS_QUERY}` && /^o=[\w.-]+$/.test(rest[4]) && /^n=[\w.-]+$/.test(rest[6]) && /^p=\d+$/.test(rest[8]));
+  }
   if (!ok) throw new Error(`not a read: ${cmd} ${args.join(' ')}`);
 }
 
@@ -47,9 +54,8 @@ export function assertReadOnly(cmd, args) {
 export function parseReview(comment) {
   if (comment.author_association !== 'OWNER' || comment.user?.type === 'Bot') return null;
   const body = comment.body || '';
-  const first = body.split('\n')[0].trimEnd();
-  if (!CLAIM.test(first)) return null;
-  const match = first.match(MARKER);
+  if (!CLAIM.test(body.trimStart().split('\n')[0])) return null;
+  const match = body.split('\n')[0].trimEnd().match(MARKER);
   const at = { url: comment.html_url, createdAt: comment.created_at };
   if (!match) return { ...at, malformed: 'first line is not exactly a marker' };
   if (!FOOTER.test(body)) return { ...at, malformed: 'no Claude Code footer' };
@@ -109,7 +115,7 @@ export function reviewReasons({ head, commits, cleanMerges, comments, resolve, i
     const settled = reviews.some(later => {
       if (later.order <= r.order || !isAncestor(r.end, later.end)) return false;
       const newWork = work.some(sha => isAncestor(sha, later.end) && !isAncestor(sha, r.end));
-      return isAncestor(later.base, newWork ? r.end : r.base);
+      return coversAll(later) || isAncestor(later.base, newWork ? r.end : r.base);
     });
     if (!settled) reasons.push(`findings with no later review of their fixes: ${r.url}`);
   }

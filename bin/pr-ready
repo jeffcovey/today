@@ -13,7 +13,7 @@
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { assertReadOnly, checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';
+import { THREADS_QUERY, assertReadOnly, checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const REPO = process.env.PR_READY_REPO || 'jeffcovey/today';
@@ -49,7 +49,7 @@ function getAll(p, pick = x => x) {
 
 function readThreads(number) {
   try {
-    // Unpaged: the proxy returns every thread (measured in OlderGay.Men #9139).
+    // Unpaged: the proxy returns every thread (measured).
     const rows = get(`pulls/${number}/ccr/review_threads`);
     const list = Array.isArray(rows) ? rows : rows.review_threads || rows.threads;
     if (!Array.isArray(list)) return null;
@@ -59,8 +59,7 @@ function readThreads(number) {
   } catch { /* not a cloud session */ }
   try {
     const [owner, name] = REPO.split('/');
-    const query = `query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{url}}}}}}}`;
-    const out = JSON.parse(run('gh', ['api', 'graphql', '-f', `query=${query}`, '-f', `o=${owner}`, '-f', `n=${name}`, '-F', `p=${number}`]));
+    const out = JSON.parse(run('gh', ['api', 'graphql', '-f', `query=${THREADS_QUERY}`, '-f', `o=${owner}`, '-f', `n=${name}`, '-F', `p=${number}`]));
     const threads = out.data.repository.pullRequest.reviewThreads;
     if (threads.pageInfo.hasNextPage) return null;
     return { unresolved: threads.nodes.filter(t => !t.isResolved).map(t => t.comments.nodes[0]?.url || 'thread') };
@@ -85,7 +84,7 @@ function judge(number) {
   const head = pr.head.sha;
   // Writes no refs, so parallel runs cannot collide on one.
   const isShallow = () => git('rev-parse', '--is-shallow-repository') === 'true';
-  const fetch = (...extra) => git('fetch', '-q', '--no-write-fetch-head', ...extra, 'origin', `refs/pull/${number}/head`, `refs/heads/${BASE}`);
+  const fetch = (...extra) => git('fetch', '-q', '--no-write-fetch-head', '--refmap=', ...extra, 'origin', `refs/pull/${number}/head`, `refs/heads/${BASE}`);
   if (isShallow()) {
     try { fetch('--unshallow'); } catch (error) { if (isShallow()) throw error; }
   }
