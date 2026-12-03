@@ -46,7 +46,12 @@ __pycache__/
 # Editor & IDE
 # =============================================================================
 .vscode-cli/
-.claude/
+# Only the shared PR skills are tracked; everything else here is local.
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/pr-review/
+!.claude/skills/pr-pass/
 *.code-workspace
 
 # Claude Code's project instructions. Local to each deployment: it names
