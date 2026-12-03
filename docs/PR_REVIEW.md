@@ -30,11 +30,26 @@ Create one Routine at <https://claude.ai/code/routines>:
 
 - **Repository:** `jeffcovey/today`, with unrestricted branch pushes allowed.
   Without that, a run may push only to `claude/` branches and cannot fix others.
-- **Setup script** for its environment: `npm ci`
+- **Setup script** for its environment: the one below
 - **Network access** that reaches GitHub and npm.
 - **Schedule:** hourly during the day, such as `23 5-20 * * *` Eastern.
 - **Connectors:** none are needed. Remove the rest, since nobody is watching.
 - **Prompt:** `Run the pr-pass skill.`
+
+The setup script does not start in the repository, so it has to find it. If it
+finds no lockfile, because it ran before the clone or the clone is elsewhere, it
+says where it looked and does nothing, and the pass installs dependencies itself.
+
+```bash
+#!/bin/bash
+roots=("$PWD" /home /workspace)
+lock=$(find "${roots[@]}" -maxdepth 3 -path '*/today/package-lock.json' -print -quit 2>/dev/null)
+if [ -n "$lock" ]; then
+  cd "$(dirname "$lock")" && npm ci
+else
+  echo "no today/package-lock.json within 3 levels of ${roots[*]}; the pass will run npm ci"
+fi
+```
 
 Keep the instructions in the skills, where they are reviewed, not in the prompt.
 To run a pass by hand, give that prompt to Claude Code in a checkout.
