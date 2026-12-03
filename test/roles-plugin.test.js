@@ -71,11 +71,18 @@ describe('a run that is no longer going', () => {
   });
 
   (process.platform === 'linux' ? test : test.skip)('isProcessAlive is false for a zombie', async () => {
-    // The shell starts a child, then execs sleep, which never reaps it.
-    const parent = spawn('sh', ['-c', 'sh -c "exit 0" & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    // The shell starts a child, then execs sleep, which never reaps it. The
+    // child outlives the exec, so the shell cannot reap it first.
+    const parent = spawn('sh', ['-c', 'sleep 0.5 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
     try {
       const pid = Number(String(await new Promise(resolve => parent.stdout.once('data', resolve))).trim());
-      const state = () => fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()[0];
+      const state = () => {
+        try {
+          return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()[0];
+        } catch {
+          return null;
+        }
+      };
       const deadline = Date.now() + 4000;
       while (state() !== 'Z' && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 20));

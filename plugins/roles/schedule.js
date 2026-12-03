@@ -62,8 +62,10 @@ export function latestRunSlot(now, runTimes, timeZone) {
 
 /**
  * A run older than this no longer holds up the next one, whatever its PID
- * says (the PID may since have been reused). bin/today stops the AI session
- * after 10 minutes, so a real run ends well before this.
+ * says: the PID may have been reused, or the run may be hung. bin/today stops
+ * a Claude CLI session after 10 minutes, but other AI providers have no limit,
+ * so a run that really does take longer than this can overlap the next one.
+ * That is preferred to one hung run stopping all later ones.
  */
 export const MAX_RUN_MS = 60 * 60 * 1000;
 
@@ -91,7 +93,7 @@ export function isProcessAlive(pid) {
     process.kill(pid, 0);
     return !isZombie(pid);
   } catch (error) {
-    return error.code === 'EPERM';
+    return error.code === 'EPERM' && !isZombie(pid);
   }
 }
 

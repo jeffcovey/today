@@ -269,7 +269,8 @@ so the run takes as long as it needs; its output goes to
 `.data/roles/roles_default.log` (one log per plugin source). If a run is still
 going when the next run time
 arrives, that run time is skipped; a run more than an hour old no longer counts
-as going. When the plugin is first enabled, it waits
+as going, so one hung run cannot stop all later ones (a run that really takes
+longer than that can overlap the next). When the plugin is first enabled, it waits
 for the next run time rather than starting a run at once. Settings:
 `run_times`, `roles_directory` (default `roles`), and `chief_role` (default
 `chief-of-staff`).
