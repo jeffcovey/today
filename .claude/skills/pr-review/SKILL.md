@@ -9,9 +9,11 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
 
 1. **Fix the range.** `<head>` is the PR's current head. `<base>` is where the
    last valid marker ended, or `git merge-base origin/main <head>` if there is
-   none, or if its range is no longer in the PR's history. If nothing but clean
-   merges of `main` came after it (every finding was answered "stays, because…",
-   or a malformed marker needs clearing), keep the last marker's `<base>`.
+   none, if its range is no longer in the PR's history, if `bin/pr-ready` names a
+   malformed marker or findings on a range not in the PR, or if it names an
+   unreviewed commit before that point. If nothing but clean merges of `main`
+   came after the last marker (every finding was answered "stays, because…"),
+   keep that marker's `<base>`.
 2. **Choose the effort.** `high` normally; `medium` for a small fix after a
    round; `max` only where R13, migrations, or authentication are touched.
 3. **Launch a fresh general-purpose subagent** with only the brief below. Give no
@@ -28,7 +30,9 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
    > put no private data in your report. Return one comment. Its first line is
    > exactly `Claude review: <base>..<head> — clean`, or
    > `Claude review: <base>..<head> — <N> findings` (`1 finding` for one), with
-   > an em dash and full shas. Number each finding with `file:line`, rule if
+   > an em dash and full shas. After forming your own findings, read the PR's
+   > replies to earlier ones: leave out a finding soundly answered, and repeat
+   > one that was not. Number each finding with `file:line`, rule if
    > any, what goes wrong, and **confirmed** or **plausible**. Last line:
    > `🤖 Generated with [Claude Code](https://claude.com/claude-code)`
 

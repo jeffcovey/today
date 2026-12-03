@@ -1,5 +1,5 @@
 import { readFileSync } from 'fs';
-import { parseReview, reviewReasons, checkReasons, verdict } from '../src/pr-ready.js';
+import { assertReadOnly, parseReview, reviewReasons, checkReasons, verdict } from '../src/pr-ready.js';
 
 const FOOTER = '\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)';
 // Linear history: A (on main) then b, c, d, with d as the head.
@@ -37,10 +37,11 @@ describe('review rule', () => {
     expect(reasons([mark(A, C, '3 findings'), mark(C, D, 'clean')], merge)).toHaveLength(1);
     expect(reasons([mark(A, C, '3 findings'), mark(A, D, 'clean')], merge)).toEqual([]);
   });
-  test('findings on a bad range block until a later review reaches the head', () => {
+  test('findings on a bad range block until a later review covers the PR', () => {
     const bad = mark(sha('e'), D, '3 findings');
     expect(reasons([mark(A, D, 'clean'), bad])[0]).toMatch(/not in this PR/);
     expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
+    expect(reasons([mark(A, C, 'clean'), bad, mark(C, D, 'clean')])).toHaveLength(1);
   });
   test('a range outside the history counts for nothing', () => expect(reasons([mark(A, sha('e'), 'clean')])).toEqual(['no Claude review']));
   test('only the owner counts', () => {
@@ -49,7 +50,7 @@ describe('review rule', () => {
     }
     expect(parseReview(mark(A, D, 'clean', { user: { type: 'Bot' } }))).toBeNull();
   });
-  test('a near-miss blocks until a later review of the head', () => {
+  test('a near-miss blocks until a later review of the whole PR', () => {
     const bad = comment(`Claude review: ${A}..${D} - clean${FOOTER}`);
     expect(reasons([mark(A, D, 'clean'), bad])[0]).toMatch(/malformed/);
     expect(reasons([bad, mark(A, D, 'clean')])).toEqual([]);
@@ -58,6 +59,9 @@ describe('review rule', () => {
   test('a missing footer and a zero count are malformed', () => {
     expect(parseReview(comment(`Claude review: ${A}..${D} — clean`)).malformed).toMatch(/footer/);
     expect(parseReview(mark(A, D, '0 findings')).malformed).toBeTruthy();
+  });
+  test.each(['Claude review (round 2): ', '_Claude review: '])('%s is a near-miss', start => {
+    expect(parseReview(comment(`${start}${A}..${D} — 3 findings${FOOTER}`)).malformed).toBeTruthy();
   });
   test('ordinary comments are ignored', () => expect(parseReview(comment('Claude review agreed with me'))).toBeNull());
 });
@@ -93,17 +97,25 @@ describe('verdict', () => {
   });
 });
 
-test('bin/pr-ready cannot write to GitHub', () => {
-  const source = readFileSync(new URL('../bin/pr-ready', import.meta.url), 'utf8');
-  const calls = source.match(/run\('gh', \[[^\]]*/g);
-  expect(calls).toHaveLength(2);
-  expect(source.match(/['"`]gh['"`]/g)).toHaveLength(2);
-  expect(source).not.toMatch(/fetch\(|https?\.request|curl/);
-  // Every process starts here, and runs gh (above) or one of these git commands.
-  expect(source.match(/\b(?:spawnSync|execFileSync)\((?!'git')[^)]*/g)).toEqual(['execFileSync(cmd, args, { cwd: ROOT, encoding: \'utf8\', maxBuffer: 64 << 20, stdio: [\'ignore\', \'pipe\', \'pipe\'] }']);
-  const git = [...source.matchAll(/\b(?:git|gitOk)\('([^']+)'|spawnSync\('git', \['([^']+)'/g)].map(m => m[1] || m[2]);
-  expect([...new Set(git)].sort()).toEqual(['fetch', 'merge-base', 'merge-tree', 'rev-list', 'rev-parse', 'update-ref']);
-  expect(calls[0]).toContain("'-X', 'GET'");
-  expect(calls[1]).toContain("'graphql'");
-  expect(source).not.toMatch(/mutation|POST|PATCH|DELETE/);
+describe('bin/pr-ready cannot write to GitHub', () => {
+  test('every process goes through the guard', () => {
+    const source = readFileSync(new URL('../bin/pr-ready', import.meta.url), 'utf8');
+    expect(source.match(/^import .*$/gm)).toEqual([
+      "import { spawnSync } from 'child_process';", "import path from 'path';", "import { fileURLToPath } from 'url';",
+      "import { assertReadOnly, checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';",
+    ]);
+    expect(source.match(/spawnSync/g)).toHaveLength(2);
+    expect(source).toContain('assertReadOnly(cmd, args);\n  return spawnSync(cmd, args,');
+    expect(source).not.toMatch(/import\(|require\(|globalThis|https?\.|XMLHttp|WebSocket|[^.\w]fetch\(`?'?http/);
+  });
+  test.each([
+    ['git', ['push', 'origin']], ['git', ['update-ref', 'x']], ['gh', ['pr', 'merge', '1']], ['sh', ['-c', 'x']],
+    ['gh', ['api', 'repos/x']], ['gh', ['api', '-X', 'POST', 'x']], ['gh', ['api', '-X', 'GET', 'x', '-f', 'a=b']],
+    ['gh', ['api', 'graphql', '-f', 'query=mutation{x}']],
+  ])('%s %j is refused', (cmd, args) => expect(() => assertReadOnly(cmd, args)).toThrow('not a read'));
+  test('reads pass', () => {
+    assertReadOnly('gh', ['api', '-X', 'GET', 'x']);
+    assertReadOnly('gh', ['api', 'graphql', '-f', 'query=query($o:String!){x}']);
+    assertReadOnly('git', ['rev-parse', 'HEAD']);
+  });
 });

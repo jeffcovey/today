@@ -10,10 +10,10 @@
  * Claude Code cloud session refuses GraphQL but serves threads over REST, so
  * that is tried first. Locally it only fetches commits.
  */
-import { execFileSync, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';
+import { assertReadOnly, checkReasons, reviewReasons, verdict } from '../src/pr-ready.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const REPO = process.env.PR_READY_REPO || 'jeffcovey/today';
@@ -21,9 +21,19 @@ const BASE = 'main';
 // Branch protection's list. Reading protection needs admin, so it is kept here.
 const REQUIRED = ['Run tests', 'Lint', 'npm audit'];
 
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+// The only place a process starts.
+function start(cmd, args) {
+  assertReadOnly(cmd, args);
+  return spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 << 20 });
+}
+function run(cmd, args) {
+  const out = start(cmd, args);
+  if (out.error) throw out.error;
+  if (out.status !== 0) throw new Error(out.stderr.trim() || `${cmd} ${args[0]} failed`);
+  return out.stdout;
+}
 const git = (...args) => run('git', args).trim();
-const gitOk = (...args) => spawnSync('git', args, { cwd: ROOT, stdio: 'ignore' }).status;
+const gitOk = (...args) => start('git', args).status;
 const get = p => JSON.parse(run('gh', ['api', '-X', 'GET', `repos/${REPO}/${p}`]));
 
 // Pages by number: the cloud proxy refuses the Link header's rel="next" URLs.
@@ -63,7 +73,7 @@ function readThreads(number) {
 function isCleanMerge(sha, mainTip) {
   const parents = git('rev-list', '--parents', '-n', '1', sha).split(' ').slice(1);
   if (parents.length !== 2 || gitOk('merge-base', '--is-ancestor', parents[1], mainTip) !== 0) return false;
-  const merged = spawnSync('git', ['merge-tree', '--write-tree', parents[0], parents[1]], { cwd: ROOT, encoding: 'utf8' });
+  const merged = start('git', ['merge-tree', '--write-tree', parents[0], parents[1]]);
   return merged.status === 0 && merged.stdout.trim().split('\n')[0] === git('rev-parse', `${sha}^{tree}`);
 }
 
@@ -73,15 +83,15 @@ function judge(number) {
   if (pr.state !== 'open') return { ...info, verdict: 'NOT READY', reasons: [`PR is ${pr.state}`] };
   if (pr.base.ref !== BASE) return { ...info, verdict: 'NOT READY', reasons: [`base is ${pr.base.ref}, not ${BASE}`] };
   const head = pr.head.sha;
-  const shallow = git('rev-parse', '--is-shallow-repository') === 'true' ? ['--unshallow'] : [];
-  // Own refs per run, so parallel runs cannot collide.
-  const ref = `refs/pr-ready/${process.pid}/${number}`;
-  const baseRef = `refs/pr-ready/${process.pid}/${BASE}`;
-  git('fetch', '-q', ...shallow, 'origin', `+refs/pull/${number}/head:${ref}`, `+refs/heads/${BASE}:${baseRef}`);
-  const mainTip = git('rev-parse', baseRef);
-  const fetched = git('rev-parse', ref);
-  for (const r of [ref, baseRef]) git('update-ref', '-d', r);
-  if (fetched !== head) return { ...info, verdict: 'WAITING', reasons: ['the PR changed while it was being read'] };
+  // Writes no refs, so parallel runs cannot collide on one.
+  const isShallow = () => git('rev-parse', '--is-shallow-repository') === 'true';
+  const fetch = (...extra) => git('fetch', '-q', '--no-write-fetch-head', ...extra, 'origin', `refs/pull/${number}/head`, `refs/heads/${BASE}`);
+  if (isShallow()) {
+    try { fetch('--unshallow'); } catch (error) { if (isShallow()) throw error; }
+  }
+  fetch();
+  const mainTip = get(`branches/${BASE}`).commit.sha;
+  if ([head, mainTip].some(sha => gitOk('cat-file', '-e', `${sha}^{commit}`) !== 0)) return { ...info, verdict: 'WAITING', reasons: ['the PR changed while it was being read'] };
 
   const commits = git('rev-list', '--reverse', '--topo-order', `${mainTip}..${head}`).split('\n').filter(Boolean);
   const cleanMerges = new Set(commits.filter(sha => isCleanMerge(sha, mainTip)));
@@ -93,7 +103,7 @@ function judge(number) {
     return memo.get(key);
   };
   const resolve = sha => {
-    const out = spawnSync('git', ['rev-parse', '--verify', '-q', `${sha}^{commit}`], { cwd: ROOT, encoding: 'utf8' });
+    const out = start('git', ['rev-parse', '--verify', '-q', `${sha}^{commit}`]);
     return out.status === 0 ? out.stdout.trim() : null;
   };
   const review = reviewReasons({ head, commits, cleanMerges, comments, resolve, isAncestor });
@@ -120,7 +130,7 @@ try {
   }
   if (args.includes('--all')) numbers = getAll('pulls?state=open').map(p => p.number);
 } catch (error) {
-  console.error(`could not list PRs: ${error.stderr || error.message}`);
+  console.error(`could not list PRs: ${error.message}`);
   process.exit(2);
 }
 for (const number of numbers) {
@@ -134,7 +144,7 @@ for (const number of numbers) {
     }
   } catch (error) {
     exit = 2;
-    const reason = String(error.stderr || error.message).trim();
+    const reason = String(error.message).trim();
     results.push({ number, verdict: 'ERROR', reasons: [reason] });
     if (!json) console.error(`could not read #${number}: ${reason}`);
   }

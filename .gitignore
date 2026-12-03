@@ -47,7 +47,7 @@ __pycache__/
 # =============================================================================
 .vscode-cli/
 # Only the shared PR skills are tracked; everything else here is local.
-.claude/*
+**/.claude/*
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/pr-review/

@@ -18,9 +18,9 @@
  *      range (when every finding was answered "stays, because…"). A clean merge
  *      is not new work.
  *   3. An owner comment that looks like a marker but is not exactly one blocks
- *      until a valid review reaching the head is posted after it. So does a
- *      review with findings whose range is not in the PR's history (mistyped,
- *      or rebased away). "Reaching the head" ignores clean merges after it.
+ *      until one later review covers the whole PR. So does a review with
+ *      findings whose range is not in the PR's history (mistyped, or rebased
+ *      away): nothing else shows its findings were looked at.
  *   4. A clean review whose range is not in the PR's history counts for nothing.
  *
  * Every role posts as the owner's account, so a marker cannot prove who wrote
@@ -28,8 +28,20 @@
  */
 
 const MARKER = /^Claude review: ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40}) — (?:(clean)|1 finding|([2-9]|[1-9]\d+) findings)$/;
-const CLAIM = /^\W*claude review\b(?:\W*[:—–-]|(?:\s+(?:of|for))?\W*[0-9a-f]{6,40}\.\.)/i;
+const CLAIM = /^[\W_]*claude review\b(?:\W*[:—–-]|.*[0-9a-f]{6,40}\.\.)/i;
 const FOOTER = /Generated with \[Claude Code\]\(https:\/\/claude\.(?:ai|com)\//;
+
+const GIT_READS = ['cat-file', 'fetch', 'merge-base', 'merge-tree', 'rev-list', 'rev-parse'];
+
+/** bin/pr-ready starts every process through this, so it cannot write to GitHub. */
+export function assertReadOnly(cmd, args) {
+  const graphql = args.filter(a => a.startsWith('query='));
+  const ok = cmd === 'git' ? GIT_READS.includes(args[0]) && !args.some(a => a.startsWith('--upload-pack'))
+    : cmd === 'gh' && args[0] === 'api' && (
+      (args[1] === '-X' && args[2] === 'GET' && args.length === 4)
+      || (args[1] === 'graphql' && graphql.length === 1 && /^query=query\(/.test(graphql[0]) && !/\bmutation\b/i.test(graphql[0])));
+  if (!ok) throw new Error(`not a read: ${cmd} ${args.join(' ')}`);
+}
 
 /** Returns null (not a review), {malformed} or a review. */
 export function parseReview(comment) {
@@ -75,15 +87,16 @@ export function reviewReasons({ head, commits, cleanMerges, comments, resolve, i
   });
 
   const work = commits.filter(sha => !cleanMerges.has(sha));
-  const reachesHead = r => work.every(sha => isAncestor(sha, r.end));
+  const inRange = (sha, r) => isAncestor(sha, r.end) && !isAncestor(sha, r.base);
+  const coversAll = r => work.every(sha => inRange(sha, r));
   const reasons = [];
   for (const bad of malformed) {
-    if (!reviews.some(r => r.order > bad.order && reachesHead(r))) {
+    if (!reviews.some(r => r.order > bad.order && coversAll(r))) {
       reasons.push(`malformed review marker (${bad.malformed}): ${bad.url}`);
     }
   }
 
-  const covered = sha => reviews.some(r => isAncestor(sha, r.end) && !isAncestor(sha, r.base));
+  const covered = sha => reviews.some(r => inRange(sha, r));
   const missing = work.filter(sha => !covered(sha));
   if (reviews.length === 0 && missing.length > 0) {
     reasons.push('no Claude review');
