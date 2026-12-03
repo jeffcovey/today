@@ -174,4 +174,15 @@ describe('markdown-recipes read', () => {
     ], 'stats');
     expect(result.stdout).toContain('Recipe library: 3 recipes, 1 with nutrition');
   });
+
+  test('stats does not count empty nutrient values or a nutrition list', () => {
+    const result = runRecipes([
+      { title: 'Empty Strings', nutrition: { calories: '', proteinContent: '  ' } },
+      { title: 'Nulls', nutrition: { calories: null, proteinContent: null } },
+      { title: 'List', nutrition: ['200 kcal', '8 g protein'] },
+      { title: 'Zero Fat', nutrition: { fatContent: 0 } },
+      { title: 'Plain' }
+    ], 'stats');
+    expect(result.stdout).toContain('Recipe library: 5 recipes, 1 with nutrition');
+  });
 });

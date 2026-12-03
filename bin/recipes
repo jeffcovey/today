@@ -163,9 +163,12 @@ program
   .action(async () => {
     const db = await openLibrary();
     const { total, with_nutrition } = db.prepare(
-      `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE EXISTS (
+      // Count only an object with at least one nutrient that has a value:
+      // empty frontmatter fields and YAML lists are not nutrition.
+      `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE json_type(recipes.nutrition) = 'object' AND EXISTS (
          SELECT 1 FROM json_each(recipes.nutrition)
          WHERE key NOT LIKE '@%' AND key <> 'servingSize'
+           AND value IS NOT NULL AND trim(value) <> ''
        )) AS with_nutrition FROM recipes`
     ).get();
     const categories = db.prepare(`
