@@ -62,8 +62,9 @@ export function latestRunSlot(now, runTimes, timeZone) {
 
 /**
  * Used only where a run cannot be identified by its process start time (no
- * /proc, or a state file from before start times were saved): a run older than
- * this no longer holds up the next one, since its PID may have been reused.
+ * /proc, a state file from before start times were saved, or a start time that
+ * could not be read while the run was alive): a run older than this no longer
+ * holds up the next one, since its PID may have been reused.
  */
 export const MAX_RUN_MS = 60 * 60 * 1000;
 
