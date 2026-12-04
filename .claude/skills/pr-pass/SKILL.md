@@ -70,7 +70,12 @@ Design and setup: `docs/PR_REVIEW.md`.
    | only skipped reasons | Nothing this run |
 
    A merge of `main` is made as the fixer's brief says: a `mktemp -d` worktree,
-   `npm ci`, `mkdir -p .data`, removed after. Before accepting READY, read the owner's comments:
+   `npm ci`, `mkdir -p .data`, removed after. Its push follows the brief's
+   push rules too: just before it, read the PR's head sha and labels from the
+   API, and if it is labelled `hands-off` or its head moved since you read it,
+   stop with no push and no comment; never force; and if GitHub rejects the push
+   as non-fast-forward, stop and report, with no other push, no merge or rebase,
+   and no comment. Before accepting READY, read the owner's comments:
    an unanswered request for a change goes to the fixer and withholds the label.
 
    Merge `main` in last, because each merge restarts CI. A clean one needs no new
