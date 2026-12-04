@@ -1,9 +1,9 @@
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { normalizeRunTimes, latestRunSlot, decide } from '../plugins/roles/schedule.js';
+import { normalizeRunTimes, latestRunSlot, decide, isProcessAlive, processStart, MAX_RUN_MS } from '../plugins/roles/schedule.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -48,6 +48,81 @@ describe('roles schedule', () => {
     expect(decide(slot, { lastSlot: '2026-10-09 04:00', pid: 123 }, { isAlive: () => true }).action).toBe('skip');
     expect(decide(slot, { lastSlot: '2026-10-09 04:00', pid: 123 }, { isAlive: () => false }).action).toBe('start');
     expect(decide(slot, { lastSlot: '2026-10-09 04:00' }).action).toBe('start');
+  });
+});
+
+describe('a run that is no longer going', () => {
+  const slot = '2026-10-09 08:00';
+  const now = new Date('2026-10-09T12:00:00Z');
+  const startedAgo = ms => ({
+    lastSlot: '2026-10-09 04:00',
+    pid: 123,
+    startedAt: new Date(now.getTime() - ms).toISOString()
+  });
+
+  test('a run identified by its start time never overlaps, however old', () => {
+    const state = { ...startedAgo(MAX_RUN_MS * 10), pidStart: 'boot:1' };
+    expect(decide(slot, state, { isAlive: () => true, startOf: () => 'boot:1', now }).action).toBe('skip');
+    expect(decide(slot, state, { isAlive: () => false, startOf: () => 'boot:1', now }).action).toBe('start');
+  });
+
+  test('a reused PID does not block the next run, however recent', () => {
+    const state = { ...startedAgo(1000), pidStart: 'boot:1' };
+    expect(decide(slot, state, { isAlive: () => true, startOf: () => 'boot:2', now }).action).toBe('start');
+  });
+
+  test('a run that exits before its start time is read has ended, however recent', () => {
+    const state = { ...startedAgo(1000), pidStart: 'boot:1' };
+    const alive = [true, false];
+    const isAlive = () => alive.shift();
+    expect(decide(slot, state, { isAlive, startOf: () => null, now }).action).toBe('start');
+  });
+
+  test('a live run whose start time cannot be read is not started again within the maximum age', () => {
+    const opts = { isAlive: () => true, startOf: () => null, now };
+    expect(decide(slot, { ...startedAgo(1000), pidStart: 'boot:1' }, opts).action).toBe('skip');
+    expect(decide(slot, { ...startedAgo(MAX_RUN_MS + 1000), pidStart: 'boot:1' }, opts).action).toBe('start');
+  });
+
+  (process.platform === 'linux' ? test : test.skip)('processStart is stable for a process and null for none', () => {
+    expect(processStart(process.pid)).toMatch(/^[0-9a-f-]+:\d+$/);
+    expect(processStart(process.pid)).toBe(processStart(process.pid));
+    expect(processStart(999999999)).toBeNull();
+  });
+
+  test('without a start time, a run past the maximum age does not block the next', () => {
+    const opts = { isAlive: () => true, now };
+    expect(decide(slot, startedAgo(MAX_RUN_MS - 1000), opts).action).toBe('skip');
+    expect(decide(slot, startedAgo(MAX_RUN_MS + 1000), opts).action).toBe('start');
+  });
+
+  test('isProcessAlive is true for a running process', () => {
+    expect(isProcessAlive(process.pid)).toBe(true);
+  });
+
+  (process.platform === 'linux' ? test : test.skip)('isProcessAlive is false for a zombie', async () => {
+    // The shell starts a child, then execs sleep, which never reaps it. The
+    // child outlives the exec, so the shell cannot reap it first.
+    const parent = spawn('sh', ['-c', 'sleep 0.5 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      const pid = Number(String(await new Promise(resolve => parent.stdout.once('data', resolve))).trim());
+      const state = () => {
+        try {
+          return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop()[0];
+        } catch {
+          return null;
+        }
+      };
+      const deadline = Date.now() + 4000;
+      while (state() !== 'Z' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      expect(state()).toBe('Z');
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      expect(isProcessAlive(pid)).toBe(false);
+    } finally {
+      parent.kill('SIGKILL');
+    }
   });
 });
 
@@ -125,6 +200,7 @@ describe('roles plugin read.js', () => {
     expect(json.log).toBe('.data/roles/roles_default.log');
     const state = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
     expect(state.pid).toBe(json.pid);
+    if (process.platform === 'linux') expect(state.pidStart).toMatch(/:\d+$/);
     expect(state.lastSlot).not.toBe('2000-01-01 00:00');
   });
 
