@@ -270,8 +270,8 @@ so the run takes as long as it needs; its output goes to
 going when the next run time
 arrives, that run time is skipped, however long the run has taken. A run is
 identified by its process start time, so a reused process ID is not mistaken for
-it; where that cannot be read (macOS outside a container), a run counts as going
-for at most an hour. A run that hangs holds up later ones until it is stopped. When the plugin is first enabled, it waits
+it; where that cannot be read (macOS outside a container, or a read that fails
+while the run is still alive), a run counts as going for at most an hour. A run that hangs holds up later ones until it is stopped. When the plugin is first enabled, it waits
 for the next run time rather than starting a run at once. Settings:
 `run_times`, `roles_directory` (default `roles`), and `chief_role` (default
 `chief-of-staff`).

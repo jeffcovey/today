@@ -71,9 +71,17 @@ describe('a run that is no longer going', () => {
     expect(decide(slot, state, { isAlive: () => true, startOf: () => 'boot:2', now }).action).toBe('start');
   });
 
-  test('a run whose saved start time can no longer be read has ended, however recent', () => {
+  test('a run that exits before its start time is read has ended, however recent', () => {
     const state = { ...startedAgo(1000), pidStart: 'boot:1' };
-    expect(decide(slot, state, { isAlive: () => true, startOf: () => null, now }).action).toBe('start');
+    const alive = [true, false];
+    const isAlive = () => alive.shift();
+    expect(decide(slot, state, { isAlive, startOf: () => null, now }).action).toBe('start');
+  });
+
+  test('a live run whose start time cannot be read is not started again within the maximum age', () => {
+    const opts = { isAlive: () => true, startOf: () => null, now };
+    expect(decide(slot, { ...startedAgo(1000), pidStart: 'boot:1' }, opts).action).toBe('skip');
+    expect(decide(slot, { ...startedAgo(MAX_RUN_MS + 1000), pidStart: 'boot:1' }, opts).action).toBe('start');
   });
 
   (process.platform === 'linux' ? test : test.skip)('processStart is stable for a process and null for none', () => {

@@ -127,9 +127,16 @@ function isGoing(state, { isAlive, startOf, now }) {
     return false;
   }
   if (state.pidStart) {
-    // The start time was readable when the run began, so an unreadable one now
-    // means the process ended after the liveness check.
-    return startOf(state.pid) === state.pidStart;
+    const start = startOf(state.pid);
+    if (start !== null) {
+      return start === state.pidStart;
+    }
+    // The start time was readable when the run began. Unreadable now, either
+    // the process ended after the liveness check or the read failed (say, too
+    // many open files); only a second liveness check tells which.
+    if (!isAlive(state.pid)) {
+      return false;
+    }
   }
   return !isExpired(state, now);
 }
