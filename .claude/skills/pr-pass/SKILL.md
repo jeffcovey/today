@@ -100,13 +100,19 @@ branch, and the exact reasons and finding links:
 > Do not weaken a test, a check, or an audit to make it pass. Run `npm test`
 > and, for Markdown, `npx markdownlint-cli2 <changed .md files>`. Never use `--no-verify`.
 > Commit with the attribution lines your session gives. Just before pushing,
-> check the PR: if it is labelled `hands-off`, or `origin/<branch>` is no longer
-> the head sha you were given, someone else is working on it, so stop and report,
-> with no push and no comment. Otherwise `git push origin HEAD:<branch>`, never
-> forced. If the pre-push hook fails only on tests that also fail on `main`,
+> read the PR's current head sha and labels from the API
+> (`gh api repos/jeffcovey/today/pulls/<N>`), not from a local ref: if it is
+> labelled `hands-off`, or its head is no longer the sha you were given, someone
+> else is working on it, so stop and report, with no push and no comment.
+> Otherwise `git push origin HEAD:<branch>`, never forced. If GitHub rejects the
+> push as non-fast-forward, the head moved after your check: stop and report,
+> with no other push, no merge or rebase, and no comment.
+> If the pre-push hook fails only on tests that also fail on `main`,
 > report that the push waits for `main`, and stop without replying or resolving
-> anything. Any other hook failure is yours to fix, not a refusal. If GitHub
-> refuses the push (branch protection or permissions), push the work to a new
+> anything. A hook failure your own change caused is yours to fix, not a
+> refusal. Any other hook failure (a flaky test, npm unreachable, a failure
+> unrelated to your change): stop and report, with no push and no comment.
+> If GitHub refuses the push for branch protection or permissions, push the work to a new
 > `claude/pr-<N>-<slug>` branch instead, so it outlives this container; if that
 > is refused too, stop and report. Then post one comment whose first line is
 > `Claude needs Jeff at <head sha you were given>:` and that names the branch,
