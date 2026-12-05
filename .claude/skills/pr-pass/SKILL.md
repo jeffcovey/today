@@ -48,7 +48,8 @@ Design and setup: `docs/PR_REVIEW.md`.
    say so in your final report.
 3. Run `bin/pr-ready --all --json`. Choose the eligible PRs, oldest first.
 4. Take each one through the first row with something to do, then check again,
-   until it is READY, WAITING, handed off, at a limit, or has nothing to do. Work on different PRs may run in parallel.
+   until it is READY, WAITING, handed off, at a limit, or has nothing to do. Work on different PRs may run in parallel, but never push
+   to a PR while its fixer runs: the fixer stops if the head moves.
 
    | `bin/pr-ready` says | Do |
    | --- | --- |
@@ -69,7 +70,16 @@ Design and setup: `docs/PR_REVIEW.md`.
    | only skipped reasons | Nothing this run |
 
    A merge of `main` is made as the fixer's brief says: a `mktemp -d` worktree,
-   `npm ci`, `mkdir -p .data`, removed after. Before accepting READY, read the owner's comments:
+   `npm ci`, `mkdir -p .data`, removed after. Run `git fetch origin` just
+   before it, and merge `origin/main` into the head sha `bin/pr-ready` reported
+   when you chose this row, not into a local ref. Just before pushing, read the
+   PR's head sha and labels from the API as the brief says. Then
+   `git push origin HEAD:<branch>`, never forced, never with `--no-verify`.
+   If the head is no longer that sha, the PR is labelled `hands-off`, or the
+   push fails for any reason, fix nothing: make no other push and no comment,
+   leave this PR for the rest of the run, and say why in the step 7 report (if
+   the hook failed only on tests that also fail on `main`, it waits for `main`).
+   Before accepting READY, read the owner's comments:
    an unanswered request for a change goes to the fixer and withholds the label.
 
    Merge `main` in last, because each merge restarts CI. A clean one needs no new
@@ -77,7 +87,9 @@ Design and setup: `docs/PR_REVIEW.md`.
    `main` would put the rest behind again. The others need no work until then.
 5. A review round is the `pr-review` skill.
 6. **Label** each eligible PR that is READY `ready-to-merge`, and remove the label from
-   any PR that is not. Run `bin/pr-ready <N>` immediately before adding it.
+   every other open PR, eligible or not, `hands-off` included: removing it is
+   the one change made to a PR otherwise left alone. Run `bin/pr-ready <N>`
+   immediately before adding it.
    Creating the label once, if missing, is fine.
 7. Finish with one line per PR: verdict, what was done, what it waits on.
 
@@ -96,11 +108,27 @@ branch, and the exact reasons and finding links:
 > test that fails without the fix, or say why it stays. Follow `REVIEW.md`.
 > Do not weaken a test, a check, or an audit to make it pass. Run `npm test`
 > and, for Markdown, `npx markdownlint-cli2 <changed .md files>`. Never use `--no-verify`.
-> Commit with the attribution lines your session gives, then
-> `git push origin HEAD:<branch>`, never forced: if refused, stop and report.
-> If the pre-push hook fails only on tests that also fail on `main`, report that
-> the push waits for `main`, and stop without replying or resolving anything. In a cloud session GraphQL is refused: resolve
-> threads with the GitHub MCP tools.
+> Commit with the attribution lines your session gives. Just before pushing,
+> read the PR's current head sha and labels from the API
+> (`gh api repos/jeffcovey/today/pulls/<N>`), not from a local ref: if it is
+> labelled `hands-off`, or its head is no longer the sha you were given, someone
+> else is working on it, so stop and report, with no push and no comment.
+> Otherwise `git push origin HEAD:<branch>`, never forced. If GitHub rejects the
+> push as non-fast-forward, the head moved after your check: stop and report,
+> with no other push, no merge or rebase, and no comment.
+> If the pre-push hook fails only on tests that also fail on `main`,
+> report that the push waits for `main`, and stop without replying or resolving
+> anything. A hook failure your own change caused is yours to fix, not a
+> refusal. Any other hook failure (a flaky test, npm unreachable, a failure
+> unrelated to your change): stop and report, with no push and no comment.
+> If GitHub refuses the push for branch protection or permissions, push the work to a new
+> `claude/pr-<N>-<slug>` branch instead, so it outlives this container. If that
+> push succeeds, post one comment whose first line is
+> `Claude needs Jeff at <head sha you were given>:` and that names the branch,
+> then the footer, and stop: it hands the PR to the owner, so later runs do not
+> redo the fix. If it is refused too, stop and report, with no comment.
+> In a cloud session GraphQL is refused: resolve threads with the GitHub MCP
+> tools.
 > Reply to each finding or thread on the PR, citing the commit or the reason,
 > with the last line
 > `🤖 Generated with [Claude Code](https://claude.com/claude-code)`, and resolve
@@ -120,6 +148,10 @@ skipped until the head moves or the owner replies.
 
 Review these too (R12: changelog, our calls, peer ranges). Post the marker, but
 never push: a push stops Dependabot rebasing. Take one at a time: the oldest with
-something to do (not READY, WAITING, handed off, `hands-off`, at a limit, or
-failing only what `main` fails). Bring it up to date before reviewing it. If it is behind or conflicted, comment `@dependabot rebase` once per head, with the footer below it. If it needs code changes, hand it to
-the owner.
+something to do (not READY, WAITING, handed off, `hands-off`, at a limit,
+behind or conflicted, or failing only what `main` fails). It must be up to date
+before review. Do not post a Dependabot command: Claude's GitHub safety filter
+disables bot commands. Instead hand each behind or conflicted one to the owner,
+asking them to post Dependabot's rebase command (its recreate command if someone
+else has pushed to it); the rebase moves the head and ends the handoff. If it
+needs code changes, hand it to the owner.
