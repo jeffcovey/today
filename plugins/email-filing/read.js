@@ -7,29 +7,33 @@
 
 import fs from 'fs';
 import path from 'path';
+import Database from 'better-sqlite3';
 import { ImapFlow } from 'imapflow';
 import { getFullConfig, getAppDirectory } from '../../src/config.js';
 import { getEncryptedEnvVarName, getEnvVar } from '../../src/encrypted-settings.js';
 import { resolveAppPath } from '../../src/vault-app-files.js';
 import { writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { createCompletion, isAIAvailable } from '../../src/ai-provider.js';
+import { getReadSourcesForType, getOldestSyncTimeForType } from '../../src/plugin-loader.js';
 import {
-  INBOX, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
-  learnFromFolders, planInbox, planJunk, findJunkMailbox, setRule, buildClassificationPrompt,
+  INBOX, JUNK, folderKeyword, isFilingKeyword, parseFolders, parseRules, serializeRules,
+  gatherMoves, junkProtection, junkAliases, alreadyRuled, planInboxTags, planInbox, planJunk, findJunkMailbox, setRule, buildClassificationPrompt,
   parseClassification, resolveMailboxPath, mergeRuleChanges,
 } from './filing.js';
 
 export const RULES_FILENAME = 'email-rules.toml';
 const AI_BATCH_SIZE = 25;
+const TAG_BATCH_SIZE = 200;
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const sourceName = (process.env.SOURCE_ID || 'email-filing/default').split('/').pop();
 const dryRun = config.dry_run === true;
 const rescueJunk = config.rescue_junk !== false;
+const learnJunk = config.learn_junk !== false;
 const learnDays = Number(config.learn_days ?? 30);
 const maxAiMessages = Number(config.max_ai_messages ?? 100);
-const folders = parseFolders(config.folders);
-const folderNames = folders.map(f => f.name);
+let folders = parseFolders(config.folders);
+let folderNames = folders.map(f => f.name);
 
 const log = (msg) => console.error(msg);
 
@@ -57,6 +61,31 @@ function imapSettings() {
     throw new Error(`imap-email source "${emailSource}" is missing a host, username or password`);
   }
   return { host: imap.host, port: imap.port || 993, secure: imap.secure !== false, auth: { user: imap.username, pass: password } };
+}
+
+// The user's own addresses and their contacts', or null when the contacts
+// can't be read or haven't synced yet: learning then waits rather than risk
+// blocking one.
+function protectedAddresses(username) {
+  const own = [username, getFullConfig().profile?.email];
+  const dbPath = path.join(process.env.PROJECT_ROOT || process.cwd(), '.data', 'today.db');
+  const contactSources = getReadSourcesForType('contacts').length;
+  if (contactSources === 0 && !fs.existsSync(dbPath)) return junkProtection(own, []);
+  let db;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 5000 });
+    const contactsSynced = contactSources > 0 && getOldestSyncTimeForType(db, 'contacts') !== null;
+    const hasContacts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contacts'").get();
+    const contacts = hasContacts ? db.prepare('SELECT primary_email, metadata FROM contacts').all() : [];
+    const safe = junkProtection(own, contacts, { contactSources, contactsSynced });
+    if (!safe) log('  Contacts have not synced yet; learning from junk waits for the next sync');
+    return safe;
+  } catch (err) {
+    log(`  Could not read contacts; learning from junk waits for the next sync: ${err.message}`);
+    return null;
+  } finally {
+    db?.close();
+  }
 }
 
 // ── Rules file ──────────────────────────────────────────────────────────────
@@ -142,8 +171,10 @@ async function retag(client, uid, flags, folder) {
 }
 
 // Move messages out of the open mailbox, tagging each with its destination's
-// keyword first so the tag travels with it. `paths` gains any folder created.
-async function moveMessages(client, moves, paths, { keywordsSupported, extraAdd = [], extraRemove = [], verb = 'Filing', dryVerb = 'Would file' }) {
+// keyword first so the tag travels with it. With `tagAfter` (for mail leaving
+// junk) the tag is added once moved instead: a message left in junk by a failed
+// move must not look like one the user put there. `paths` gains any folder created.
+async function moveMessages(client, moves, paths, { keywordsSupported, extraAdd = [], extraRemove = [], tagAfter = false, verb = 'Filing', dryVerb = 'Would file' }) {
   const byFolder = new Map();
   for (const mv of moves) {
     if (!byFolder.has(mv.folder)) byFolder.set(mv.folder, []);
@@ -167,11 +198,13 @@ async function moveMessages(client, moves, paths, { keywordsSupported, extraAdd 
         ...extraRemove,
         ...group.flatMap(mv => (mv.flags || []).filter(flag => isFilingKeyword(flag) && flag !== destinationKeyword)),
       ])];
-      const addFlags = [...new Set([destinationKeyword, ...extraAdd])];
+      const addFlags = [...new Set(tagAfter ? extraAdd : [destinationKeyword, ...extraAdd])];
       if (removeFlags.length) await client.messageFlagsRemove(range, removeFlags, { uid: true });
-      await client.messageFlagsAdd(range, addFlags, { uid: true });
+      if (addFlags.length) await client.messageFlagsAdd(range, addFlags, { uid: true });
+      let moved;
       try {
-        await client.messageMove(range, paths[folder]?.path || INBOX, { uid: true });
+        moved = await client.messageMove(range, paths[folder]?.path || INBOX, { uid: true });
+        if (!moved) throw new Error(`Could not move mail into ${folder}`);
       } catch (err) {
         for (const mv of group) {
           const originalFlags = mv.flags || [];
@@ -194,6 +227,14 @@ async function moveMessages(client, moves, paths, { keywordsSupported, extraAdd 
         }
         throw err;
       }
+      // Servers without UIDPLUS don't report new UIDs; the next sync tags those.
+      const newUids = [...(moved.uidMap?.values() || [])];
+      if (tagAfter && newUids.length) {
+        const source = client.mailbox.path;
+        await client.mailboxOpen(paths[folder]?.path || INBOX);
+        await client.messageFlagsAdd(newUids.join(','), [destinationKeyword], { uid: true });
+        await client.mailboxOpen(source);
+      }
     } else {
       await client.messageMove(range, paths[folder]?.path || INBOX, { uid: true });
     }
@@ -204,7 +245,7 @@ async function moveMessages(client, moves, paths, { keywordsSupported, extraAdd 
 
 async function classify(unknown) {
   const decisions = new Map();
-  if (unknown.length === 0) return decisions;
+  if (unknown.length === 0 || folders.length === 0) return decisions;
   if (!(await isAIAvailable())) {
     log('  AI is not available; unfiled messages wait for the next sync');
     return decisions;
@@ -241,6 +282,11 @@ async function main() {
     return;
   }
 
+  for (const name of Object.keys(config.folders)) {
+    if (name.trim().toUpperCase() === JUNK) log(`  Ignoring folder "${name}": the name is reserved for the server's junk mailbox`);
+  }
+
+  const imap = imapSettings();
   const file = rulesPath();
   const allRules = parseRules(readRulesFile(file) || '');
   const initialSenders = { ...(allRules[sourceName] || {}) };
@@ -261,7 +307,7 @@ async function main() {
     }
   };
 
-  const client = new ImapFlow({ ...imapSettings(), logger: false });
+  const client = new ImapFlow({ ...imap, logger: false });
   await client.connect();
   let filed = 0;
   let learned = 0;
@@ -273,54 +319,81 @@ async function main() {
     const nsOpts = { prefix: ns.prefix || '', delimiter: ns.delimiter || mailboxes[0]?.delimiter || '/' };
     const paths = Object.fromEntries(folderNames.map(n => [n, resolveMailboxPath(n, existingPaths, nsOpts)]));
 
+    const junkPath = findJunkMailbox(mailboxes, { configured: config.junk_folder || '', prefix: nsOpts.prefix });
+    let aliases = [];
+    if (junkPath) {
+      // Filing into the junk mailbox as an ordinary folder would learn a rule
+      // from everything the server's own filter put there.
+      const clash = folderNames.filter(n => paths[n].path === junkPath);
+      if (clash.length) {
+        log(`  Ignoring folder "${clash.join('", "')}": it is the junk mailbox; use "JUNK" in rules instead`);
+        folders = folders.filter(f => !clash.includes(f.name));
+        folderNames = folders.map(f => f.name);
+      }
+      // A configured "Junk" folder is dropped as reserved, but mail filed
+      // there before still carries its keyword.
+      const reserved = Object.keys(config.folders || {}).map(n => n.trim())
+        .filter(n => n.toUpperCase() === JUNK && resolveMailboxPath(n, existingPaths, nsOpts).path === junkPath);
+      aliases = junkAliases(junkPath, nsOpts.delimiter, [...clash, ...reserved],
+        n => resolveMailboxPath(n, existingPaths, nsOpts).path === junkPath);
+      paths[JUNK] = { path: junkPath, exists: true };
+    } else if (config.junk_folder) {
+      log(`  Junk folder "${config.junk_folder}" not found`);
+    }
+
     const inboxBox = await client.mailboxOpen(INBOX);
     const keywordsSupported = !inboxBox.permanentFlags || inboxBox.permanentFlags.has('\\*');
     if (!keywordsSupported) log('  Server does not allow custom keywords; learning from moves is off');
 
-    // 1. Gather folder-learning evidence across folders before applying it.
+    // 1. Gather learning evidence across folders, junk included, before
+    // applying it. This precedes rescue, or a rescue would undo a move to junk.
+    const canLearnJunk = learnJunk && keywordsSupported;
+    const since = new Date(Date.now() - learnDays * 86400000);
     const folderCandidates = [];
     if (keywordsSupported) {
-      const since = new Date(Date.now() - learnDays * 86400000);
       for (const name of folderNames) {
         if (!paths[name].exists) continue;
         await client.mailboxOpen(paths[name].path);
-        const candidates = await fetchMessages(client, name, { since, unKeyword: folderKeyword(name) });
-        folderCandidates.push(...candidates);
-        learned += candidates.length;
+        folderCandidates.push(...await fetchMessages(client, name, { since, unKeyword: folderKeyword(name) }));
       }
-      for (const { address, folder } of learnFromFolders(folderCandidates)) {
-        record(address, folder, 'learned');
-      }
-      persistChanges();
-      if (!dryRun) {
-        for (const name of folderNames) {
-          const candidates = folderCandidates.filter(candidate => candidate.folder === name);
-          if (candidates.length === 0) continue;
-          await client.mailboxOpen(paths[name].path);
-          for (const m of candidates) {
-            await retag(client, m.uid, m.flags, name);
-          }
+    }
+    let junk = [];
+    if (junkPath && (rescueJunk || canLearnJunk)) {
+      await client.mailboxOpen(junkPath);
+      junk = await fetchMessages(client, junkPath, { since });
+    }
+    const safe = canLearnJunk && junk.length ? protectedAddresses(imap.auth.user) : null;
+    const { candidates, learned: learnedMoves } = gatherMoves(folderCandidates, junk, safe, aliases);
+    for (const { address, folder } of learnedMoves) {
+      if (alreadyRuled(senders, address, folder, folderNames)) continue;
+      record(address, folder, 'learned');
+      learned++;
+    }
+    persistChanges();
+    if (!dryRun) {
+      for (const name of [...folderNames, JUNK]) {
+        const tagging = candidates.filter(candidate => candidate.folder === name);
+        if (tagging.length === 0) continue;
+        await client.mailboxOpen(paths[name].path);
+        for (const m of tagging) {
+          await retag(client, m.uid, m.flags, name);
+          if (name !== JUNK) continue;
+          await client.messageFlagsRemove(String(m.uid), ['$NotJunk', 'NonJunk'], { uid: true });
+          await client.messageFlagsAdd(String(m.uid), ['$Junk'], { uid: true });
         }
       }
     }
 
     // 2. Rescue mail from senders you have ruled on out of the junk folder.
     let rescued = 0;
-    if (rescueJunk) {
-      const junkPath = findJunkMailbox(mailboxes, { configured: config.junk_folder || '', prefix: nsOpts.prefix });
-      if (junkPath) {
-        await client.mailboxOpen(junkPath);
-        const since = new Date(Date.now() - learnDays * 86400000);
-        const junk = await fetchMessages(client, junkPath, { since });
-        const subjects = new Map(junk.map(m => [m.uid, m.subject]));
-        const rescues = planJunk(junk, senders, folderNames).map(r => ({ ...r, subject: subjects.get(r.uid) }));
-        await moveMessages(client, rescues, paths, {
-          keywordsSupported, extraAdd: ['$NotJunk'], extraRemove: ['$Junk', 'Junk'], verb: 'Rescuing', dryVerb: 'Would rescue',
-        });
-        rescued = rescues.length;
-      } else if (config.junk_folder) {
-        log(`  Junk folder "${config.junk_folder}" not found`);
-      }
+    if (junkPath && rescueJunk) {
+      await client.mailboxOpen(junkPath);
+      const subjects = new Map(junk.map(m => [m.uid, m.subject]));
+      const rescues = planJunk(junk, senders, folderNames, { keepMoved: canLearnJunk, aliases }).map(r => ({ ...r, subject: subjects.get(r.uid) }));
+      await moveMessages(client, rescues, paths, {
+        keywordsSupported, extraAdd: ['$NotJunk'], extraRemove: ['$Junk', 'Junk'], tagAfter: true, verb: 'Rescuing', dryVerb: 'Would rescue',
+      });
+      rescued = rescues.length;
       await client.mailboxOpen(INBOX);
     }
 
@@ -336,13 +409,16 @@ async function main() {
     persistChanges();
     if (!dryRun) {
       for (const m of plan.movedBack) {
-        await client.messageFlagsRemove(String(m.uid), m.staleKeywords, { uid: true });
+        const wasJunk = m.staleKeywords.includes(folderKeyword(JUNK));
+        await client.messageFlagsRemove(String(m.uid), [...m.staleKeywords, ...(wasJunk ? ['$Junk', 'Junk'] : [])], { uid: true });
+        if (wasJunk) await client.messageFlagsAdd(String(m.uid), ['$NotJunk'], { uid: true });
       }
     }
     plan = planInbox(inbox, senders, folderNames, { keywordsSupported });
 
     const decisions = await classify(plan.unknown);
-    const moves = [...plan.moves];
+    // With no junk mailbox on the server, JUNK rules leave mail in the inbox.
+    const moves = plan.moves.filter(mv => mv.folder !== JUNK || paths[JUNK]);
     for (const m of plan.unknown) {
       const folder = decisions.get(m.address.toLowerCase());
       if (!folder) continue;
@@ -352,7 +428,16 @@ async function main() {
 
     const subjects = new Map(inbox.map(m => [m.uid, m.subject]));
     for (const mv of moves) mv.subject ??= subjects.get(mv.uid);
-    await moveMessages(client, moves, paths, { keywordsSupported });
+    await moveMessages(client, moves.filter(mv => mv.folder !== JUNK), paths, { keywordsSupported });
+    await moveMessages(client, moves.filter(mv => mv.folder === JUNK), paths, {
+      keywordsSupported, extraAdd: ['$Junk'], extraRemove: ['$NotJunk', 'NonJunk'],
+    });
+    if (canLearnJunk && junkPath && !dryRun) {
+      const uids = planInboxTags(inbox, new Set(moves.map(mv => mv.uid)));
+      for (let i = 0; i < uids.length; i += TAG_BATCH_SIZE) {
+        await client.messageFlagsAdd(uids.slice(i, i + TAG_BATCH_SIZE).join(','), [folderKeyword(INBOX)], { uid: true });
+      }
+    }
     filed = moves.length + rescued;
     rescuedCount = rescued;
   } finally {
