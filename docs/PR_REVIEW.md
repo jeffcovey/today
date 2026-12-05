@@ -33,9 +33,10 @@ Create one Routine at <https://claude.ai/code/routines>:
 
 - **Repository:** `jeffcovey/today`, with unrestricted branch pushes allowed.
   Without that, a run may push only to `claude/` branches. A fix for another
-  branch then goes to a `claude/pr-<N>-<slug>` branch, and the PR is handed to
-  the owner with a `Claude needs Jeff at <sha>:` comment naming it, once per
-  head.
+  branch then goes to a `claude/pr-<N>-<short head sha>-<slug>` branch, and
+  the PR is handed to the owner with a `Claude needs Jeff at <sha>:` comment
+  naming it, once per head. A merge of `main` refused this way is handed to the
+  owner without a branch.
 - **Setup script** for its environment: the one below
 - **Network access** that reaches GitHub and npm.
 - **Schedule:** hourly during the day, such as `23 5-20 * * *` Eastern.
