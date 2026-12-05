@@ -93,6 +93,7 @@ Plugin types:
 - **Time Logs** (`bin/track`): Toggl, Clockify, Harvest, RescueTime, etc.
 - **Contacts** (`bin/contacts`): Address books, birthdays, contact management.
 - **Finance** (`bin/finance`): Budgets, transactions, account balances.
+- **Recipes** (`bin/recipes`): A recipe library kept as markdown files in your vault.
 - **Utility**: Inbox processing, file cleanup, linting, etc.
 
 You can configure multiple sources for each plugin, for example, for a work Gmail account and a personal Gmail account. You can add instructions for each source to tell the AI something about it ("This is my birthdays calendar. Remind me of these events one week in advance, and then the day of."). *Only some of the above-listed services already have [plugins](plugins/)!* Please share your own where you see a gap you want to fill. The [Plugin README](plugins/README.md) explains how to create plugins. Reach out at https://github.com/jeffcovey/today/discussions to share your work or ideas or to ask questions.
