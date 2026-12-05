@@ -75,7 +75,8 @@ Design and setup: `docs/PR_REVIEW.md`.
    when you chose this row, not into a local ref. Just before pushing, read the
    PR's head sha and labels from the API as the brief says. Then
    `git push origin HEAD:<branch>`, never forced, never with `--no-verify`.
-   If GitHub refuses the push for branch protection or permissions, push no
+   If GitHub refuses the push for branch protection or permissions, or the
+   session's git proxy or the Routine's branch restriction refuses it, push no
    other branch, since a merge of `main` is cheap to redo: hand the PR to the
    owner, naming the refusal, so later runs skip it until the head moves.
    If the head is no longer that sha, the PR is labelled `hands-off`, or the
@@ -124,7 +125,8 @@ branch, and the exact reasons and finding links:
 > anything. A hook failure your own change caused is yours to fix, not a
 > refusal. Any other hook failure (a flaky test, npm unreachable, a failure
 > unrelated to your change): stop and report, with no push and no comment.
-> If GitHub refuses the push for branch protection or permissions, push the work to a new
+> If GitHub refuses the push for branch protection or permissions, or the
+> session's git proxy or the Routine's branch restriction refuses it, push the work to a new
 > `claude/pr-<N>-<first 8 of head sha>-<slug>` branch instead, so it outlives
 > this container; the sha keeps a later head's fix off an older branch. If that
 > push succeeds, post one comment whose first line is
