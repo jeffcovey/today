@@ -169,10 +169,13 @@ function shellQuote(value) {
 }
 
 /**
- * Generate a new update by calling bin/today with instructions
+ * Generate a new update by calling bin/today with instructions. Returns
+ * { update } on success, { update: null } when there is nothing to add, or
+ * { update: null, error } when bin/today failed (a missing or invalid
+ * context profile, for instance), so the caller can say why.
  */
 function generateUpdate(now) {
-  if (!updateInstructions) return null;
+  if (!updateInstructions) return { update: null };
 
   const timestamp = formatTimestamp(now);
 
@@ -196,12 +199,26 @@ function generateUpdate(now) {
     );
 
     const cleanOutput = output.trim();
-    if (!cleanOutput) return null;
+    if (!cleanOutput) return { update: null };
 
-    return `## Update: ${timestamp}\n\n${cleanOutput}`;
-  } catch {
-    return null;
+    return { update: `## Update: ${timestamp}\n\n${cleanOutput}` };
+  } catch (err) {
+    return { update: null, error: describeFailure(err) };
   }
+}
+
+/**
+ * One line saying why bin/today failed: its last ERROR line, else its last
+ * stderr line, else how it ended. Not err.message, which repeats the whole
+ * command line, instructions included.
+ */
+function describeFailure(err) {
+  const lines = String(err?.stderr || '').split('\n').map(line => line.trim()).filter(Boolean);
+  const line = lines.findLast(l => /^error\b/i.test(l)) || lines.at(-1);
+  if (line) return line;
+  if (err?.signal) return `bin/today was stopped (${err.signal})`;
+  if (typeof err?.status === 'number') return `bin/today exited with status ${err.status}`;
+  return 'bin/today failed';
 }
 
 /**
@@ -274,7 +291,12 @@ async function main() {
   }
 
   // Generate new update
-  const newUpdate = generateUpdate(now);
+  const { update: newUpdate, error: generateError } = generateUpdate(now);
+  if (generateError) {
+    // Say why now.md didn't change, in the sync output and on stderr
+    metadata.reason = `update failed: ${generateError}`;
+    console.error(`now-updates: update failed: ${generateError}`);
+  }
 
   if (newUpdate) {
     updates.unshift({ timestamp: now, content: newUpdate });
@@ -294,7 +316,8 @@ async function main() {
     }
   }
 
-  console.log(JSON.stringify({ context, metadata }));
+  const message = generateError ? `Update failed: ${generateError}` : undefined;
+  console.log(JSON.stringify({ context, metadata, ...(message && { message }) }));
 }
 
 main().catch(err => {

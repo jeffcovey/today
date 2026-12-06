@@ -305,16 +305,11 @@ async function getContextPluginsData(typeData, projectRoot) {
 }
 
 /**
- * Gather the current data context by running each enabled plugin's command in
- * CONTEXT_ONLY mode. This is the expensive step the cache avoids repeating.
- * Moved verbatim from bin/today's getDataContext().
- */
-/**
  * A named context profile from [context_profiles.<name>]: which plugin types
  * to leave out and which to gather with a narrower command than their
  * default. Lets an automated run (e.g. the hourly now update) see only what
- * it needs. Returns null for no name; throws for an unknown name or a
- * setting of the wrong type.
+ * it needs. Returns null for no name; throws for an unknown name, a setting
+ * of the wrong type, an unknown plugin type, or an empty command.
  *
  *   [context_profiles.now]
  *   exclude = ["finance", "contacts", "health"]
@@ -344,9 +339,20 @@ export function getContextProfile(name) {
   if (!isPlainTable(commands) || !Object.values(commands).every(command => typeof command === 'string')) {
     throw new Error(`${where} commands must be a table of plugin type = "command"`);
   }
+  // A misspelled type would match nothing, so its data would still be gathered
+  const knownTypes = new Set(getPluginTypes());
+  const unknownType = [...exclude, ...Object.keys(commands)].find(type => !knownTypes.has(type));
+  if (unknownType !== undefined) {
+    throw new Error(`${where} has unknown plugin type "${unknownType}"; known types: ${[...knownTypes].join(', ')}`);
+  }
   // Context plugins are gathered plugin by plugin, not with one command
   if (Object.hasOwn(commands, 'context')) {
     throw new Error(`${where} commands can't set the "context" type; leave it out with exclude instead`);
+  }
+  // An empty command would fall back to the type's wider default command
+  const emptyCommand = Object.keys(commands).find(type => commands[type].trim() === '');
+  if (emptyCommand !== undefined) {
+    throw new Error(`${where} commands.${emptyCommand} is empty; give a command or leave the type out with exclude`);
   }
 
   return {
@@ -359,6 +365,11 @@ function isPlainTable(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Gather the current data context by running each enabled plugin's command in
+ * CONTEXT_ONLY mode. This is the expensive step the cache avoids repeating.
+ * Moved verbatim from bin/today's getDataContext().
+ */
 async function gatherCurrentDataContext(projectRoot, profile = null) {
   if (process.env.SKIP_CONTEXT === 'true') {
     return `# Data Sources

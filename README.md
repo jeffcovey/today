@@ -157,7 +157,8 @@ bin/today --context-profile now --non-interactive "What should I do now?"
 Use the plugin types that `bin/plugins list` shows as `Type:` (`events`,
 `tasks`, `email`, `finance`, ...). `commands` can't set the `context` type,
 since its plugins have no single command; leave it out with `exclude` instead.
-An unknown profile name, or a setting of the wrong type, is an error.
+An unknown profile name, a setting of the wrong type, an unknown plugin type,
+or an empty command is an error.
 
 No profile is shipped, and the now-updates plugin gathers everything until you
 add one and set its `context_profile` setting to the profile's name (for

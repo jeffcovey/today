@@ -116,6 +116,10 @@ describe('context cache', () => {
       ['a list of commands', { commands: ['bin/email list'] }, /commands must be a table/],
       ['a non-string command', { commands: { email: 25 } }, /commands must be a table/],
       ['a command for the context type', { commands: { context: 'bin/x' } }, /can't set the "context" type/],
+      ['a misspelled type in exclude', { exclude: ['finance', 'heath'] }, /unknown plugin type "heath"/],
+      ['a misspelled type in commands', { commands: { emails: 'bin/email list' } }, /unknown plugin type "emails"/],
+      ['an empty command', { commands: { email: '' } }, /commands\.email is empty/],
+      ['a blank command', { commands: { email: '   ' } }, /commands\.email is empty/],
     ])('throws for %s rather than gathering everything', (_label, profile, message) => {
       getConfig.mockReturnValueOnce({ now: profile });
       expect(() => getContextProfile('now')).toThrow(message);
