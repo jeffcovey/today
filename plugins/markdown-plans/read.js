@@ -22,7 +22,11 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { schemas, getPluginTypes } from '../../src/plugin-schemas.js';
-import { createCompletion, isAIAvailable } from '../../src/ai-provider.js';
+import { createCompletion, getFeatureAIOptions, isAIAvailable } from '../../src/ai-provider.js';
+
+// Plans can keep their own provider ([ai.features.plans]) when [ai] points at a
+// smaller model: summaries, themes and goals need the stronger one.
+const planAI = () => getFeatureAIOptions('plans');
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { withFileLocks } from '../../src/file-lock.js';
 import { extractRoleSections, removeRoleBlocks } from './role-context.js';
@@ -935,7 +939,7 @@ function migrateAllNavigationToWidget() {
  */
 async function generateDailySummary(dateStr, planFilePath, onAiCall) {
   // Check if AI is available
-  if (!(await isAIAvailable())) {
+  if (!(await isAIAvailable(planAI()))) {
     return null;
   }
 
@@ -991,6 +995,7 @@ Write ONLY the 2-3 sentence summary for ${dateStr}, nothing else:`;
   try {
     if (onAiCall) onAiCall();
     const response = await createCompletion({
+      ...planAI(),
       messages: [{ role: 'user', content: prompt }],
       maxTokens: 300,
       temperature: 0.7,
@@ -1463,7 +1468,7 @@ function needsPriorities(filePath) {
  */
 async function generateTomorrowSuggestions(tomorrowStr, planFilePath, onAiCall) {
   // Check if AI is available
-  if (!(await isAIAvailable())) {
+  if (!(await isAIAvailable(planAI()))) {
     return null;
   }
 
@@ -1534,6 +1539,7 @@ Keep it concise and actionable. Tasks should be specific and achievable.`;
   try {
     if (onAiCall) onAiCall();
     const response = await createCompletion({
+      ...planAI(),
       messages: [{ role: 'user', content: prompt }],
       maxTokens: 500,
       temperature: 0.7,
@@ -3338,7 +3344,7 @@ function getPlanThemeGoalsStatus(planPath, planType) {
  */
 async function suggestThemeAndGoals(planPath, planType, startDate, endDate, onAiCall) {
   // Check if AI is available
-  if (!(await isAIAvailable())) {
+  if (!(await isAIAvailable(planAI()))) {
     return null;
   }
 
@@ -3523,6 +3529,7 @@ Make the theme distinctive to THIS period. Make ${goalsFieldName} specific and a
   try {
     if (onAiCall) onAiCall();
     const response = await createCompletion({
+      ...planAI(),
       messages: [{ role: 'user', content: prompt }],
       maxTokens: 400,
       temperature: 0.7,
@@ -3631,7 +3638,7 @@ async function suggestMissingThemesAndGoals(today) {
   }
 
   // Check if AI is available
-  if (!(await isAIAvailable())) {
+  if (!(await isAIAvailable(planAI()))) {
     return results;
   }
 
@@ -3738,7 +3745,7 @@ function getPlanSummaryStatus(planPath, planType) {
  */
 async function generatePlanSummary(planPath, planType, startDate, endDate, onAiCall) {
   // Check if AI is available
-  if (!(await isAIAvailable())) {
+  if (!(await isAIAvailable(planAI()))) {
     return null;
   }
 
@@ -3884,6 +3891,7 @@ Write ONLY the summary, ${sentenceCount} sentences, nothing else. Be specific an
   try {
     if (onAiCall) onAiCall();
     const response = await createCompletion({
+      ...planAI(),
       messages: [{ role: 'user', content: prompt }],
       maxTokens: 400,
       temperature: 0.7,
@@ -3963,7 +3971,7 @@ async function suggestMissingSummaries(today) {
   }
 
   // Check if AI is available
-  if (!(await isAIAvailable())) {
+  if (!(await isAIAvailable(planAI()))) {
     return results;
   }
 
