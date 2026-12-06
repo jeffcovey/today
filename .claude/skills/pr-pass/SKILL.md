@@ -23,20 +23,17 @@ Design and setup: `docs/PR_REVIEW.md`.
 - **Leave alone** a PR labelled `hands-off`, or one pushed to or commented on by
   `jeffcovey` (with or without a footer) in the last 30 minutes, unless this run
   did it.
-- **Per PR:** two review rounds in one run. After two rounds, leave it for the
-  next run. There is no daily limit, and the run limit is never a reason to hand
-  off or comment: it ends on its own. Rounds settle because a follow-up round
-  counts only confirmed findings (`pr-review`).
+- **No round limit.** Keep taking a PR through rounds until it settles. Rounds
+  settle because a follow-up round counts only confirmed findings (`pr-review`).
 - **Skip a handed-off PR**: the newest comment by the `OWNER`
   with a footer that starts `Claude needs Jeff at <sha>:` names its current head,
   and the owner has not replied since, by the same footer test.
   A handoff whose only question is whether to review again (its options are
-  to review again or to wait for the next run) is left from the old daily limit
+  to review again or to wait for the next run) is left from the old round limit
   and is not a handoff: ignore it and carry on. One that asks anything else (a
   design question, open findings, any option beyond reviewing again or waiting)
   still counts.
-  After a reply, give the decision to the fixer as the owner's instruction;
-  a reply of "review again" means one more round, even past the run limit.
+  After a reply, give the decision to the fixer as the owner's instruction.
   `@dependabot` commands are never a reply.
 - A run with nothing to do writes nothing.
 
@@ -54,7 +51,7 @@ Design and setup: `docs/PR_REVIEW.md`.
    say so in your final report.
 3. Run `bin/pr-ready --all --json`. Choose the eligible PRs, oldest first.
 4. Take each one through the first row with something to do, then check again,
-   until it is READY, WAITING, handed off, at a limit, or has nothing to do. Work on different PRs may run in parallel.
+   until it is READY, WAITING, handed off, or has nothing to do. Work on different PRs may run in parallel.
 
    | `bin/pr-ready` says | Do |
    | --- | --- |
@@ -126,6 +123,6 @@ skipped until the head moves or the owner replies.
 
 Review these too (R12: changelog, our calls, peer ranges). Post the marker, but
 never push: a push stops Dependabot rebasing. Take one at a time: the oldest with
-something to do (not READY, WAITING, handed off, `hands-off`, at a limit, or
+something to do (not READY, WAITING, handed off, `hands-off`, or
 failing only what `main` fails). Bring it up to date before reviewing it. If it is behind or conflicted, comment `@dependabot rebase` once per head, with the footer below it. If it needs code changes, hand it to
 the owner.
