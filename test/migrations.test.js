@@ -127,4 +127,26 @@ describe('Database Migrations', () => {
 
     db.close();
   });
+
+  test('released plugin-type migrations keep their version numbers', async () => {
+    // Migration numbers come from the order of src/plugin-schemas.js. A new
+    // plugin type inserted before an existing one renumbers it, and databases
+    // that already applied that number never create the new table.
+    const released = [
+      'time_logs', 'diary', 'issues', 'events', 'tasks', 'habits', 'email',
+      'projects', 'health_metrics', 'financial_transactions', 'contacts', 'messages'
+    ];
+    const db = new Database(dbPath);
+    const manager = new MigrationManager(db, { verbose: false });
+    await manager.runMigrations();
+
+    const rows = db.prepare(
+      'SELECT version, description FROM schema_version WHERE version <= ? ORDER BY version'
+    ).all(released.length);
+    expect(rows.map(row => row.description)).toEqual(
+      released.map(table => expect.stringMatching(new RegExp(`^Create ${table} table `)))
+    );
+
+    db.close();
+  });
 });

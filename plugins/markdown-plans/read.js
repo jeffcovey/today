@@ -4367,7 +4367,7 @@ async function main() {
     // Generate suggestions for tomorrow's plan if needed
     if (needsPriorities(tomorrowPaths.day.path) && !aiBudgetExhausted()) {
       const suggestions = await generateTomorrowSuggestions(tomorrowStr, tomorrowPaths.day.path, recordAiCall);
-      if (suggestions && updateTomorrowPlan(tomorrowPaths.day.path, suggestions)) {
+      if (suggestions && updateTomorrowPlan(tomorrowPaths.day.path, suggestions, rewritePlanFile)) {
         metadata.tomorrow_updated = true;
       }
     }
