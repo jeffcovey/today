@@ -313,7 +313,8 @@ async function getContextPluginsData(typeData, projectRoot) {
  * A named context profile from [context_profiles.<name>]: which plugin types
  * to leave out and which to gather with a narrower command than their
  * default. Lets an automated run (e.g. the hourly now update) see only what
- * it needs. Returns null for no name; throws for an unknown one.
+ * it needs. Returns null for no name; throws for an unknown name or a
+ * setting of the wrong type.
  *
  *   [context_profiles.now]
  *   exclude = ["finance", "contacts", "health"]
@@ -325,14 +326,37 @@ async function getContextPluginsData(typeData, projectRoot) {
  */
 export function getContextProfile(name) {
   if (!name) return null;
-  const profile = (getConfig('context_profiles') || {})[name];
-  if (!profile) {
+  const profiles = getConfig('context_profiles') || {};
+  // Own keys only: "constructor" or "toString" are not profiles
+  const profile = Object.hasOwn(profiles, name) ? profiles[name] : undefined;
+  if (!isPlainTable(profile)) {
     throw new Error(`Unknown context profile "${name}": add [context_profiles.${name}] to the config`);
   }
+
+  // A profile exists to keep data out of the prompt, so a setting it can't
+  // read is an error rather than quietly gathering everything.
+  const where = `[context_profiles.${name}]`;
+  const exclude = profile.exclude ?? [];
+  if (!Array.isArray(exclude) || !exclude.every(type => typeof type === 'string')) {
+    throw new Error(`${where} exclude must be a list of plugin types, e.g. exclude = ["finance"]`);
+  }
+  const commands = profile.commands ?? {};
+  if (!isPlainTable(commands) || !Object.values(commands).every(command => typeof command === 'string')) {
+    throw new Error(`${where} commands must be a table of plugin type = "command"`);
+  }
+  // Context plugins are gathered plugin by plugin, not with one command
+  if (Object.hasOwn(commands, 'context')) {
+    throw new Error(`${where} commands can't set the "context" type; leave it out with exclude instead`);
+  }
+
   return {
-    exclude: Array.isArray(profile.exclude) ? [...profile.exclude].sort() : [],
-    commands: profile.commands && typeof profile.commands === 'object' ? { ...profile.commands } : {}
+    exclude: [...exclude].sort(),
+    commands: { ...commands }
   };
+}
+
+function isPlainTable(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 async function gatherCurrentDataContext(projectRoot, profile = null) {

@@ -154,9 +154,14 @@ issues = "bin/issues open --limit 5"
 bin/today --context-profile now --non-interactive "What should I do now?"
 ```
 
-The now-updates plugin uses one with `context_profile = "now"`. Use the plugin
-types that `bin/plugins list` shows as `Type:` (`events`, `tasks`, `email`,
-`finance`, ...).
+Use the plugin types that `bin/plugins list` shows as `Type:` (`events`,
+`tasks`, `email`, `finance`, ...). `commands` can't set the `context` type,
+since its plugins have no single command; leave it out with `exclude` instead.
+An unknown profile name, or a setting of the wrong type, is an error.
+
+No profile is shipped, and the now-updates plugin gathers everything until you
+add one and set its `context_profile` setting to the profile's name (for
+example `context_profile = "now"`).
 
 ---
 

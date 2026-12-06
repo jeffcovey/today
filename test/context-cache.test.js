@@ -101,6 +101,25 @@ describe('context cache', () => {
       getConfig.mockReturnValueOnce({ now: {} });
       expect(() => getContextProfile('nope')).toThrow(/Unknown context profile "nope"/);
     });
+
+    test('does not take inherited object keys for profiles', () => {
+      getConfig.mockReturnValue({ now: {} });
+      expect(() => getContextProfile('constructor')).toThrow(/Unknown context profile "constructor"/);
+      expect(() => getContextProfile('toString')).toThrow(/Unknown context profile "toString"/);
+      getConfig.mockReturnValue(undefined);
+    });
+
+    test.each([
+      ['a string exclude', { exclude: 'finance' }, /exclude must be a list/],
+      ['a non-string in exclude', { exclude: ['finance', 3] }, /exclude must be a list/],
+      ['a string commands', { commands: 'bin/email list' }, /commands must be a table/],
+      ['a list of commands', { commands: ['bin/email list'] }, /commands must be a table/],
+      ['a non-string command', { commands: { email: 25 } }, /commands must be a table/],
+      ['a command for the context type', { commands: { context: 'bin/x' } }, /can't set the "context" type/],
+    ])('throws for %s rather than gathering everything', (_label, profile, message) => {
+      getConfig.mockReturnValueOnce({ now: profile });
+      expect(() => getContextProfile('now')).toThrow(message);
+    });
   });
 
   describe('computeContextCacheKey', () => {

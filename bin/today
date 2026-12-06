@@ -388,7 +388,7 @@ async function main() {
     }
   }
 
-  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false) {
+  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, contextProfile = null) {
     const log = quiet ? () => {} : console.log.bind(console);
     const timezone = getTimezone();
 
@@ -396,7 +396,7 @@ async function main() {
     // cost ~1.7 s to import and only this path uses them.
     const [
       { getDatabase },
-      { getDataContextCached, getContextProfile },
+      { getDataContextCached },
       { getInteractiveModel, getInteractiveProviderName, checkProviderBinarySync },
     ] = await Promise.all([
       import('../src/database-service.js'),
@@ -409,14 +409,6 @@ async function main() {
 
     log(targetDate ? `📊 Gathering context for ${targetDate}...` : '📊 Gathering context...');
     const bypassCache = refreshContext || process.env.SKIP_CONTEXT_CACHE === '1';
-    // --context-profile (TODAY_CONTEXT_PROFILE): gather only what that profile keeps
-    let contextProfile = null;
-    try {
-      contextProfile = getContextProfile(process.env.TODAY_CONTEXT_PROFILE || null);
-    } catch (error) {
-      console.error(`ERROR: ${error.message}`);
-      process.exit(1);
-    }
     const { content: dataContext, cached } = await getDataContextCached({
       db: getDatabase(),
       projectRoot,
@@ -664,7 +656,22 @@ ${contextSection}`;
     await checkAndRecoverDatabase();
   }
 
-  async function runSession(request, options) {
+  // --context-profile: read [context_profiles.<name>] before any sync runs, so
+  // a bad name or setting fails at once. The profile goes down as an argument,
+  // not through the environment, so plugin sync and any bin/today it starts
+  // (now-updates) gather with their own profile, not this one.
+  async function resolveContextProfile(name) {
+    if (!name) return null;
+    const { getContextProfile } = await import('../src/context-cache.js');
+    try {
+      return getContextProfile(name);
+    } catch (error) {
+      console.error(`ERROR: ${error.message}`);
+      process.exit(1);
+    }
+  }
+
+  async function runSession(request, options, contextProfile = null) {
     const { sync, nonInteractive, quiet, date: targetDate, refreshContext } = options;
     const log = quiet ? () => {} : console.log.bind(console);
 
@@ -687,7 +694,7 @@ ${contextSection}`;
       log('⚠️  Skipping sync (--no-sync flag provided)');
     }
 
-    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext);
+    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, contextProfile);
   }
 
   // Helper to merge parent (global) options with command-specific options
@@ -755,8 +762,8 @@ ${contextSection}`;
     .argument('[request...]', 'Optional request for focused session')
     .action(async (requestParts, options) => {
       if (options.quiet) process.env.TODAY_QUIET = '1';
-      if (options.contextProfile) process.env.TODAY_CONTEXT_PROFILE = options.contextProfile;
       await ensureConfigAndDatabase();
+      const contextProfile = await resolveContextProfile(options.contextProfile);
 
       // Handle --focus option
       if (options.focus !== undefined) {
@@ -800,12 +807,12 @@ ${contextSection}`;
         }
 
         if (!options.quiet) console.log(`📌 Focus: ${presetName}${preset.description ? ` - ${preset.description}` : ''}`);
-        await runSession(preset.instructions, options);
+        await runSession(preset.instructions, options, contextProfile);
         return;
       }
 
       const request = requestParts.length > 0 ? requestParts.join(' ') : null;
-      await runSession(request, options);
+      await runSession(request, options, contextProfile);
     });
 
   program
@@ -824,7 +831,8 @@ ${contextSection}`;
     .action(async (options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase();
-      await runSession('What should I do *right now*?', mergedOpts);
+      const contextProfile = await resolveContextProfile(mergedOpts.contextProfile);
+      await runSession('What should I do *right now*?', mergedOpts, contextProfile);
     });
 
   program
@@ -838,8 +846,9 @@ ${contextSection}`;
     .action(async (requestParts, options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase({ skipConfigCheck: true });
+      const contextProfile = await resolveContextProfile(mergedOpts.contextProfile);
       const request = requestParts.length > 0 ? requestParts.join(' ') : null;
-      await runInteractiveSession(request, mergedOpts.nonInteractive, true, mergedOpts.date, mergedOpts.compact);
+      await runInteractiveSession(request, mergedOpts.nonInteractive, true, mergedOpts.date, mergedOpts.compact, false, false, contextProfile);
     });
 
   // Web server management
