@@ -35,7 +35,7 @@ import { getPluginTypes, getAIMetadata, generateAIContextBlock, schemas } from '
 import {
   getAIInstructionsByType, getPluginSources, runContextPlugins, getContextSources, getSourceContextFiles
 } from './plugin-loader.js';
-import { getConfigPath, getTimezone, getVaultPath } from './config.js';
+import { getConfig, getConfigPath, getTimezone, getVaultPath } from './config.js';
 import { fileURLToPath } from 'url';
 import { getTodayDate } from './date-utils.js';
 
@@ -206,11 +206,14 @@ export function serializeContextFiles(instructionsByType, vaultPath = getContext
  * @param {string|null} [params.targetDate] - Historical date, if any
  * @returns {string} sha256 hex digest
  */
-export function computeContextCacheKey({ db, instructionsByType, dayKey, targetDate = null }) {
+export function computeContextCacheKey({ db, instructionsByType, dayKey, targetDate = null, profile = null }) {
   const fingerprint = {
     version: CONTEXT_CACHE_VERSION,
     targetDate: targetDate || null,
     dayKey,
+    // A profile changes what is gathered; the default (no profile) keeps the
+    // fingerprint it had before profiles existed, so old cache rows still hit
+    ...(profile ? { profile: stableSortObject(profile) } : {}),
     instructions: serializeInstructions(instructionsByType),
     sourceConfigs: serializeSourceConfigs(instructionsByType),
     contextFiles: serializeContextFiles(instructionsByType),
@@ -306,7 +309,33 @@ async function getContextPluginsData(typeData, projectRoot) {
  * CONTEXT_ONLY mode. This is the expensive step the cache avoids repeating.
  * Moved verbatim from bin/today's getDataContext().
  */
-async function gatherCurrentDataContext(projectRoot) {
+/**
+ * A named context profile from [context_profiles.<name>]: which plugin types
+ * to leave out and which to gather with a narrower command than their
+ * default. Lets an automated run (e.g. the hourly now update) see only what
+ * it needs. Returns null for no name; throws for an unknown one.
+ *
+ *   [context_profiles.now]
+ *   exclude = ["finance", "contacts", "health"]
+ *   [context_profiles.now.commands]
+ *   email = "bin/email list -d 1 --unread --limit 25"
+ *
+ * @param {string|null} name
+ * @returns {{exclude: string[], commands: Object<string,string>}|null}
+ */
+export function getContextProfile(name) {
+  if (!name) return null;
+  const profile = (getConfig('context_profiles') || {})[name];
+  if (!profile) {
+    throw new Error(`Unknown context profile "${name}": add [context_profiles.${name}] to the config`);
+  }
+  return {
+    exclude: Array.isArray(profile.exclude) ? [...profile.exclude].sort() : [],
+    commands: profile.commands && typeof profile.commands === 'object' ? { ...profile.commands } : {}
+  };
+}
+
+async function gatherCurrentDataContext(projectRoot, profile = null) {
   if (process.env.SKIP_CONTEXT === 'true') {
     return `# Data Sources
 (Context gathering skipped for testing)`;
@@ -323,6 +352,7 @@ async function gatherCurrentDataContext(projectRoot) {
     for (const pluginType of pluginTypes) {
       const ai = getAIMetadata(pluginType);
       if (!ai) continue;
+      if (profile?.exclude.includes(pluginType)) continue;
 
       if (pluginType === 'context') {
         tasks.push({ pluginType, ai, isContext: true });
@@ -344,9 +374,10 @@ async function gatherCurrentDataContext(projectRoot) {
 
       if (!quiet) console.log(`  ⏳ ${task.ai.name || task.pluginType}...`);
 
+      const command = profile?.commands[task.pluginType] || task.ai.defaultCommand;
       let currentData = '';
       try {
-        const { stdout } = await execAsync(task.ai.defaultCommand + ' 2>/dev/null', {
+        const { stdout } = await execAsync(command + ' 2>/dev/null', {
           encoding: 'utf8',
           timeout: 10000,
           maxBuffer: 32 * 1024 * 1024,
@@ -361,7 +392,8 @@ async function gatherCurrentDataContext(projectRoot) {
 
       return generateAIContextBlock(task.pluginType, {
         userInstructions: task.typeData.instructions,
-        currentData
+        currentData,
+        commandUsed: command
       });
     });
 
@@ -472,10 +504,10 @@ The following data was retrieved for the specified date.
  * @param {string|null} [params.targetDate]
  * @returns {Promise<string>}
  */
-export async function gatherDataContext({ projectRoot, targetDate = null }) {
+export async function gatherDataContext({ projectRoot, targetDate = null, profile = null }) {
   return targetDate
     ? gatherDataContextForDate(targetDate, projectRoot)
-    : gatherCurrentDataContext(projectRoot);
+    : gatherCurrentDataContext(projectRoot, profile);
 }
 
 /**
@@ -487,9 +519,11 @@ export async function gatherDataContext({ projectRoot, targetDate = null }) {
  * @param {string} params.projectRoot
  * @param {string|null} [params.targetDate] - Historical date, if any
  * @param {boolean} [params.bypass] - Force a fresh gather (still updates cache)
+ * @param {object|null} [params.profile] - From getContextProfile(); not applied to historical dates
  * @returns {Promise<{content: string, cached: boolean}>}
  */
-export async function getDataContextCached({ db, projectRoot, targetDate = null, bypass = false }) {
+export async function getDataContextCached({ db, projectRoot, targetDate = null, bypass = false, profile = null }) {
+  if (targetDate) profile = null;
   // Preserve the SKIP_CONTEXT test short-circuit without touching the cache.
   if (process.env.SKIP_CONTEXT === 'true' && !targetDate) {
     return { content: await gatherDataContext({ projectRoot, targetDate }), cached: false };
@@ -499,7 +533,7 @@ export async function getDataContextCached({ db, projectRoot, targetDate = null,
   try {
     const dayKey = getTodayDate(getTimezone());
     const instructionsByType = await getAIInstructionsByType();
-    key = computeContextCacheKey({ db, instructionsByType, dayKey, targetDate });
+    key = computeContextCacheKey({ db, instructionsByType, dayKey, targetDate, profile });
   } catch {
     // If we can't compute a key, fall back to always gathering fresh.
     key = null;
@@ -512,7 +546,7 @@ export async function getDataContextCached({ db, projectRoot, targetDate = null,
     }
   }
 
-  const content = await gatherDataContext({ projectRoot, targetDate });
+  const content = await gatherDataContext({ projectRoot, targetDate, profile });
   if (key) setCachedContext(db, key, content);
   return { content, cached: false };
 }

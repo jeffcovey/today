@@ -396,7 +396,7 @@ async function main() {
     // cost ~1.7 s to import and only this path uses them.
     const [
       { getDatabase },
-      { getDataContextCached },
+      { getDataContextCached, getContextProfile },
       { getInteractiveModel, getInteractiveProviderName, checkProviderBinarySync },
     ] = await Promise.all([
       import('../src/database-service.js'),
@@ -409,11 +409,20 @@ async function main() {
 
     log(targetDate ? `📊 Gathering context for ${targetDate}...` : '📊 Gathering context...');
     const bypassCache = refreshContext || process.env.SKIP_CONTEXT_CACHE === '1';
+    // --context-profile (TODAY_CONTEXT_PROFILE): gather only what that profile keeps
+    let contextProfile = null;
+    try {
+      contextProfile = getContextProfile(process.env.TODAY_CONTEXT_PROFILE || null);
+    } catch (error) {
+      console.error(`ERROR: ${error.message}`);
+      process.exit(1);
+    }
     const { content: dataContext, cached } = await getDataContextCached({
       db: getDatabase(),
       projectRoot,
       targetDate,
-      bypass: bypassCache
+      bypass: bypassCache,
+      profile: contextProfile
     });
     log(cached ? '✅ Context ready (cached)\n' : '✅ Context ready\n');
     const config = getFullConfig();
@@ -706,6 +715,7 @@ ${contextSection}`;
     .option('--skip-update-check', 'Skip checking for updates')
     .option('--date <date>', 'Target date (YYYY-MM-DD) for historical data')
     .option('--refresh-context', 'Rebuild the context cache instead of reusing it')
+    .option('--context-profile <name>', 'Gather context as [context_profiles.<name>] says (types to leave out, narrower commands)')
     .option('--focus [name]', 'Use a focus preset from config (or list available)');
 
   // Helper to show focus preset selection menu
@@ -745,6 +755,7 @@ ${contextSection}`;
     .argument('[request...]', 'Optional request for focused session')
     .action(async (requestParts, options) => {
       if (options.quiet) process.env.TODAY_QUIET = '1';
+      if (options.contextProfile) process.env.TODAY_CONTEXT_PROFILE = options.contextProfile;
       await ensureConfigAndDatabase();
 
       // Handle --focus option

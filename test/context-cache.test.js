@@ -7,7 +7,9 @@ import path from 'path';
 const contextVault = fs.mkdtempSync(path.join(os.tmpdir(), 'context-cache-vault-'));
 
 // Mock config so timezone/config path are deterministic and don't read disk.
+const getConfig = jest.fn().mockReturnValue(undefined);
 jest.unstable_mockModule('../src/config.js', () => ({
+  getConfig,
   getTimezone: jest.fn().mockReturnValue('America/New_York'),
   getConfigPath: jest.fn().mockReturnValue('config.toml'),
   getFullConfig: jest.fn().mockReturnValue({}),
@@ -37,6 +39,7 @@ const {
   getCachedContext,
   setCachedContext,
   getDataContextCached,
+  getContextProfile,
 } = await import('../src/context-cache.js');
 
 function makeInstructions(entries = []) {
@@ -72,6 +75,34 @@ describe('context cache', () => {
     });
   });
 
+  describe('getContextProfile', () => {
+    test('is null without a name', () => {
+      expect(getContextProfile(null)).toBeNull();
+      expect(getContextProfile('')).toBeNull();
+    });
+
+    test('reads [context_profiles.<name>]', () => {
+      getConfig.mockReturnValueOnce({
+        now: { exclude: ['health', 'finance'], commands: { email: 'bin/email list -d 1 --unread' } },
+      });
+      expect(getContextProfile('now')).toEqual({
+        exclude: ['finance', 'health'],
+        commands: { email: 'bin/email list -d 1 --unread' },
+      });
+      expect(getConfig).toHaveBeenCalledWith('context_profiles');
+    });
+
+    test('defaults missing parts to empty', () => {
+      getConfig.mockReturnValueOnce({ bare: {} });
+      expect(getContextProfile('bare')).toEqual({ exclude: [], commands: {} });
+    });
+
+    test('throws for an unknown profile', () => {
+      getConfig.mockReturnValueOnce({ now: {} });
+      expect(() => getContextProfile('nope')).toThrow(/Unknown context profile "nope"/);
+    });
+  });
+
   describe('computeContextCacheKey', () => {
     const base = () => ({
       db,
@@ -100,6 +131,15 @@ describe('context cache', () => {
       const a = computeContextCacheKey(base());
       const b = computeContextCacheKey({ ...base(), dayKey: '2026-05-31' });
       expect(a).not.toBe(b);
+    });
+
+    test('changes with a context profile, and not without one', () => {
+      const plain = computeContextCacheKey(base());
+      expect(computeContextCacheKey({ ...base(), profile: null })).toBe(plain);
+      const now = computeContextCacheKey({ ...base(), profile: { exclude: ['finance'], commands: {} } });
+      expect(now).not.toBe(plain);
+      const other = computeContextCacheKey({ ...base(), profile: { exclude: ['finance'], commands: { email: 'bin/email list -d 1' } } });
+      expect(other).not.toBe(now);
     });
 
     test('changes for a historical targetDate', () => {
