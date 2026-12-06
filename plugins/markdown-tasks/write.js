@@ -12,8 +12,19 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
+import { createCompletion, getFeatureAIOptions, getProviderName, isAIAvailable } from '../../src/ai-provider.js';
+import {
+  AI_RUN_BUDGET_MS,
+  batchTimeoutMs,
+  NO_USABLE_REPLY,
+  nextBatchTimeoutMs,
+  parsePriorityReply,
+  parseStageReply,
+  reportBatchError,
+  summarizeBatches,
+  taggingMode,
+} from '../../src/task-ai-tagging.js';
 import {
   buildLedger,
   compareTaskLines,
@@ -493,16 +504,31 @@ try {
       process.exit(0);
     }
 
-    // Check if Claude CLI is available for AI classification
-    let claudeAvailable = false;
-    if (useAI) {
-      try {
-        execSync('which claude', { encoding: 'utf8' });
-        claudeAvailable = true;
-      } catch {
-        // Claude not available, fall back to keyword matching
-      }
+    // The background AI provider ([ai], or [ai.features.tasks]); keyword
+    // matching when none is set up. A set-up provider that does not answer
+    // (Ollama down) skips the run: keyword tags written now would stay.
+    const taskAI = getFeatureAIOptions('tasks');
+    const taskProvider = taskAI.provider || getProviderName();
+    const mode = taggingMode({
+      useAI,
+      providerName: taskProvider,
+      available: useAI && await isAIAvailable(taskAI),
+    });
+    if (mode === 'skip') {
+      console.log(JSON.stringify({
+        success: false,
+        action: 'classify-stages',
+        error: `AI provider "${taskProvider}" is not reachable; classify-stages skipped until the next sync`,
+        provider_unavailable: true,
+      }));
+      process.exit(1);
     }
+    const aiAvailable = mode === 'ai';
+    const aiDeadline = Date.now() + AI_RUN_BUDGET_MS;
+    const perBatchMs = batchTimeoutMs(taskProvider);
+    let aiDeferred = 0;
+    let batchesAttempted = 0;
+    const batchErrors = [];
 
     // Group tasks by file
     const tasksByFile = new Map();
@@ -537,10 +563,16 @@ try {
 
       if (tasksToClassify.length === 0) continue;
 
-      if (claudeAvailable) {
+      if (aiAvailable) {
         // AI-powered classification in batches
         for (let i = 0; i < tasksToClassify.length; i += BATCH_SIZE) {
           const batch = tasksToClassify.slice(i, Math.min(i + BATCH_SIZE, tasksToClassify.length));
+          const timeoutMs = nextBatchTimeoutMs(aiDeadline, Date.now(), perBatchMs);
+          if (!timeoutMs) {
+            // Out of time for this run; the rest are tagged next sync
+            aiDeferred += tasksToClassify.length - i;
+            break;
+          }
 
           const prompt = `Analyze these tasks and classify them into one of three stages based on their nature.
 
@@ -555,45 +587,47 @@ Respond with a JSON array where each has:
 Tasks:
 ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 2)}`;
 
+          batchesAttempted++;
           try {
-            const result = execSync(`claude --print '${prompt.replace(/'/g, "'\\''")}'`, {
-              encoding: 'utf8',
-              maxBuffer: 1024 * 1024 * 10,
-              timeout: 60000
-            });
+            const result = (await createCompletion({
+              ...taskAI,
+              messages: [{ role: 'user', content: prompt }],
+              maxTokens: 2000,
+              timeoutMs,
+            })) || '';
 
-            const jsonMatch = result.match(/\[[\s\S]*\]/);
-            if (jsonMatch) {
-              const classifications = JSON.parse(jsonMatch[0]);
+            // Only known stages for tasks in this batch; anything else would
+            // write a bad tag that marks the task classified for good
+            const stages = parseStageReply(result, batch.length);
+            // A reply with nothing usable (prose, bad JSON) is a failed batch
+            if (stages.length === 0) throw new Error(NO_USABLE_REPLY);
+            for (const cls of stages) {
+              const taskInfo = batch[cls.index];
 
-              for (const cls of classifications) {
-                const taskInfo = batch[cls.index];
-                if (!taskInfo) continue;
+              const stage = `#stage/${cls.stage}`;
+              let newLine = taskInfo.line;
 
-                const stage = `#stage/${cls.stage}`;
-                let newLine = taskInfo.line;
-
-                // Insert stage after priority emoji if present
-                const priorityMatch = newLine.match(/(.*?)(🔺|⏫|🔼|🔽|⏬)(.*)/);
-                if (priorityMatch) {
-                  newLine = `${priorityMatch[1]}${priorityMatch[2]} ${stage}${priorityMatch[3]}`;
+              // Insert stage after priority emoji if present
+              const priorityMatch = newLine.match(/(.*?)(🔺|⏫|🔼|🔽|⏬)(.*)/);
+              if (priorityMatch) {
+                newLine = `${priorityMatch[1]}${priorityMatch[2]} ${stage}${priorityMatch[3]}`;
+              } else {
+                // Insert before dates or at end
+                const dateMatch = newLine.match(/(.*?)([📅⏳✅] \d{4}-\d{2}-\d{2}.*)/);
+                if (dateMatch) {
+                  newLine = `${dateMatch[1]} ${stage} ${dateMatch[2]}`;
                 } else {
-                  // Insert before dates or at end
-                  const dateMatch = newLine.match(/(.*?)([📅⏳✅] \d{4}-\d{2}-\d{2}.*)/);
-                  if (dateMatch) {
-                    newLine = `${dateMatch[1]} ${stage} ${dateMatch[2]}`;
-                  } else {
-                    newLine = `${newLine} ${stage}`;
-                  }
+                  newLine = `${newLine} ${stage}`;
                 }
-
-                lines[taskInfo.lineIndex] = newLine;
-                modified = true;
-                totalClassified++;
               }
+
+              lines[taskInfo.lineIndex] = newLine;
+              modified = true;
+              totalClassified++;
             }
           } catch (err) {
-            // AI failed for this batch, continue with next
+            // Log it and go on to the next batch; counted in the result
+            batchErrors.push(reportBatchError('classify-stages', err));
           }
         }
       } else {
@@ -643,15 +677,25 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       }
     }
 
-    console.log(JSON.stringify({
-      success: true,
+    const batchSummary = summarizeBatches({
       action: 'classify-stages',
+      providerName: taskProvider,
+      attempted: batchesAttempted,
+      errors: batchErrors,
+    });
+    console.log(JSON.stringify({
+      success: batchSummary.success,
+      action: 'classify-stages',
+      ...(batchSummary.error ? { error: batchSummary.error } : {}),
       classified: totalClassified,
       files_modified: filesModified,
       files_skipped_due_to_conflict: filesSkippedDueToConflict,
-      used_ai: claudeAvailable,
+      used_ai: aiAvailable,
+      ai_deferred: aiDeferred,
+      ai_failed_batches: batchSummary.ai_failed_batches,
       needs_sync: filesModified.length > 0
     }));
+    if (!batchSummary.success) process.exitCode = 1;
 
   } else if (action === 'add-date-created') {
     // Add created date markers to tasks that don't have them
@@ -740,16 +784,31 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       process.exit(0);
     }
 
-    // Check if Claude CLI is available
-    let claudeAvailable = false;
-    if (useAI) {
-      try {
-        execSync('which claude', { encoding: 'utf8', stdio: 'pipe' });
-        claudeAvailable = true;
-      } catch {
-        // Claude not available, will use keyword fallback
-      }
+    // The background AI provider ([ai], or [ai.features.tasks]); keyword
+    // matching when none is set up. A set-up provider that does not answer
+    // (Ollama down) skips the run: keyword tags written now would stay.
+    const taskAI = getFeatureAIOptions('tasks');
+    const taskProvider = taskAI.provider || getProviderName();
+    const mode = taggingMode({
+      useAI,
+      providerName: taskProvider,
+      available: useAI && await isAIAvailable(taskAI),
+    });
+    if (mode === 'skip') {
+      console.log(JSON.stringify({
+        success: false,
+        action: 'add-priority',
+        error: `AI provider "${taskProvider}" is not reachable; add-priority skipped until the next sync`,
+        provider_unavailable: true,
+      }));
+      process.exit(1);
     }
+    const aiAvailable = mode === 'ai';
+    const aiDeadline = Date.now() + AI_RUN_BUDGET_MS;
+    const perBatchMs = batchTimeoutMs(taskProvider);
+    let aiDeferred = 0;
+    let batchesAttempted = 0;
+    const batchErrors = [];
 
     // Group tasks by file
     const tasksByFile = new Map();
@@ -792,12 +851,18 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
 
       if (tasksToClassify.length === 0) continue;
 
-      if (claudeAvailable) {
+      if (aiAvailable) {
         // AI-powered priority assignment
         const BATCH_SIZE = 20;
 
         for (let i = 0; i < tasksToClassify.length; i += BATCH_SIZE) {
           const batch = tasksToClassify.slice(i, Math.min(i + BATCH_SIZE, tasksToClassify.length));
+          const timeoutMs = nextBatchTimeoutMs(aiDeadline, Date.now(), perBatchMs);
+          if (!timeoutMs) {
+            // Out of time for this run; the rest are tagged next sync
+            aiDeferred += tasksToClassify.length - i;
+            break;
+          }
 
           const prompt = `Analyze these tasks and assign priority emojis based on urgency and importance.
 
@@ -814,38 +879,36 @@ Respond with a JSON array where each has:
 Tasks:
 ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 2)}`;
 
+          batchesAttempted++;
           try {
-            const result = execSync(`claude --print '${prompt.replace(/'/g, "'\\''")}'`, {
-              encoding: 'utf8',
-              maxBuffer: 1024 * 1024 * 10,
-              timeout: 60000
-            });
+            const result = (await createCompletion({
+              ...taskAI,
+              messages: [{ role: 'user', content: prompt }],
+              maxTokens: 2000,
+              timeoutMs,
+            })) || '';
 
-            const jsonMatch = result.match(/\[[\s\S]*\]/);
-            if (jsonMatch) {
-              const classifications = JSON.parse(jsonMatch[0]);
+            // Only known priorities for tasks in this batch, checked before
+            // any line changes so a bad entry cannot stop the batch midway
+            const priorities = parsePriorityReply(result, batch.length);
+            // A reply with nothing usable (prose, bad JSON) is a failed batch
+            if (priorities.length === 0) throw new Error(NO_USABLE_REPLY);
+            for (const cls of priorities) {
+              const taskInfo = batch[cls.index];
+              let newLine = taskInfo.line;
 
-              for (const cls of classifications) {
-                const taskInfo = batch[cls.index];
-                if (!taskInfo || !cls.priority) continue;
-
-                // Validate priority emoji
-                if (!['🔺', '⏫', '🔼', '🔽', '⏬'].includes(cls.priority)) continue;
-
-                let newLine = taskInfo.line;
-
-                // Insert priority after "- [ ] title" but before tags/dates
-                const match = newLine.match(/^(- \[ \] [^#➕📅⏳✅🔁]+)(.*)/);
-                if (match) {
-                  newLine = `${match[1].trimEnd()} ${cls.priority}${match[2] ? ' ' + match[2].trim() : ''}`;
-                  lines[taskInfo.lineIndex] = newLine;
-                  modified = true;
-                  totalPrioritized++;
-                }
+              // Insert priority after "- [ ] title" but before tags/dates
+              const match = newLine.match(/^(- \[ \] [^#➕📅⏳✅🔁]+)(.*)/);
+              if (match) {
+                newLine = `${match[1].trimEnd()} ${cls.priority}${match[2] ? ' ' + match[2].trim() : ''}`;
+                lines[taskInfo.lineIndex] = newLine;
+                modified = true;
+                totalPrioritized++;
               }
             }
-          } catch {
-            // AI failed for this batch, continue
+          } catch (err) {
+            // Log it and go on to the next batch; counted in the result
+            batchErrors.push(reportBatchError('add-priority', err));
           }
         }
       } else {
@@ -887,15 +950,25 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       }
     }
 
-    console.log(JSON.stringify({
-      success: true,
+    const batchSummary = summarizeBatches({
       action: 'add-priority',
+      providerName: taskProvider,
+      attempted: batchesAttempted,
+      errors: batchErrors,
+    });
+    console.log(JSON.stringify({
+      success: batchSummary.success,
+      action: 'add-priority',
+      ...(batchSummary.error ? { error: batchSummary.error } : {}),
       prioritized: totalPrioritized,
       files_modified: filesModified,
       files_skipped_due_to_conflict: filesSkippedDueToConflict,
-      used_ai: claudeAvailable,
+      used_ai: aiAvailable,
+      ai_deferred: aiDeferred,
+      ai_failed_batches: batchSummary.ai_failed_batches,
       needs_sync: filesModified.length > 0
     }));
+    if (!batchSummary.success) process.exitCode = 1;
 
   } else if (action === 'archive-completed' || action === 'guard-ledger') {
     // guard-ledger (every sync): put back what a file sync undid after the
