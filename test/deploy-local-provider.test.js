@@ -14,7 +14,7 @@ const {
   getDeployments,
   describeDeployPath,
   newDeploymentConfig,
-  deploymentVaultPath,
+  unisonTargetVaultPath,
 } = await import('../src/deploy/config.js');
 const { LocalProvider } = await import('../src/deploy/providers/local.js');
 
@@ -64,14 +64,20 @@ describe('local deployment path', () => {
     expect(describeDeployPath('hetzner', undefined)).toBe('/opt/today');
   });
 
-  test('a Unison target vault path needs a deploy_path on a local deployment', () => {
-    fullConfig = { deployments: { local: { mini: { enabled: true } } } };
-    const [local] = getDeployments();
-    expect(() => deploymentVaultPath(local)).toThrow('Deployment "local/mini" has no deploy_path');
+  test('a local deployment cannot be a Unison target, even with a deploy_path', () => {
+    fullConfig = { deployments: { local: { mini: { deploy_path: '/Users/someone/src/today' } } } };
+    const [withPath] = getDeployments();
+    expect(() => unisonTargetVaultPath(withPath)).toThrow('Unison target "local/mini" is a local deployment');
 
+    fullConfig = { deployments: { local: { mini: { enabled: true } } } };
+    const [withoutPath] = getDeployments();
+    expect(() => unisonTargetVaultPath(withoutPath)).toThrow('Unison target "local/mini" is a local deployment');
+  });
+
+  test('a remote Unison target resolves its vault under deploy_path', () => {
     process.env[IP_VAR] = '192.0.2.1';
     fullConfig = { deployments: { digitalocean: { droplet: {} } } };
     const [remote] = getDeployments();
-    expect(deploymentVaultPath(remote)).toBe('/opt/today/vault');
+    expect(unisonTargetVaultPath(remote)).toBe('/opt/today/vault');
   });
 });

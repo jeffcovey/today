@@ -568,7 +568,7 @@ schedule = "*/10 * * * *"
 command = "bin/plugins sync"
 ```
 
-`deploy_path` is optional for a local deployment. Without it, the deployment runs from the checkout `bin/deploy` runs from, and `bin/deploy --list` shows `(this checkout)`. Set it to point at a different Today checkout on the same machine, or when the deployment is another device's Unison target, since that device cannot know where the checkout is. A remote deployment without `deploy_path` uses `/opt/today`.
+`deploy_path` is optional for a local deployment. Without it, the deployment runs from the checkout `bin/deploy` runs from, and `bin/deploy --list` shows `(this checkout)`. Set it to point at a different Today checkout on the same machine. A local deployment cannot be another device's Unison target: `bin/unison-sync` reaches its target over SSH, so `unison.target` must name a remote deployment, and `bin/unison-sync` stops with an error if it names a local one. A remote deployment without `deploy_path` uses `/opt/today`.
 
 Then on the Mac:
 

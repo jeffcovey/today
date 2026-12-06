@@ -118,14 +118,19 @@ export function newDeploymentConfig(provider) {
 }
 
 /**
- * The vault path on a deployment, as seen from that deployment's machine.
- * Throws a clear error for a local deployment with no deploy_path: its
- * checkout is only known on the machine itself.
+ * The vault path on a Unison target, as seen from that target's machine.
+ * Throws a clear error for a local deployment: unison-sync reaches its
+ * target over SSH, and a local deployment has no address (its IP is always
+ * localhost), so it cannot be another device's target.
  */
-export function deploymentVaultPath(deployment) {
+export function unisonTargetVaultPath(deployment) {
+  const id = `${deployment.provider}/${deployment.name}`;
+  if (deployment.provider === 'local') {
+    throw new Error(`Unison target "${id}" is a local deployment. unison-sync reaches its target ` +
+      'over SSH, and a local deployment has no address. Set unison.target to a remote deployment.');
+  }
   if (!deployment.deployPath) {
-    throw new Error(`Deployment "${deployment.provider}/${deployment.name}" has no deploy_path. ` +
-      'Set deploy_path to the Today checkout on that machine.');
+    throw new Error(`Unison target "${id}" has no deploy_path.`);
   }
   return join(deployment.deployPath, deployment.remoteVaultPath);
 }
