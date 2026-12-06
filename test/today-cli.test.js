@@ -157,6 +157,12 @@ describe('bin/today CLI', () => {
       expect(result.stdout).toContain('--no-sync');
     });
 
+    test('should show --lean option', () => {
+      const result = runToday('--help');
+
+      expect(result.stdout).toContain('--lean');
+    });
+
     test('-h should also show help', () => {
       const result = runToday('-h');
 
