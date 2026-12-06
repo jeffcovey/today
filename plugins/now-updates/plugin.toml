@@ -26,6 +26,7 @@ file_path = { type = "string", default = "now.md", description = "Filename withi
 update_interval_hours = { type = "number", default = 2, description = "Hours between updates" }
 retention_hours = { type = "number", default = 24, description = "How long to keep updates" }
 context_profile = { type = "string", default = "", description = "Gather each update's context with [context_profiles.<name>] (bin/today --context-profile); empty gathers everything" }
+lean = { type = "boolean", default = false, description = "Run each update with no MCP servers or skills and only the Bash and Read tools (bin/today --lean), saving ~16K tokens per API call" }
 instructions = { type = "string", default = """
 Report on what's happened today, suggest what should be done now,
 and give a summary of the plan for the rest of the day.

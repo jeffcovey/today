@@ -32,6 +32,8 @@ const updateInstructions = (config.instructions || '').trim();
 const userAiInstructions = (config.ai_instructions || '').trim();
 // [context_profiles.<name>] to gather each update's context with (bin/today --context-profile)
 const contextProfile = (config.context_profile || '').trim();
+// Run each update's session with a minimal tool set (bin/today --lean)
+const leanSession = config.lean === true;
 
 // Divider pattern between updates
 const DIVIDER = '\n\n---\n\n';
@@ -193,7 +195,7 @@ function generateUpdate(now) {
     // Call bin/today with instructions, just like --focus does
     // Options must come before the request due to passThroughOptions()
     const output = execSync(
-      `bin/today --non-interactive --no-sync --quiet${contextProfile ? ` --context-profile ${shellQuote(contextProfile)}` : ''} "${fullRequest.replace(/"/g, '\\"')}"`,
+      `bin/today --non-interactive --no-sync --quiet${contextProfile ? ` --context-profile ${shellQuote(contextProfile)}` : ''}${leanSession ? ' --lean' : ''} "${fullRequest.replace(/"/g, '\\"')}"`,
       {
         cwd: projectRoot,
         encoding: 'utf8',

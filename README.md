@@ -606,7 +606,7 @@ Then on the Mac:
 
 ```bash
 bin/deploy macbook setup       # one-time: docker compose build
-bin/deploy macbook              # write scheduler-config.json and `docker compose up -d scheduler`
+bin/deploy macbook              # write scheduler-config.json and `docker compose up -d --build --renew-anon-volumes scheduler`
 bin/deploy macbook services     # show compose service status
 bin/deploy macbook logs scheduler
 ```
@@ -614,6 +614,7 @@ bin/deploy macbook logs scheduler
 A few things to know about local deployments:
 
 - **No systemd, no apt.** Service management maps to `docker compose up/stop/restart/ps`; package install is the image's job.
+- **Each start rebuilds the image and renews `/app/node_modules`.** Starting a service runs `docker compose up -d --build --renew-anon-volumes`, which discards the anonymous `/app/node_modules` volume and recreates it from the freshly built image, so the container never runs dependencies built for an older image or Node version. Don't keep anything you need in that volume.
 - **Vault sync is the user's own git workflow.** Committed-state sync (pushing/pulling vault commits between devices) is managed with your preferred git automation on the vault repo, not by a built-in timer. Working-tree sync (uncommitted edits) uses a file-sync tool — Unison is supported via `bin/deploy <name> setup --unison`.
 - **Resilio Sync is not supported** on local deployments (`--resilio` emits a warning and exits).
 - **Git push credentials inside the container**: the compose file bind-mounts `~/.ssh` read-only, so SSH URLs just work. If your vault remote is HTTPS, switch it: `cd <vault> && git remote set-url origin git@github.com:<user>/<vault>.git`. macOS Keychain credential helpers don't work inside a Linux container.

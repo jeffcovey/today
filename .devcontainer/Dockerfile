@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/devcontainers/javascript-node:20
+FROM mcr.microsoft.com/devcontainers/javascript-node:22
 
 # Install build dependencies for native modules (better-sqlite3) and sqlite3 CLI
 # Note: python3 is required for node-gyp to compile native modules like better-sqlite3
