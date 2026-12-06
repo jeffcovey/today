@@ -14,6 +14,10 @@
 // full_refresh_hours the plugin re-reads the whole retention window and removes
 // cached rows YNAB no longer returns (issue #604).
 //
+// The delta cursor is only good while the cache holds what was synced under it,
+// so each sync records the row count it leaves per budget, and a cache found
+// with fewer rows is refilled in full (transactions and scheduled rules).
+//
 // IDs are stable YNAB UUIDs prefixed with the budget ID, so INSERT OR REPLACE
 // naturally handles updates without duplicates.
 
@@ -341,9 +345,9 @@ function pruneMissingTransactions(projectRoot, sourceId, budgetId, sinceDate, li
   }
 }
 
-// How many real (non-scheduled) rows this budget has in the cache, or null when
-// the database can't be read. Opened without creating a missing database.
-function countCachedTransactions(projectRoot, sourceId, budgetId) {
+// The ids of this budget's cached rows, real and scheduled, or null when the
+// database can't be read. Opened without creating a missing database.
+function cachedRowIds(projectRoot, sourceId, budgetId) {
   try {
     const Database = require('better-sqlite3');
     const dbPath = path.join(projectRoot, '.data', 'today.db');
@@ -351,11 +355,10 @@ function countCachedTransactions(projectRoot, sourceId, budgetId) {
     const db = new Database(dbPath, { readonly: true });
     try {
       const escaped = `${sourceId}:${budgetId}:`.replace(/[\\%_]/g, c => `\\${c}`);
-      return db.prepare(`
-        SELECT COUNT(*) AS n FROM financial_transactions
+      return new Set(db.prepare(`
+        SELECT id FROM financial_transactions
         WHERE source = ? AND id LIKE ? ESCAPE '\\'
-          AND IFNULL(scheduled, 0) = 0
-      `).get(sourceId, `${escaped}%`).n;
+      `).all(sourceId, `${escaped}%`).map(r => r.id));
     } finally {
       db.close();
     }
@@ -468,6 +471,7 @@ async function main() {
   const cutoffStr = cutoffDate.toISOString().split('T')[0];
 
   const budgetsSynced = [];
+  const emittedIdsByBudget = new Map();
 
   for (const budget of budgets) {
     const budgetState = state.budgets[budget.id] || {};
@@ -479,7 +483,7 @@ async function main() {
       console.error(`Warning: could not fetch categories for "${budget.name}": ${err.message}`);
     }
 
-    const cachedBefore = countCachedTransactions(projectRoot, sourceId, budget.id);
+    const cachedBefore = cachedRowIds(projectRoot, sourceId, budget.id)?.size ?? null;
     const cacheWasLost = cacheLost(budgetState, cachedBefore);
     if (cacheWasLost) {
       console.error(
@@ -499,6 +503,11 @@ async function main() {
       continue;
     }
 
+    // Ids this run hands the loader for this budget, so the row count recorded
+    // below is what the cache holds after the loader's inserts.
+    const emittedIds = new Set();
+    emittedIdsByBudget.set(budget.id, emittedIds);
+
     let added = 0;
     let deleted = 0;
     let shadowsSkipped = 0;
@@ -517,7 +526,9 @@ async function main() {
       }
       if (tx.date < cutoffStr) continue;
       liveIds.add(tx.id);
-      entries.push(convertTransaction(tx, budget.id, budget.name, categoryMap));
+      const entry = convertTransaction(tx, budget.id, budget.name, categoryMap);
+      emittedIds.add(`${sourceId}:${entry.id}`);
+      entries.push(entry);
       added++;
     }
 
@@ -526,9 +537,10 @@ async function main() {
     let scheduledAdded = 0;
     let scheduledDeleted = 0;
     try {
+      // A lost cache lost its scheduled rows too; a delta would not return them
       const schedResult = await fetchScheduledTransactions(
         budget.id,
-        budgetState.scheduled_server_knowledge ?? null
+        cacheWasLost ? null : (budgetState.scheduled_server_knowledge ?? null)
       );
       for (const st of schedResult.scheduled) {
         if (st.deleted) {
@@ -538,12 +550,16 @@ async function main() {
         }
         // A rule with no next occurrence has nothing to date a row with
         if (!st.date_next) continue;
-        entries.push(convertScheduled(st, budget.id, budget.name, categoryMap));
+        const entry = convertScheduled(st, budget.id, budget.name, categoryMap);
+        emittedIds.add(`${sourceId}:${entry.id}`);
+        entries.push(entry);
         scheduledAdded++;
       }
       budgetState.scheduled_server_knowledge = schedResult.server_knowledge;
     } catch (err) {
       console.error(`Warning: could not fetch scheduled transactions for "${budget.name}": ${err.message}`);
+      // The refill is incomplete: re-read every scheduled rule next sync
+      if (cacheWasLost) budgetState.scheduled_server_knowledge = null;
     }
 
     let accountsStored = null;
@@ -598,15 +614,20 @@ async function main() {
     console.error(`Removed ${purgedRows} row(s), including those of ${droppedBudgets.length} excluded budget(s)`);
   }
 
-  // Record what this sync leaves in the cache, after its own removals and
-  // before the loader's inserts (which only add), as the floor the next sync
-  // checks against.
-  for (const budget of budgets) {
-    const budgetState = state.budgets[budget.id];
+  // Record what the cache will hold once the loader inserts this run's entries
+  // (it only adds or replaces), as the floor the next sync checks against.
+  // Budgets whose transactions could not be fetched keep their old floor, so a
+  // failed refill is retried rather than forgotten.
+  for (const [budgetId, emittedIds] of emittedIdsByBudget) {
+    const budgetState = state.budgets[budgetId];
     if (!budgetState) continue;
-    const remaining = countCachedTransactions(projectRoot, sourceId, budget.id);
-    if (remaining == null) delete budgetState.cached_rows;
-    else budgetState.cached_rows = remaining;
+    const remaining = cachedRowIds(projectRoot, sourceId, budgetId);
+    if (remaining == null) {
+      delete budgetState.cached_rows;
+      continue;
+    }
+    for (const id of emittedIds) remaining.add(id);
+    budgetState.cached_rows = remaining.size;
   }
 
   saveState(state);

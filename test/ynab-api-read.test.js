@@ -17,11 +17,15 @@ const MISSING = { id: '99999999-1111-2222-3333-444444444444', name: 'Removed Bud
 // transactionsByBudgetId answers every /transactions request; deltaByBudgetId,
 // when given, answers last_knowledge_of_server requests instead, so a test can
 // give the delta feed and the full listing different contents, as YNAB does.
+// scheduledByBudgetId, when given, answers /scheduled_transactions; budgets in
+// failTransactionsFor get an error from /transactions.
 function createFetchMock(tempRoot, {
   budgets,
   transactionsByBudgetId = {},
   deltaByBudgetId = null,
-  accountsByBudgetId = null
+  accountsByBudgetId = null,
+  scheduledByBudgetId = null,
+  failTransactionsFor = []
 }) {
   const mockPath = path.join(tempRoot, 'mock-fetch.mjs');
   const urlLog = path.join(tempRoot, 'urls.log');
@@ -30,6 +34,8 @@ import fs from 'fs';
 const transactionsByBudgetId = ${JSON.stringify(transactionsByBudgetId)};
 const deltaByBudgetId = ${JSON.stringify(deltaByBudgetId)};
 const accountsByBudgetId = ${JSON.stringify(accountsByBudgetId)};
+const scheduledByBudgetId = ${JSON.stringify(scheduledByBudgetId)};
+const failTransactionsFor = ${JSON.stringify(failTransactionsFor)};
 
 globalThis.fetch = async (url) => {
   fs.appendFileSync(${JSON.stringify(urlLog)}, String(url) + '\\n');
@@ -53,9 +59,19 @@ globalThis.fetch = async (url) => {
       json: async () => ({ data: { accounts: accountsByBudgetId[accountsMatch[1]] || [], server_knowledge: 1 } })
     };
   }
+  const scheduledMatch = String(url).match(/\\/v1\\/budgets\\/([^/]+)\\/scheduled_transactions/);
+  if (scheduledMatch && scheduledByBudgetId) {
+    return {
+      ok: true,
+      json: async () => ({
+        data: { scheduled_transactions: scheduledByBudgetId[scheduledMatch[1]] || [], server_knowledge: 9 }
+      })
+    };
+  }
   const transactionsMatch = String(url).match(/\\/v1\\/budgets\\/([^/]+)\\/transactions/);
   if (transactionsMatch) {
     const budgetId = transactionsMatch[1];
+    if (failTransactionsFor.includes(budgetId)) throw new Error('network down');
     const isDelta = String(url).includes('last_knowledge_of_server=');
     const source = isDelta && deltaByBudgetId ? deltaByBudgetId : transactionsByBudgetId;
     return {
@@ -163,6 +179,17 @@ describe('ynab-api read plugin', () => {
   });
 
   const rowId = (ynabId) => `ynab-api/test:${CURRENT.id}:${ynabId}`;
+
+  const scheduledRule = (id) => ({
+    id,
+    date_first: daysAgo(30),
+    date_next: daysAgo(-5),
+    frequency: 'monthly',
+    amount: -50000,
+    payee_name: 'Rent',
+    account_name: 'Checking',
+    deleted: false
+  });
 
   test('clears stale budget state when every budget is filtered out', () => {
     const statePath = path.join(tempRoot, '.data', 'ynab-api-test-state.json');
@@ -492,7 +519,7 @@ describe('ynab-api read plugin', () => {
       const mock = createFetchMock(tempRoot, { budgets: [CURRENT] });
 
       expect(runReadPlugin(tempRoot, mock).status).toBe(0);
-      expect(JSON.parse(fs.readFileSync(statePath(), 'utf8')).budgets[CURRENT.id].cached_rows).toBe(2);
+      expect(JSON.parse(fs.readFileSync(statePath(), 'utf8')).budgets[CURRENT.id].cached_rows).toBe(3);
 
       const second = runReadPlugin(tempRoot, mock);
       expect(JSON.parse(second.stdout).metadata.budgets[0]).toMatchObject({ full_refresh: false, cache_lost: false });
@@ -522,6 +549,96 @@ describe('ynab-api read plugin', () => {
       const run = runReadPlugin(tempRoot, createFetchMock(tempRoot, { budgets: [CURRENT] }));
 
       expect(JSON.parse(run.stdout).metadata.budgets[0]).toMatchObject({ full_refresh: true, cache_lost: true });
+    });
+
+    const cachedRowsInState = () =>
+      JSON.parse(fs.readFileSync(statePath(), 'utf8')).budgets[CURRENT.id].cached_rows;
+
+    test('a refill whose fetch fails keeps the old floor, so the next sync retries it', () => {
+      writeState({ server_knowledge: 5, last_full_refresh: new Date().toISOString(), cached_rows: 2 });
+      createDbWithRows([]);
+
+      const failed = runReadPlugin(tempRoot, createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        failTransactionsFor: [CURRENT.id]
+      }));
+      expect(failed.status).toBe(0);
+      expect(cachedRowsInState()).toBe(2);
+
+      const retry = runReadPlugin(tempRoot, createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('a'), tx('b')] }
+      }));
+      expect(JSON.parse(retry.stdout).metadata.budgets[0]).toMatchObject({ full_refresh: true, cache_lost: true });
+    });
+
+    test('records the rows the cache holds after the loader inserts this sync\'s entries', () => {
+      createDbWithRows([{ id: rowId('a'), source: 'ynab-api/test' }]);
+
+      runReadPlugin(tempRoot, createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('a'), tx('b'), tx('c')] },
+        scheduledByBudgetId: { [CURRENT.id]: [scheduledRule('rule-1')] }
+      }));
+
+      // a is both cached and re-emitted; b, c and the rule are new
+      expect(cachedRowsInState()).toBe(4);
+    });
+
+    test('a first sync into an empty cache records a floor that catches a later loss', () => {
+      createDbWithRows([]);
+      const mock = createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('a'), tx('b')] }
+      });
+
+      runReadPlugin(tempRoot, mock);
+      expect(cachedRowsInState()).toBe(2);
+
+      // The loader never inserted them (or they were lost since)
+      const next = runReadPlugin(tempRoot, mock);
+      expect(JSON.parse(next.stdout).metadata.budgets[0]).toMatchObject({ full_refresh: true, cache_lost: true });
+    });
+
+    test('a lost cache re-reads every scheduled rule, and losing only those is noticed', () => {
+      writeState({
+        server_knowledge: 5,
+        scheduled_server_knowledge: 7,
+        last_full_refresh: new Date().toISOString(),
+        cached_rows: 2
+      });
+      // The scheduled rule's row is gone; the real one is still there
+      createDbWithRows([{ id: rowId('a'), source: 'ynab-api/test' }]);
+
+      const run = runReadPlugin(tempRoot, createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('a')] },
+        scheduledByBudgetId: { [CURRENT.id]: [scheduledRule('rule-1')] }
+      }));
+
+      const out = JSON.parse(run.stdout);
+      expect(out.metadata.budgets[0]).toMatchObject({ cache_lost: true, scheduled_added: 1 });
+      expect(out.entries.map(e => e.id)).toContain(`${CURRENT.id}:scheduled:rule-1`);
+      const scheduledUrls = requestedUrls().filter(u => u.includes('scheduled_transactions'));
+      expect(scheduledUrls).toHaveLength(1);
+      expect(scheduledUrls[0]).not.toContain('last_knowledge_of_server=');
+    });
+
+    test('a refill whose scheduled fetch fails re-reads every rule next time', () => {
+      writeState({
+        server_knowledge: 5,
+        scheduled_server_knowledge: 7,
+        last_full_refresh: new Date().toISOString(),
+        cached_rows: 2
+      });
+      createDbWithRows([]);
+
+      // No scheduledByBudgetId: the mock rejects /scheduled_transactions
+      runReadPlugin(tempRoot, createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('a')] }
+      }));
+      expect(JSON.parse(fs.readFileSync(statePath(), 'utf8')).budgets[CURRENT.id].scheduled_server_knowledge).toBeNull();
     });
 
     test("the plugin's own deletions do not read as a lost cache", () => {
