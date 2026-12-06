@@ -18,7 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
-import { describeFailure } from './failure.js';
+import { describeUpdateFailure } from '../../src/now-updates-utils.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -32,8 +32,13 @@ const updateInstructions = (config.instructions || '').trim();
 const userAiInstructions = (config.ai_instructions || '').trim();
 // [context_profiles.<name>] to gather each update's context with (bin/today --context-profile)
 const contextProfile = (config.context_profile || '').trim();
+// Model for each update's session; empty uses [ai] interactive_model / the CLI default
+const updateModel = (config.model || '').trim();
 // Run each update's session with a minimal tool set (bin/today --lean)
 const leanSession = config.lean === true;
+
+// How long one update may run before it is abandoned
+const UPDATE_TIMEOUT_MS = 180000;
 
 // Divider pattern between updates
 const DIVIDER = '\n\n---\n\n';
@@ -171,17 +176,13 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
-// How long one bin/today run may take before execSync stops it
-const UPDATE_TIMEOUT_MS = 180000;
-
 /**
- * Generate a new update by calling bin/today with instructions. Returns
- * { update } on success, { update: null } when there is nothing to add, or
- * { update: null, error } when bin/today failed (a missing or invalid
- * context profile, for instance), so the caller can say why.
+ * Generate a new update by calling bin/today with instructions.
+ * Returns { content } on success, { error } when bin/today failed or printed
+ * nothing, or null when no instructions are configured.
  */
 function generateUpdate(now) {
-  if (!updateInstructions) return { update: null };
+  if (!updateInstructions) return null;
 
   const timestamp = formatTimestamp(now);
 
@@ -195,7 +196,7 @@ function generateUpdate(now) {
     // Call bin/today with instructions, just like --focus does
     // Options must come before the request due to passThroughOptions()
     const output = execSync(
-      `bin/today --non-interactive --no-sync --quiet${contextProfile ? ` --context-profile ${shellQuote(contextProfile)}` : ''}${leanSession ? ' --lean' : ''} "${fullRequest.replace(/"/g, '\\"')}"`,
+      `bin/today --non-interactive --no-sync --quiet${contextProfile ? ` --context-profile ${shellQuote(contextProfile)}` : ''}${leanSession ? ' --lean' : ''}${updateModel ? ` --model ${shellQuote(updateModel)}` : ''} "${fullRequest.replace(/"/g, '\\"')}"`,
       {
         cwd: projectRoot,
         encoding: 'utf8',
@@ -205,11 +206,11 @@ function generateUpdate(now) {
     );
 
     const cleanOutput = output.trim();
-    if (!cleanOutput) return { update: null };
+    if (!cleanOutput) return { error: 'update produced no output' };
 
-    return { update: `## Update: ${timestamp}\n\n${cleanOutput}` };
-  } catch (err) {
-    return { update: null, error: describeFailure(err, UPDATE_TIMEOUT_MS) };
+    return { content: `## Update: ${timestamp}\n\n${cleanOutput}` };
+  } catch (error) {
+    return { error: `update failed${updateModel ? ` (model ${updateModel})` : ''}: ${describeUpdateFailure(error, UPDATE_TIMEOUT_MS)}` };
   }
 }
 
@@ -283,12 +284,15 @@ async function main() {
   }
 
   // Generate new update
-  const { update: newUpdate, error: generateError } = generateUpdate(now);
-  if (generateError) {
-    // Say why now.md didn't change, in the sync output and on stderr
-    metadata.reason = `update failed: ${generateError}`;
-    console.error(`now-updates: update failed: ${generateError}`);
+  const result = generateUpdate(now);
+  const newUpdate = result?.content || null;
+  if (result?.error) {
+    // Say why now.md was not updated instead of failing silently
+    metadata.reason = result.error;
+    console.error(`now-updates: ${result.error}`);
   }
+  // The plugin loader shows a context plugin's top-level message, not its metadata
+  const message = result?.error ? `now.md not updated: ${result.error}` : undefined;
 
   if (newUpdate) {
     updates.unshift({ timestamp: now, content: newUpdate });
@@ -308,8 +312,7 @@ async function main() {
     }
   }
 
-  const message = generateError ? `Update failed: ${generateError}` : undefined;
-  console.log(JSON.stringify({ context, metadata, ...(message && { message }) }));
+  console.log(JSON.stringify({ context, metadata, message }));
 }
 
 main().catch(err => {

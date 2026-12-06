@@ -388,7 +388,7 @@ async function main() {
     }
   }
 
-  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, contextProfile = null, lean = false) {
+  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, contextProfile = null, lean = false, modelOverride = null) {
     const log = quiet ? () => {} : console.log.bind(console);
     const timezone = getTimezone();
 
@@ -524,7 +524,10 @@ ${contextSection}`;
     }
 
     const interactiveProvider = getInteractiveProviderName();
-    const model = getInteractiveModel();
+    // --model wins over [ai] interactive_model for this session. It is passed
+    // as an argument, not through the environment, so child processes (plugin
+    // sync, the claude CLI and any bin/today it runs) keep their own default.
+    const model = modelOverride || getInteractiveModel();
 
     // Check if this provider requires a binary and if it's installed
     const { available, requirement, binaryPath } = checkProviderBinarySync(interactiveProvider, spawnSync);
@@ -580,6 +583,11 @@ ${contextSection}`;
             console.log(result.stdout.toString());
           }
           if (result.status !== 0) {
+            // In quiet mode claude's stderr was captured; pass it on so the
+            // caller (e.g. the now-updates plugin) can tell why it failed
+            if (quiet && result.stderr) {
+              process.stderr.write(result.stderr);
+            }
             process.exit(result.status || 1);
           }
         } finally {
@@ -680,7 +688,7 @@ ${contextSection}`;
   }
 
   async function runSession(request, options, contextProfile = null) {
-    const { sync, nonInteractive, quiet, date: targetDate, refreshContext, lean } = options;
+    const { sync, nonInteractive, quiet, date: targetDate, refreshContext, lean, model } = options;
     const log = quiet ? () => {} : console.log.bind(console);
 
     if (request) {
@@ -702,7 +710,7 @@ ${contextSection}`;
       log('⚠️  Skipping sync (--no-sync flag provided)');
     }
 
-    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, contextProfile, lean === true);
+    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, contextProfile, lean === true, model);
   }
 
   // Helper to merge parent (global) options with command-specific options
@@ -731,6 +739,7 @@ ${contextSection}`;
     .option('--date <date>', 'Target date (YYYY-MM-DD) for historical data')
     .option('--refresh-context', 'Rebuild the context cache instead of reusing it')
     .option('--context-profile <name>', 'Gather context as [context_profiles.<name>] says (types to leave out, narrower commands)')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
     .option('--lean', 'Non-interactive runs: no MCP servers or skills, only the Bash and Read tools')
     .option('--focus [name]', 'Use a focus preset from config (or list available)');
 
@@ -837,6 +846,7 @@ ${contextSection}`;
     .description('Quick "what should I do right now?" session')
     .option('--no-sync', 'Skip sync step')
     .option('--non-interactive', 'Run in non-interactive mode')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
     .option('--lean', 'Non-interactive runs: no MCP servers or skills, only the Bash and Read tools')
     .action(async (options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
