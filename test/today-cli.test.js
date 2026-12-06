@@ -157,6 +157,12 @@ describe('bin/today CLI', () => {
       expect(result.stdout).toContain('--no-sync');
     });
 
+    test('should show --model option', () => {
+      const result = runToday('--help');
+
+      expect(result.stdout).toContain('--model');
+    });
+
     test('-h should also show help', () => {
       const result = runToday('-h');
 

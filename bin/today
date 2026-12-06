@@ -523,7 +523,8 @@ ${contextSection}`;
     }
 
     const interactiveProvider = getInteractiveProviderName();
-    const model = getInteractiveModel();
+    // --model (TODAY_MODEL) wins over [ai] interactive_model for this session
+    const model = process.env.TODAY_MODEL || getInteractiveModel();
 
     // Check if this provider requires a binary and if it's installed
     const { available, requirement, binaryPath } = checkProviderBinarySync(interactiveProvider, spawnSync);
@@ -706,6 +707,7 @@ ${contextSection}`;
     .option('--skip-update-check', 'Skip checking for updates')
     .option('--date <date>', 'Target date (YYYY-MM-DD) for historical data')
     .option('--refresh-context', 'Rebuild the context cache instead of reusing it')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
     .option('--focus [name]', 'Use a focus preset from config (or list available)');
 
   // Helper to show focus preset selection menu
@@ -745,6 +747,7 @@ ${contextSection}`;
     .argument('[request...]', 'Optional request for focused session')
     .action(async (requestParts, options) => {
       if (options.quiet) process.env.TODAY_QUIET = '1';
+      if (options.model) process.env.TODAY_MODEL = options.model;
       await ensureConfigAndDatabase();
 
       // Handle --focus option
