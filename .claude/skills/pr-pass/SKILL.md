@@ -76,11 +76,13 @@ Design and setup: `docs/PR_REVIEW.md`.
    PR's head sha and labels from the API as the brief says. Then
    `git push origin HEAD:<branch>`, never forced, never with `--no-verify`.
    If GitHub refuses the push for branch protection or permissions, or the
-   session's git proxy or the Routine's branch restriction refuses it, push no
-   other branch, since a merge of `main` is cheap to redo: hand the PR to the
-   owner, naming the refusal, so later runs skip it until the head moves.
+   session's git proxy or the Routine's branch restriction refuses it and names
+   the branch or ref as the reason, push no other branch, since a merge of
+   `main` is cheap to redo: hand the PR to the owner, naming the refusal, so later runs skip it until the head moves.
    If the head is no longer that sha, the PR is labelled `hands-off`, or the
-   push fails for any other reason, fix nothing: make no other push and no comment,
+   push fails for any other reason (a proxy 403 or 407 that names no branch or
+   ref, a host not allowed, a reset connection or a cut-off transfer included),
+   fix nothing: make no other push and no comment,
    leave this PR for the rest of the run, and say why in the step 7 report (if
    the hook failed only on tests that also fail on `main`, it waits for `main`).
    Before accepting READY, read the owner's comments:
@@ -126,13 +128,17 @@ branch, and the exact reasons and finding links:
 > refusal. Any other hook failure (a flaky test, npm unreachable, a failure
 > unrelated to your change): stop and report, with no push and no comment.
 > If GitHub refuses the push for branch protection or permissions, or the
-> session's git proxy or the Routine's branch restriction refuses it, push the work to a new
+> session's git proxy or the Routine's branch restriction refuses it and names
+> the branch or ref as the reason, push the work to a new
 > `claude/pr-<N>-<first 8 of head sha>-<slug>` branch instead, so it outlives
 > this container; the sha keeps a later head's fix off an older branch. If that
 > push succeeds, post one comment whose first line is
 > `Claude needs Jeff at <head sha you were given>:` and that names the branch,
 > then the footer, and stop: it hands the PR to the owner, so later runs do not
 > redo the fix. If it is refused too, stop and report, with no comment.
+> Any other proxy failure (a 403 or 407 that names no branch or ref, a host not
+> allowed, a reset connection, a cut-off transfer) is not a refusal: stop and
+> report, with no push and no comment.
 > In a cloud session GraphQL is refused: resolve threads with the GitHub MCP
 > tools.
 > Reply to each finding or thread on the PR, citing the commit or the reason,
