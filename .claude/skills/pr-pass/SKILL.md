@@ -33,10 +33,11 @@ Design and setup: `docs/PR_REVIEW.md`.
   A handoff posted on an earlier day (America/New_York) whose only question is
   whether to review again today (its options are to review again or to wait for
   the next run) is not a handoff: ignore it and carry on. One that asks anything
-  else (a design question, open findings, which option to take) still counts.
+  else (a design question, open findings, any option beyond reviewing again or
+  waiting) still counts.
   After a reply, give the decision to the fixer as the owner's instruction;
-  "review again" means one more round, past the daily limit. `@dependabot` commands
-  are never a reply.
+  a reply of "review again" means one more round, even past the daily limit.
+  `@dependabot` commands are never a reply.
 - A run with nothing to do writes nothing.
 
 ## Run
@@ -119,7 +120,8 @@ branch, and the exact reasons and finding links:
 When a fix needs a decision, or the same step failed twice,
 post one comment whose first line is `Claude needs Jeff at <full head sha>:` and
 the question, with options and your recommendation, then the footer. The PR is
-skipped until the head moves or the owner replies.
+skipped until the head moves or the owner replies, or, for a handoff only about
+reviewing again today, until the next day.
 
 ## Dependabot
 
