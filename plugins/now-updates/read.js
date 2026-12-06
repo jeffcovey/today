@@ -29,6 +29,8 @@ const updateIntervalHours = config.update_interval_hours || 2;
 const retentionHours = config.retention_hours || 24;
 const updateInstructions = (config.instructions || '').trim();
 const userAiInstructions = (config.ai_instructions || '').trim();
+// Run each update's session with a minimal tool set (bin/today --lean)
+const leanSession = config.lean === true;
 
 // Divider pattern between updates
 const DIVIDER = '\n\n---\n\n';
@@ -179,7 +181,7 @@ function generateUpdate(now) {
     // Call bin/today with instructions, just like --focus does
     // Options must come before the request due to passThroughOptions()
     const output = execSync(
-      `bin/today --non-interactive --no-sync --quiet "${fullRequest.replace(/"/g, '\\"')}"`,
+      `bin/today --non-interactive --no-sync --quiet${leanSession ? ' --lean' : ''} "${fullRequest.replace(/"/g, '\\"')}"`,
       {
         cwd: projectRoot,
         encoding: 'utf8',
