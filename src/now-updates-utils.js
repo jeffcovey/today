@@ -22,12 +22,14 @@ export function extractMostRecentNowEntry(content) {
  * because it lands in the plugin's metadata.
  *
  * `error` is what execSync throws. Its own timeout is reported as such, not as
- * an outside kill. Otherwise the reason is, in order: the last stderr line
- * that names an error (an uncaught throw prints `Error: ...` and then its
- * stack, whose frames are skipped); the last stdout line that starts like an
- * error report (`Error:`, `API Error:`, `ERROR:`); the last stderr line; and
- * failing those the signal or exit status. stdout is held to the stricter test
- * because it carries the generated update text itself.
+ * an outside kill. Otherwise the reason is, in order: the last line that
+ * starts like an error report (`Error:`, `API Error:`, `ERROR:`), from stderr
+ * first and then stdout (an uncaught throw prints `Error: ...` and then its
+ * stack, whose frames are skipped); the last stderr line that merely mentions
+ * an error or failure; the last stderr line; and failing those the signal or
+ * exit status. A loose stderr match, such as a Node warning that some option
+ * "failed", must not hide a real error report on either stream. stdout gets
+ * only the strict test because it carries the generated update text itself.
  */
 export function describeUpdateFailure(error, timeoutMs) {
   if (error?.code === 'ETIMEDOUT') {
@@ -38,11 +40,13 @@ export function describeUpdateFailure(error, timeoutMs) {
     .map(l => l.trim())
     .filter(l => l && !/^at\s/.test(l));
   const lastMatch = (lines, pattern) => [...lines].reverse().find(l => pattern.test(l));
+  const errorReport = /^(?:API Error|Error|ERROR)(?: \[[^\]]+\])?:/;
   const lines = usableLines(error?.stderr);
   // bin/today passes the claude CLI's stdout on, and the CLI may print its
   // error there; only a line that starts like an error report counts
-  const stdoutErrorLine = lastMatch(usableLines(error?.stdout), /^(?:API Error|Error|ERROR)(?: \[[^\]]+\])?:/);
-  let detail = lastMatch(lines, /error|failed/i) || stdoutErrorLine || lines[lines.length - 1]
+  const stdoutErrorLine = lastMatch(usableLines(error?.stdout), errorReport);
+  let detail = lastMatch(lines, errorReport) || stdoutErrorLine
+    || lastMatch(lines, /error|failed/i) || lines[lines.length - 1]
     || (error?.signal ? `killed by ${error.signal}` : `exit status ${error?.status ?? 'unknown'}`);
   if (detail.length > 200) detail = detail.slice(0, 197) + '...';
   return detail;

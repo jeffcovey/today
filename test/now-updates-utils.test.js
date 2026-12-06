@@ -92,6 +92,36 @@ describe('describeUpdateFailure', () => {
     expect(describeUpdateFailure(error)).toBe('API Error: model example-typo not found');
   });
 
+  test('prefers an error line on stdout over a stderr warning that mentions a failure', () => {
+    const error = {
+      status: 1,
+      stderr: '(node:1) Warning: some option failed to apply\n',
+      stdout: 'API Error: model example-typo not found\n',
+    };
+
+    expect(describeUpdateFailure(error)).toBe('API Error: model example-typo not found');
+  });
+
+  test('prefers an error report on stderr over one on stdout', () => {
+    const error = {
+      status: 1,
+      stderr: 'Error: could not open database\n(node:1) Warning: some option failed to apply\n',
+      stdout: 'API Error: model example-typo not found\n',
+    };
+
+    expect(describeUpdateFailure(error)).toBe('Error: could not open database');
+  });
+
+  test('falls back to a stderr line that mentions a failure when no line starts like an error report', () => {
+    const error = {
+      status: 1,
+      stderr: 'request failed with status 500\nRun with --help for usage\n',
+      stdout: 'Partial update text\n',
+    };
+
+    expect(describeUpdateFailure(error)).toBe('request failed with status 500');
+  });
+
   test('does not report update text that mentions a failure as the reason', () => {
     const stdout = '## Plan\n- Retry the failed export\n- Fix the error banner\n- Lunch\n';
 
