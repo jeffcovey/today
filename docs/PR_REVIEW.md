@@ -35,8 +35,10 @@ Create one Routine at <https://claude.ai/code/routines>:
   Without that, a run may push only to `claude/` branches, and a push to
   another branch is refused by GitHub, the session's git proxy, or the
   Routine's branch restriction. A proxy error counts as such a refusal only
-  when it names the branch or ref as the reason; any other proxy failure just
-  stops the run's work on that PR, with no comment. A fix for another branch
+  when it names the branch or ref as the reason, and an error is the proxy's
+  only when the output has `[agent-proxy]` lines. Any other proxy failure just
+  stops the run's work on that PR, with no comment and no handoff, so a lasting
+  one repeats every run and shows only in the run's report. A fix for another branch
   then goes to a `claude/pr-<N>-<first 8 of head sha>-<slug>` branch, and
   the PR is handed to the owner with a `Claude needs Jeff at <sha>:` comment
   naming it, once per head. A merge of `main` refused this way is handed to the
