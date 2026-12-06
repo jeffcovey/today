@@ -43,6 +43,7 @@ describe('parseStageReply', () => {
     expect(parseStageReply(reply, 5)).toEqual([
       { index: 2, stage: 'off-stage' },
       { index: 3, stage: 'front-stage' },
+      { index: 4, stage: 'back-stage' },
     ]);
   });
 
@@ -73,6 +74,13 @@ describe('parsePriorityReply', () => {
       { index: 0, priority: '⏫' },
       { index: 2, priority: '⏬' },
     ]);
+  });
+
+  test('accepts an index written as a string of digits', () => {
+    expect(parsePriorityReply('[{"index":"0","priority":"⏫"}]', 1)).toEqual([
+      { index: 0, priority: '⏫' },
+    ]);
+    expect(parsePriorityReply('[{"index":"1","priority":"⏫"}, {"index":"-1","priority":"🔼"}, {"index":" 0","priority":"🔽"}, {"index":"0.5","priority":"⏬"}, {"index":"","priority":"🔺"}]', 1)).toEqual([]);
   });
 
   test('is empty for a reply with no usable JSON array', () => {
@@ -305,7 +313,8 @@ describe('markdown-tasks/write.js AI tagging', () => {
   test.each([
     ['a null entry', '[{"index":0,"priority":"⏫"}, null]'],
     ['an index that is not a number', '[{"index":0,"priority":"⏫"}, {"index":"length","priority":"🔼"}]'],
-  ])('add-priority skips %s and still reports the tag it wrote', async (_label, reply) => {
+    ['an index written as a string of digits', '[{"index":"0","priority":"⏫"}]'],
+  ])('add-priority copes with %s and still reports the tag it wrote', async (_label, reply) => {
     fs.writeFileSync(tasksFile, '- [ ] Fix the gate latch\n');
     const baseURL = await startFakeOllama(reply);
     const configPath = writeConfig(`[ai]\nprovider = "ollama"\n\n[ai.ollama]\nbase_url = "${baseURL}"\n`);

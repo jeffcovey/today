@@ -87,8 +87,9 @@ export const NO_USABLE_REPLY = 'no usable JSON in reply';
 
 /**
  * Pull `{index, [field]}` entries out of a model's reply, keeping only those
- * that name a task in the batch (an integer index) and an allowed value.
- * Anything else is dropped, and only the first entry for an index is kept.
+ * that name a task in the batch (an integer index, or a string of digits such
+ * as `"0"`, which small models sometimes write) and an allowed value. Anything
+ * else is dropped, and only the first entry for an index is kept.
  * @param {string} reply
  * @param {number} batchLength
  * @param {string} field
@@ -110,7 +111,9 @@ function parseTagReply(reply, batchLength, field, allowed) {
   const out = [];
   for (const cls of parsed) {
     if (!cls || typeof cls !== 'object') continue;
-    const index = cls.index;
+    const index = typeof cls.index === 'string' && /^\d+$/.test(cls.index)
+      ? Number(cls.index)
+      : cls.index;
     const value = cls[field];
     if (!Number.isInteger(index) || index < 0 || index >= batchLength) continue;
     if (!allowed.includes(value)) continue;
