@@ -79,7 +79,7 @@ active days, or mix accounts and transfers (#750, #759).
 
 **R12. Migrations and dependencies.** A migration works on an existing database
 and an empty one. A major bump is read against its changelog and our calls, and
-keeps Node 20 working (`package.json` engines).
+keeps Node 22 working (`package.json` engines).
 
 **R13. Review and automation gates.** A change to `bin/pr-ready`,
 `src/pr-ready.js`, the `pr-*` skills, or workflows must not loosen who may mark
