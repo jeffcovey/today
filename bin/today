@@ -388,7 +388,7 @@ async function main() {
     }
   }
 
-  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, lean = false) {
+  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, contextProfile = null, lean = false, modelOverride = null) {
     const log = quiet ? () => {} : console.log.bind(console);
     const timezone = getTimezone();
 
@@ -413,7 +413,8 @@ async function main() {
       db: getDatabase(),
       projectRoot,
       targetDate,
-      bypass: bypassCache
+      bypass: bypassCache,
+      profile: contextProfile
     });
     log(cached ? '✅ Context ready (cached)\n' : '✅ Context ready\n');
     const config = getFullConfig();
@@ -523,7 +524,10 @@ ${contextSection}`;
     }
 
     const interactiveProvider = getInteractiveProviderName();
-    const model = getInteractiveModel();
+    // --model wins over [ai] interactive_model for this session. It is passed
+    // as an argument, not through the environment, so child processes (plugin
+    // sync, the claude CLI and any bin/today it runs) keep their own default.
+    const model = modelOverride || getInteractiveModel();
 
     // Check if this provider requires a binary and if it's installed
     const { available, requirement, binaryPath } = checkProviderBinarySync(interactiveProvider, spawnSync);
@@ -579,6 +583,11 @@ ${contextSection}`;
             console.log(result.stdout.toString());
           }
           if (result.status !== 0) {
+            // In quiet mode claude's stderr was captured; pass it on so the
+            // caller (e.g. the now-updates plugin) can tell why it failed
+            if (quiet && result.stderr) {
+              process.stderr.write(result.stderr);
+            }
             process.exit(result.status || 1);
           }
         } finally {
@@ -663,8 +672,23 @@ ${contextSection}`;
     await checkAndRecoverDatabase();
   }
 
-  async function runSession(request, options) {
-    const { sync, nonInteractive, quiet, date: targetDate, refreshContext, lean } = options;
+  // --context-profile: read [context_profiles.<name>] before any sync runs, so
+  // a bad name or setting fails at once. The profile goes down as an argument,
+  // not through the environment, so plugin sync and any bin/today it starts
+  // (now-updates) gather with their own profile, not this one.
+  async function resolveContextProfile(name) {
+    if (!name) return null;
+    const { getContextProfile } = await import('../src/context-cache.js');
+    try {
+      return getContextProfile(name);
+    } catch (error) {
+      console.error(`ERROR: ${error.message}`);
+      process.exit(1);
+    }
+  }
+
+  async function runSession(request, options, contextProfile = null) {
+    const { sync, nonInteractive, quiet, date: targetDate, refreshContext, lean, model } = options;
     const log = quiet ? () => {} : console.log.bind(console);
 
     if (request) {
@@ -686,7 +710,7 @@ ${contextSection}`;
       log('⚠️  Skipping sync (--no-sync flag provided)');
     }
 
-    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, lean === true);
+    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, contextProfile, lean === true, model);
   }
 
   // Helper to merge parent (global) options with command-specific options
@@ -714,6 +738,8 @@ ${contextSection}`;
     .option('--skip-update-check', 'Skip checking for updates')
     .option('--date <date>', 'Target date (YYYY-MM-DD) for historical data')
     .option('--refresh-context', 'Rebuild the context cache instead of reusing it')
+    .option('--context-profile <name>', 'Gather context as [context_profiles.<name>] says (types to leave out, narrower commands)')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
     .option('--lean', 'Non-interactive runs: no MCP servers or skills, only the Bash and Read tools')
     .option('--focus [name]', 'Use a focus preset from config (or list available)');
 
@@ -755,6 +781,7 @@ ${contextSection}`;
     .action(async (requestParts, options) => {
       if (options.quiet) process.env.TODAY_QUIET = '1';
       await ensureConfigAndDatabase();
+      const contextProfile = await resolveContextProfile(options.contextProfile);
 
       // Handle --focus option
       if (options.focus !== undefined) {
@@ -798,12 +825,12 @@ ${contextSection}`;
         }
 
         if (!options.quiet) console.log(`📌 Focus: ${presetName}${preset.description ? ` - ${preset.description}` : ''}`);
-        await runSession(preset.instructions, options);
+        await runSession(preset.instructions, options, contextProfile);
         return;
       }
 
       const request = requestParts.length > 0 ? requestParts.join(' ') : null;
-      await runSession(request, options);
+      await runSession(request, options, contextProfile);
     });
 
   program
@@ -819,11 +846,13 @@ ${contextSection}`;
     .description('Quick "what should I do right now?" session')
     .option('--no-sync', 'Skip sync step')
     .option('--non-interactive', 'Run in non-interactive mode')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
     .option('--lean', 'Non-interactive runs: no MCP servers or skills, only the Bash and Read tools')
     .action(async (options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase();
-      await runSession('What should I do *right now*?', mergedOpts);
+      const contextProfile = await resolveContextProfile(mergedOpts.contextProfile);
+      await runSession('What should I do *right now*?', mergedOpts, contextProfile);
     });
 
   program
@@ -837,8 +866,9 @@ ${contextSection}`;
     .action(async (requestParts, options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase({ skipConfigCheck: true });
+      const contextProfile = await resolveContextProfile(mergedOpts.contextProfile);
       const request = requestParts.length > 0 ? requestParts.join(' ') : null;
-      await runInteractiveSession(request, mergedOpts.nonInteractive, true, mergedOpts.date, mergedOpts.compact);
+      await runInteractiveSession(request, mergedOpts.nonInteractive, true, mergedOpts.date, mergedOpts.compact, false, false, contextProfile);
     });
 
   // Web server management
