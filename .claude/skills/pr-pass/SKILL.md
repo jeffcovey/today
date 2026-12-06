@@ -117,7 +117,8 @@ branch, and the exact reasons and finding links:
 When a fix needs a decision, or the same step failed twice,
 post one comment whose first line is `Claude needs Jeff at <full head sha>:` and
 the question, with options and your recommendation, then the footer. The PR is
-skipped until the head moves or the owner replies.
+skipped until the head moves or the owner replies (a handoff that only asks
+whether to review again does not count; see Limits).
 
 ## Dependabot
 

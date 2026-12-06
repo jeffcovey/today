@@ -37,14 +37,15 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
    > any, what goes wrong, and **confirmed** or **plausible**. This is a
    > `<first|follow-up>` round. In a follow-up round, the count and the
    > numbered list hold only **confirmed** findings; put plausible ones after
-   > them under `Not counted (plausible):`. Last line:
+   > them under `Not counted (plausible):`. With no confirmed findings, the
+   > first line says `clean`. Last line:
    > `🤖 Generated with [Claude Code](https://claude.com/claude-code)`
 
-   A round is a follow-up when `<base>` is where an earlier marker on this PR
-   ended; it is a first round when `<base>` is the merge base, so the whole PR
-   is reviewed and every finding counts. A follow-up only checks fixes and
-   merges, where plausible edge cases do not settle: each rewrite draws new
-   ones.
+   A round is a first round when the PR has no valid marker yet, or when step 1
+   sends it back to the merge base because of a malformed marker or a missing
+   range: the whole PR is reviewed and every finding counts. Every other round
+   is a follow-up. A follow-up only checks fixes and merges, where plausible
+   edge cases do not settle: each rewrite draws new ones.
 
 4. **Post it as returned**, as one PR comment, after re-reading the head and
    comments: if the head moved, or a marker for this range was posted since you
