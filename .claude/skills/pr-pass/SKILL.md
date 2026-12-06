@@ -76,17 +76,21 @@ Design and setup: `docs/PR_REVIEW.md`.
    PR's head sha and labels from the API as the brief says. Then
    `git push origin HEAD:<branch>` in the foreground with no pipe, never
    forced, never with `--no-verify`: `[agent-proxy]` lines appear only after a
-   foreground command fails. If GitHub refuses the push for branch protection
-   or permissions, or the Routine's branch restriction or the session's git
-   proxy refuses it, and the output names the branch or ref as the reason,
-   push no other branch, since a merge of `main` is cheap to redo: hand the PR
-   to the owner, naming the refusal, so later runs skip it until the head
-   moves. A refusal is the proxy's only when the output has `[agent-proxy]`
-   lines; GitHub's comes as `remote:` text without them.
+   foreground command fails. The pre-push hook runs the full test suite, so
+   give the push the longest foreground timeout (600000 ms); a push stopped
+   by that timeout is a timeout, so report it as one.
+   If GitHub refuses the push for branch protection or permissions, or the
+   Routine's branch restriction or the session's git proxy refuses it with
+   output that names the branch or ref as the reason, push no other branch,
+   since a merge of `main` is cheap to redo: hand the PR to the owner, naming
+   the refusal, so later runs skip it until the head moves. A refusal is the
+   proxy's only when the output has `[agent-proxy]` lines; GitHub's comes as
+   `remote:` text without them.
    If the head is no longer that sha, the PR is labelled `hands-off`, or the
-   push fails for any other reason (a refusal whose output names no branch or
-   ref as the reason, or has neither `[agent-proxy]` lines nor `remote:` text,
-   a host not allowed, a reset connection or a cut-off transfer included),
+   push fails for any other reason (a proxy or branch-restriction refusal whose
+   output names no branch or ref as the reason, a timeout, output with
+   neither `[agent-proxy]` lines nor `remote:` text, a host not allowed, a
+   reset connection or a cut-off transfer included),
    fix nothing: make no other push and no comment,
    leave this PR for the rest of the run, and say why in the step 7 report (if
    the hook failed only on tests that also fail on `main`, it waits for `main`).
@@ -128,7 +132,9 @@ branch, and the exact reasons and finding links:
 > else is working on it, so stop and report, with no push and no comment.
 > Otherwise `git push origin HEAD:<branch>` in the foreground with no pipe,
 > never forced: `[agent-proxy]` lines appear only after a foreground command
-> fails. If GitHub rejects the
+> fails. The pre-push hook runs the full test suite, so give the push the
+> longest foreground timeout (600000 ms), and report a push stopped by that
+> timeout as a timeout. If GitHub rejects the
 > push as non-fast-forward, the head moved after your check: stop and report,
 > with no other push, no merge or rebase, and no comment.
 > If the pre-push hook fails only on tests that also fail on `main`,
@@ -137,8 +143,8 @@ branch, and the exact reasons and finding links:
 > refusal. Any other hook failure (a flaky test, npm unreachable, a failure
 > unrelated to your change): stop and report, with no push and no comment.
 > If GitHub refuses the push for branch protection or permissions, or the
-> Routine's branch restriction or the session's git proxy refuses it, and the
-> output names the branch or ref as the reason, push the work to a new
+> Routine's branch restriction or the session's git proxy refuses it with
+> output that names the branch or ref as the reason, push the work to a new
 > `claude/pr-<N>-<first 8 of head sha>-<slug>` branch instead, so it outlives
 > this container; the sha keeps a later head's fix off an older branch. If that
 > push succeeds, post one comment whose first line is
@@ -147,10 +153,11 @@ branch, and the exact reasons and finding links:
 > redo the fix. If it is refused too, stop and report, with no comment.
 > A refusal is the proxy's only when the output has `[agent-proxy]` lines;
 > GitHub's comes as `remote:` text without them.
-> Any other failure (a refusal whose output names no branch or ref as the
-> reason, or has neither `[agent-proxy]` lines nor `remote:` text, a host not
-> allowed, a reset connection, a cut-off transfer) is not such a refusal: stop
-> and report, with no push and no comment.
+> Any other failure (a proxy or branch-restriction refusal whose output names
+> no branch or ref as the reason, a timeout, output with neither
+> `[agent-proxy]` lines nor `remote:` text, a host not allowed, a reset
+> connection, a cut-off transfer) is not such a refusal: stop and report,
+> with no push and no comment.
 > In a cloud session GraphQL is refused: resolve threads with the GitHub MCP
 > tools.
 > Reply to each finding or thread on the PR, citing the commit or the reason,
