@@ -23,7 +23,10 @@ Claude reviews and fixes pull requests on a schedule. The owner merges.
    `Claude needs Jeff at <sha>:` and waits for a reply or a push. A handoff
    that only asks whether to review again does not count.
 
-Label a PR `hands-off` to keep the pass away from it. Only PRs by the owner, and
+Sessions that open a PR keep watching it, but leave review fixes to the pass, or
+the two fix the same findings twice. Label a PR `hands-off` while working on it
+yourself, and remove the label after. It keeps the pass away, and the pass
+takes `ready-to-merge` off it, since the new commits are not reviewed. Only PRs by the owner, and
 Dependabot's, are worked on.
 
 ## Setting up the Routine
@@ -31,7 +34,23 @@ Dependabot's, are worked on.
 Create one Routine at <https://claude.ai/code/routines>:
 
 - **Repository:** `jeffcovey/today`, with unrestricted branch pushes allowed.
-  Without that, a run may push only to `claude/` branches and cannot fix others.
+  Without that, a run may push only to `claude/` branches, and a push to
+  another branch is refused by GitHub, the session's git proxy, or the
+  Routine's branch restriction. GitHub's refusal for branch protection or
+  permissions comes as `remote:` text and counts as such a refusal; a refusal
+  by the proxy or the branch restriction counts only when its output names the
+  branch or ref as the reason. An error is the proxy's only when the output has
+  `[agent-proxy]` lines, which appear only when the push runs in the
+  foreground with no pipe. The push runs with the longest foreground timeout
+  (600000 ms), since the pre-push hook runs the full test suite. A timeout,
+  output with neither `[agent-proxy]` lines nor GitHub's `remote:` text, and
+  any other proxy failure just
+  stops the run's work on that PR, with no comment and no handoff, so a lasting
+  one repeats every run and shows only in the run's report. A fix for another branch
+  then goes to a `claude/pr-<N>-<first 8 of head sha>-<slug>` branch, and
+  the PR is handed to the owner with a `Claude needs Jeff at <sha>:` comment
+  naming it, once per head. A merge of `main` refused this way is handed to the
+  owner without a branch.
 - **Setup script** for its environment: the one below
 - **Network access** that reaches GitHub and npm.
 - **Schedule:** hourly during the day, such as `23 5-20 * * *` Eastern.

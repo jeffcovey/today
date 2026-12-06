@@ -7,7 +7,9 @@ import path from 'path';
 const contextVault = fs.mkdtempSync(path.join(os.tmpdir(), 'context-cache-vault-'));
 
 // Mock config so timezone/config path are deterministic and don't read disk.
+const getConfig = jest.fn().mockReturnValue(undefined);
 jest.unstable_mockModule('../src/config.js', () => ({
+  getConfig,
   getTimezone: jest.fn().mockReturnValue('America/New_York'),
   getConfigPath: jest.fn().mockReturnValue('config.toml'),
   getFullConfig: jest.fn().mockReturnValue({}),
@@ -37,6 +39,7 @@ const {
   getCachedContext,
   setCachedContext,
   getDataContextCached,
+  getContextProfile,
 } = await import('../src/context-cache.js');
 
 function makeInstructions(entries = []) {
@@ -72,6 +75,59 @@ describe('context cache', () => {
     });
   });
 
+  describe('getContextProfile', () => {
+    test('is null without a name', () => {
+      expect(getContextProfile(null)).toBeNull();
+      expect(getContextProfile('')).toBeNull();
+    });
+
+    test('reads [context_profiles.<name>]', () => {
+      getConfig.mockReturnValueOnce({
+        now: { exclude: ['health', 'finance'], commands: { email: 'bin/email list -d 1 --unread' } },
+      });
+      expect(getContextProfile('now')).toEqual({
+        exclude: ['finance', 'health'],
+        commands: { email: 'bin/email list -d 1 --unread' },
+      });
+      expect(getConfig).toHaveBeenCalledWith('context_profiles');
+    });
+
+    test('defaults missing parts to empty', () => {
+      getConfig.mockReturnValueOnce({ bare: {} });
+      expect(getContextProfile('bare')).toEqual({ exclude: [], commands: {} });
+    });
+
+    test('throws for an unknown profile', () => {
+      getConfig.mockReturnValueOnce({ now: {} });
+      expect(() => getContextProfile('nope')).toThrow(/Unknown context profile "nope"/);
+    });
+
+    test('does not take inherited object keys for profiles', () => {
+      getConfig.mockReturnValue({ now: {} });
+      expect(() => getContextProfile('constructor')).toThrow(/Unknown context profile "constructor"/);
+      expect(() => getContextProfile('toString')).toThrow(/Unknown context profile "toString"/);
+      getConfig.mockReturnValue(undefined);
+    });
+
+    test.each([
+      ['a string exclude', { exclude: 'finance' }, /exclude must be a list/],
+      ['a non-string in exclude', { exclude: ['finance', 3] }, /exclude must be a list/],
+      ['a string commands', { commands: 'bin/email list' }, /commands must be a table/],
+      ['a list of commands', { commands: ['bin/email list'] }, /commands must be a table/],
+      ['a non-string command', { commands: { email: 25 } }, /commands must be a table/],
+      ['a command for the context type', { commands: { context: 'bin/x' } }, /can't set the "context" type/],
+      ['a misspelled type in exclude', { exclude: ['finance', 'heath'] }, /unknown plugin type "heath"/],
+      ['a misspelled type in commands', { commands: { emails: 'bin/email list' } }, /unknown plugin type "emails"/],
+      ['an empty command', { commands: { email: '' } }, /commands\.email is empty/],
+      ['a misspelled exclude key', { excludes: ['finance', 'health'] }, /unknown setting "excludes"/],
+      ['a misspelled commands key', { command: { email: 'bin/email list' } }, /unknown setting "command"/],
+      ['a blank command', { commands: { email: '   ' } }, /commands\.email is empty/],
+    ])('throws for %s rather than gathering everything', (_label, profile, message) => {
+      getConfig.mockReturnValueOnce({ now: profile });
+      expect(() => getContextProfile('now')).toThrow(message);
+    });
+  });
+
   describe('computeContextCacheKey', () => {
     const base = () => ({
       db,
@@ -100,6 +156,15 @@ describe('context cache', () => {
       const a = computeContextCacheKey(base());
       const b = computeContextCacheKey({ ...base(), dayKey: '2026-05-31' });
       expect(a).not.toBe(b);
+    });
+
+    test('changes with a context profile, and not without one', () => {
+      const plain = computeContextCacheKey(base());
+      expect(computeContextCacheKey({ ...base(), profile: null })).toBe(plain);
+      const now = computeContextCacheKey({ ...base(), profile: { exclude: ['finance'], commands: {} } });
+      expect(now).not.toBe(plain);
+      const other = computeContextCacheKey({ ...base(), profile: { exclude: ['finance'], commands: { email: 'bin/email list -d 1' } } });
+      expect(other).not.toBe(now);
     });
 
     test('changes for a historical targetDate', () => {

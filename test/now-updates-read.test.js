@@ -116,4 +116,71 @@ describe('now-updates read.js', () => {
     expect(json.metadata.updateGenerated).toBe(false);
     expect(json.metadata.reason).toBe('update produced no output');
   });
+
+  test('passes the context profile setting to bin/today with lean and model', () => {
+    writeFakeToday("echo 'All caught up.'");
+
+    const { status, json } = runRead({ context_profile: 'now', lean: true, model: 'example-model' });
+
+    expect(status).toBe(0);
+    expect(json.metadata.updateGenerated).toBe(true);
+    expect(json.message).toBeUndefined();
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    expect(args[args.indexOf('--context-profile') + 1]).toBe('now');
+    expect(args).toContain('--lean');
+    expect(args[args.indexOf('--model') + 1]).toBe('example-model');
+    expect(fs.readFileSync(path.join(tempRoot, 'vault', 'now.md'), 'utf8')).toContain('All caught up.');
+  });
+
+  test('leaves out --context-profile when none is set', () => {
+    writeFakeToday("echo 'Fake update body'");
+
+    runRead();
+
+    expect(fs.readFileSync(argsFile, 'utf8').split('\n')).not.toContain('--context-profile');
+  });
+
+  test('says why when bin/today fails, e.g. on a bad context profile', () => {
+    writeFakeToday([
+      'echo "gathering context" >&2',
+      'echo \'ERROR: Unknown context profile "now": add [context_profiles.now] to the config\' >&2',
+      'exit 1'
+    ].join('\n'));
+
+    const { status, json, stderr } = runRead({ context_profile: 'now' });
+
+    expect(status).toBe(0);
+    expect(json.metadata.updateGenerated).toBe(false);
+    expect(json.metadata.reason).toBe(
+      'update failed: ERROR: Unknown context profile "now": add [context_profiles.now] to the config'
+    );
+    // The sync shows a context plugin's message
+    expect(json.message).toMatch(/^now\.md not updated: update failed: ERROR: Unknown context profile "now"/);
+    expect(stderr).toContain('now-updates: update failed: ERROR: Unknown context profile "now"');
+    expect(fs.existsSync(path.join(tempRoot, 'vault', 'now.md'))).toBe(false);
+  });
+
+  test('reports the error, not Node.js\'s closing line, when bin/today crashes', () => {
+    writeFakeToday([
+      'echo "TypeError: profile is not iterable" >&2',
+      'echo "    at main (file:///app/bin/today:12:11)" >&2',
+      'echo "" >&2',
+      'echo "Node.js v22.0.0" >&2',
+      'exit 1'
+    ].join('\n'));
+
+    const { json } = runRead({ context_profile: 'now' });
+
+    expect(json.metadata.reason).toBe('update failed: TypeError: profile is not iterable');
+    expect(json.message).toBe('now.md not updated: update failed: TypeError: profile is not iterable');
+  });
+
+  test('names the exit status when bin/today fails without a message', () => {
+    writeFakeToday('exit 3');
+
+    const { json } = runRead({ context_profile: 'now' });
+
+    expect(json.metadata.reason).toBe('update failed: exit status 3');
+    expect(json.message).toBe('now.md not updated: update failed: exit status 3');
+  });
 });
