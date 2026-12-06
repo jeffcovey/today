@@ -464,6 +464,86 @@ describe('ynab-api read plugin', () => {
       expect(transactionUrls.every(u => u.includes('since_date='))).toBe(true);
     });
   });
+
+  describe('a cache emptied behind the delta cursor', () => {
+    const transactionUrls = () =>
+      requestedUrls().filter(u => /\/transactions\b/.test(u) && !u.includes('scheduled_'));
+
+    test('every exit is incremental, so the loader never wipes the cache', () => {
+      const noToken = spawnSync('node', [readScript], {
+        encoding: 'utf8',
+        env: { ...process.env, PROJECT_ROOT: tempRoot, SOURCE_ID: 'ynab-api/test', PLUGIN_CONFIG: '{}' }
+      });
+      expect(noToken.status).toBe(0);
+      expect(JSON.parse(noToken.stdout)).toMatchObject({ entries: [], files_processed: [], incremental: true });
+
+      const noBudgets = runReadPlugin(tempRoot, createFetchMock(tempRoot, { budgets: [] }));
+      expect(noBudgets.status).toBe(0);
+      expect(JSON.parse(noBudgets.stdout)).toMatchObject({ entries: [], files_processed: [], incremental: true });
+    });
+
+    test('records the rows a sync leaves, and a delta sync follows while they remain', () => {
+      writeState({ server_knowledge: 5, last_full_refresh: new Date().toISOString() });
+      createDbWithRows([
+        { id: rowId('a'), source: 'ynab-api/test' },
+        { id: rowId('b'), source: 'ynab-api/test' },
+        { id: rowId('scheduled:rule-1'), source: 'ynab-api/test', scheduled: true }
+      ]);
+      const mock = createFetchMock(tempRoot, { budgets: [CURRENT] });
+
+      expect(runReadPlugin(tempRoot, mock).status).toBe(0);
+      expect(JSON.parse(fs.readFileSync(statePath(), 'utf8')).budgets[CURRENT.id].cached_rows).toBe(2);
+
+      const second = runReadPlugin(tempRoot, mock);
+      expect(JSON.parse(second.stdout).metadata.budgets[0]).toMatchObject({ full_refresh: false, cache_lost: false });
+      expect(transactionUrls().every(u => u.includes('last_knowledge_of_server='))).toBe(true);
+    });
+
+    test('rows lost outside the plugin trigger a full refresh', () => {
+      writeState({ server_knowledge: 5, last_full_refresh: new Date().toISOString(), cached_rows: 3 });
+      createDbWithRows([{ id: rowId('a'), source: 'ynab-api/test' }]);
+
+      const run = runReadPlugin(tempRoot, createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('a'), tx('b'), tx('c')] }
+      }));
+
+      expect(run.status).toBe(0);
+      const out = JSON.parse(run.stdout);
+      expect(out.metadata.budgets[0]).toMatchObject({ full_refresh: true, cache_lost: true });
+      expect(out.entries).toHaveLength(3);
+      expect(transactionUrls()[0]).toMatch(/since_date=/);
+    });
+
+    test('state from before cached_rows was recorded refreshes only an empty cache', () => {
+      writeState({ server_knowledge: 5, last_full_refresh: new Date().toISOString() });
+      createDbWithRows([{ id: `ynab-finance/test:${CURRENT.id}:csv`, source: 'ynab-finance/test' }]);
+
+      const run = runReadPlugin(tempRoot, createFetchMock(tempRoot, { budgets: [CURRENT] }));
+
+      expect(JSON.parse(run.stdout).metadata.budgets[0]).toMatchObject({ full_refresh: true, cache_lost: true });
+    });
+
+    test("the plugin's own deletions do not read as a lost cache", () => {
+      writeState({ server_knowledge: 5, last_full_refresh: new Date().toISOString() });
+      createDbWithRows([
+        { id: rowId('a'), source: 'ynab-api/test' },
+        { id: rowId('b'), source: 'ynab-api/test' }
+      ]);
+      const mock = createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('b', { deleted: true })] }
+      });
+
+      runReadPlugin(tempRoot, mock);
+      expect(cachedIds()).toEqual([rowId('a')]);
+      expect(JSON.parse(fs.readFileSync(statePath(), 'utf8')).budgets[CURRENT.id].cached_rows).toBe(1);
+
+      const second = runReadPlugin(tempRoot, mock);
+      expect(JSON.parse(second.stdout).metadata.budgets[0]).toMatchObject({ full_refresh: false, cache_lost: false });
+    });
+  });
+
   describe('account balances (issue #608)', () => {
     const account = (id, name, balance, fields = {}) => ({
       id, name, type: 'checking', on_budget: true, closed: false, deleted: false,

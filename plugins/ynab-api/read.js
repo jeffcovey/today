@@ -341,15 +341,56 @@ function pruneMissingTransactions(projectRoot, sourceId, budgetId, sinceDate, li
   }
 }
 
+// How many real (non-scheduled) rows this budget has in the cache, or null when
+// the database can't be read. Opened without creating a missing database.
+function countCachedTransactions(projectRoot, sourceId, budgetId) {
+  try {
+    const Database = require('better-sqlite3');
+    const dbPath = path.join(projectRoot, '.data', 'today.db');
+    if (!fs.existsSync(dbPath)) return null;
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const escaped = `${sourceId}:${budgetId}:`.replace(/[\\%_]/g, c => `\\${c}`);
+      return db.prepare(`
+        SELECT COUNT(*) AS n FROM financial_transactions
+        WHERE source = ? AND id LIKE ? ESCAPE '\\'
+          AND IFNULL(scheduled, 0) = 0
+      `).get(sourceId, `${escaped}%`).n;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+// The delta cursor in the state file is only good while the cache still holds
+// what was synced under it. Only this plugin removes its rows, and the loader
+// only adds or replaces them, so fewer rows than the last sync left behind
+// means they were lost elsewhere (a wiped table, a restored or replaced
+// database), and a delta sync would never bring them back.
+function cacheLost(budgetState, cachedRows) {
+  if (cachedRows == null || budgetState.server_knowledge == null) return false;
+  if (budgetState.cached_rows != null) return cachedRows < budgetState.cached_rows;
+  // State written before cached_rows was recorded: only an empty cache is telling
+  return cachedRows === 0;
+}
+
 // Early exit for context-only mode — data is already in the DB cache
 if (contextOnly) {
   console.log(JSON.stringify({ entries: [], files_processed: [], incremental: true, metadata: { skipped: 'context-only' } }));
   process.exit(0);
 }
 
+// Every exit reports an incremental read (files_processed: []). Without it the
+// plugin loader treats `entries: []` as a complete sync and deletes every
+// cached row for this source, while the delta-sync cursor in the state file
+// stays put, so later syncs only fetch changes and never refill the cache.
 if (!apiToken) {
   console.log(JSON.stringify({
     entries: [],
+    files_processed: [],
+    incremental: true,
     metadata: {
       message: 'No YNAB API token configured',
       hint: 'Get a Personal Access Token from app.ynab.com/settings/developer, then run: bin/plugins configure ynab-api'
@@ -367,7 +408,7 @@ async function main() {
   try {
     allBudgets = await fetchAllBudgets();
   } catch (err) {
-    console.log(JSON.stringify({ entries: [], metadata: { error: `Failed to fetch budgets: ${err.message}` } }));
+    console.log(JSON.stringify({ entries: [], files_processed: [], incremental: true, metadata: { error: `Failed to fetch budgets: ${err.message}` } }));
     process.exit(1);
   }
 
@@ -403,8 +444,11 @@ async function main() {
       ? 'Your YNAB account has no budgets'
       : `All ${allBudgets.length} budget(s) were filtered out by budget_ids/exclude_budget_ids`;
     saveState(state);
+    // Dropped budgets' rows were removed above; nothing else may be wiped.
     console.log(JSON.stringify({
       entries: [],
+      files_processed: [],
+      incremental: true,
       metadata: {
         message: 'No YNAB budgets to sync',
         hint,
@@ -435,7 +479,15 @@ async function main() {
       console.error(`Warning: could not fetch categories for "${budget.name}": ${err.message}`);
     }
 
-    const fullRefresh = isFullRefreshDue(budgetState);
+    const cachedBefore = countCachedTransactions(projectRoot, sourceId, budget.id);
+    const cacheWasLost = cacheLost(budgetState, cachedBefore);
+    if (cacheWasLost) {
+      console.error(
+        `"${budget.name}": the cache holds ${cachedBefore} transaction(s) but the last sync left ` +
+        `${budgetState.cached_rows ?? 'some'}; running a full refresh to restore them`
+      );
+    }
+    const fullRefresh = cacheWasLost || isFullRefreshDue(budgetState);
 
     let txResult;
     try {
@@ -523,6 +575,7 @@ async function main() {
     budgetsSynced.push({
       name: budget.name,
       full_refresh: fullRefresh,
+      cache_lost: cacheWasLost,
       added,
       deleted,
       matched_import_shadows_skipped: shadowsSkipped,
@@ -543,6 +596,17 @@ async function main() {
 
   if (droppedBudgets.length > 0 && purgedRows > 0) {
     console.error(`Removed ${purgedRows} row(s), including those of ${droppedBudgets.length} excluded budget(s)`);
+  }
+
+  // Record what this sync leaves in the cache, after its own removals and
+  // before the loader's inserts (which only add), as the floor the next sync
+  // checks against.
+  for (const budget of budgets) {
+    const budgetState = state.budgets[budget.id];
+    if (!budgetState) continue;
+    const remaining = countCachedTransactions(projectRoot, sourceId, budget.id);
+    if (remaining == null) delete budgetState.cached_rows;
+    else budgetState.cached_rows = remaining;
   }
 
   saveState(state);
