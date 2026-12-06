@@ -5,6 +5,7 @@
  */
 
 import { printStatus, printInfo, printError } from '../remote-server.js';
+import { NODE_MAJOR } from '../node-runtime.js';
 
 export async function setupCommand(server, args = []) {
   console.log(`🚀 Setting up ${server.name} (${server.provider})...`);
@@ -23,7 +24,7 @@ export async function setupCommand(server, args = []) {
     console.log('');
     console.log('This will:');
     console.log('  • Update system packages');
-    console.log('  • Install Node.js 22.x');
+    console.log(`  • Install Node.js ${NODE_MAJOR}.x, or upgrade an older Node.js (setup stops if it can't)`);
     console.log('  • Install nginx, sqlite3, and other dependencies');
     console.log('  • Create deployment directories');
     console.log('  • Configure firewall');

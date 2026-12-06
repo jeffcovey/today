@@ -332,7 +332,7 @@ async function deployLocal(server) {
       console.log(`  cd ${deployPath}`);
       for (const service of enabledServices) {
         const bare = service === 'today-scheduler' ? 'scheduler' : service;
-        console.log(`  docker compose up -d ${bare}`);
+        console.log(`  docker compose up -d --build --renew-anon-volumes ${bare}`);
       }
       console.log('');
       console.log('If you are inside a devcontainer, either run this from the host shell, or');

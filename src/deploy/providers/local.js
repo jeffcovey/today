@@ -19,7 +19,7 @@
  *   responsible for its own dependencies).
  *
  * Service management maps to docker-compose:
- *   systemctl start foo   -> docker compose up -d foo
+ *   systemctl start foo   -> docker compose up -d --build --renew-anon-volumes foo
  *   systemctl stop foo    -> docker compose stop foo
  *   systemctl restart foo -> docker compose restart foo
  *   systemctl status foo  -> docker compose ps foo
@@ -170,7 +170,10 @@ export class LocalProvider extends RemoteServer {
         // Always pass --build so Dockerfile changes (new apk packages,
         // new binaries, etc.) are picked up automatically. Docker caches
         // unchanged layers, so this is fast when nothing changed.
-        cmd = `docker compose up -d --build ${svc}`;
+        // --renew-anon-volumes replaces the anonymous /app/node_modules
+        // volume with the new image's copy; otherwise native modules built
+        // for an older Node stay mounted over the rebuilt ones.
+        cmd = `docker compose up -d --build --renew-anon-volumes ${svc}`;
         break;
       case 'stop':
       case 'disable':

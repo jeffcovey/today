@@ -6,6 +6,7 @@
  */
 
 import { RemoteServer, printStatus, printInfo, printWarning } from '../remote-server.js';
+import { nodeInstallScript } from '../node-runtime.js';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -50,13 +51,7 @@ export class DigitalOceanProvider extends RemoteServer {
       apt-get update
       apt-get upgrade -y
 
-      echo "Installing Node.js 22.x..."
-      if ! command -v node &> /dev/null; then
-        curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-        apt-get install -y nodejs
-      fi
-      node --version
-      npm --version
+      ${nodeInstallScript()}
 
       echo "Installing system dependencies..."
       apt-get install -y git nginx certbot python3-certbot-nginx sqlite3 rsync jq
