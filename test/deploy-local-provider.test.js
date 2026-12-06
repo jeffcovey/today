@@ -2,7 +2,7 @@
  * Tests for the local deploy provider's checkout path
  */
 
-import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { jest, describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 
 let fullConfig = {};
 jest.unstable_mockModule('../src/config.js', () => ({
@@ -10,11 +10,28 @@ jest.unstable_mockModule('../src/config.js', () => ({
   getConfig: (key) => fullConfig[key],
 }));
 
-const { getDeployments } = await import('../src/deploy/config.js');
+const {
+  getDeployments,
+  describeDeployPath,
+  newDeploymentConfig,
+  deploymentVaultPath,
+} = await import('../src/deploy/config.js');
 const { LocalProvider } = await import('../src/deploy/providers/local.js');
 
+const IP_VAR = 'DEPLOY_DIGITALOCEAN_DROPLET_IP';
+
 describe('local deployment path', () => {
-  beforeEach(() => { fullConfig = {}; });
+  let savedIp;
+
+  beforeEach(() => {
+    fullConfig = {};
+    savedIp = process.env[IP_VAR];
+  });
+
+  afterEach(() => {
+    if (savedIp === undefined) delete process.env[IP_VAR];
+    else process.env[IP_VAR] = savedIp;
+  });
 
   test('a local deployment without deploy_path runs from the current checkout', () => {
     fullConfig = { deployments: { local: { mini: { enabled: true } } } };
@@ -30,10 +47,31 @@ describe('local deployment path', () => {
   });
 
   test('a remote deployment without deploy_path still defaults to /opt/today', () => {
-    process.env.DEPLOY_DIGITALOCEAN_DROPLET_IP = '192.0.2.1';
+    process.env[IP_VAR] = '192.0.2.1';
     fullConfig = { deployments: { digitalocean: { droplet: {} } } };
     const [deployment] = getDeployments();
     expect(deployment.deployPath).toBe('/opt/today');
-    delete process.env.DEPLOY_DIGITALOCEAN_DROPLET_IP;
+  });
+
+  test('the configure UI creates a local deployment without a deploy_path', () => {
+    expect(newDeploymentConfig('local')).toEqual({ enabled: true });
+    expect(newDeploymentConfig('digitalocean')).toEqual({ enabled: true, deploy_path: '/opt/today' });
+  });
+
+  test('an unset local deploy_path is described as this checkout, not /opt/today', () => {
+    expect(describeDeployPath('local', undefined)).toBe('(this checkout)');
+    expect(describeDeployPath('local', '/srv/today')).toBe('/srv/today');
+    expect(describeDeployPath('hetzner', undefined)).toBe('/opt/today');
+  });
+
+  test('a Unison target vault path needs a deploy_path on a local deployment', () => {
+    fullConfig = { deployments: { local: { mini: { enabled: true } } } };
+    const [local] = getDeployments();
+    expect(() => deploymentVaultPath(local)).toThrow('Deployment "local/mini" has no deploy_path');
+
+    process.env[IP_VAR] = '192.0.2.1';
+    fullConfig = { deployments: { digitalocean: { droplet: {} } } };
+    const [remote] = getDeployments();
+    expect(deploymentVaultPath(remote)).toBe('/opt/today/vault');
   });
 });

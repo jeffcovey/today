@@ -15,7 +15,7 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { listProviders } from './deploy/providers/index.js';
-import { getIpEnvVarName } from './deploy/config.js';
+import { getIpEnvVarName, describeDeployPath, newDeploymentConfig } from './deploy/config.js';
 import { getConfigPath } from './config.js';
 import {
   readConfigToml,
@@ -492,10 +492,7 @@ function DeploymentsConfigApp({ onExit, initialEdit, addNew }) {
     if (!config.deployments) config.deployments = {};
     if (!config.deployments[provider]) config.deployments[provider] = {};
 
-    config.deployments[provider][name] = {
-      enabled: true,
-      deploy_path: '/opt/today'
-    };
+    config.deployments[provider][name] = newDeploymentConfig(provider);
 
     persistConfig(config, raw);
     refreshDeployments();
@@ -687,7 +684,7 @@ function DeploymentsConfigApp({ onExit, initialEdit, addNew }) {
       { key: 'enabled', label: 'Enabled', value: selected.enabled !== false, type: 'boolean' },
       { key: 'ip', label: 'Server IP', value: selected.ip ? '••••••••' : '(not set)', type: 'encrypted', envVar: selected.envVar },
       { key: 'domain', label: 'Domain', value: selected.domain || '(not set)', type: 'text' },
-      { key: 'deploy_path', label: 'Deploy Path', value: selected.deploy_path || '/opt/today', type: 'text' },
+      { key: 'deploy_path', label: 'Deploy Path', value: describeDeployPath(selected.provider, selected.deploy_path), type: 'text' },
       { key: 'remote_vault_path', label: 'Vault Path', value: selected.remote_vault_path || 'vault', type: 'text' },
       { key: 'ssh_user', label: 'SSH User', value: selected.ssh_user || 'root', type: 'text' },
       { key: 'ssh_port', label: 'SSH Port', value: String(selected.ssh_port || 22), type: 'text' },

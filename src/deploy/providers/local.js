@@ -7,9 +7,9 @@
  * filesystem.
  *
  * Use this provider for local development setups and for configuring the
- * machine you're on (e.g. a Mac where Today runs in Docker). Each local
- * deployment is identified by its `deploy_path`, which should point at the
- * Today checkout on that machine.
+ * machine you're on (e.g. a Mac where Today runs in Docker). A local
+ * deployment runs from the Today checkout on that machine: its
+ * `deploy_path` if set, otherwise the checkout `bin/deploy` runs from.
  *
  * What this provider does NOT do, in contrast to the SSH providers:
  * - It does not rsync or git-pull code (the local checkout IS the code).

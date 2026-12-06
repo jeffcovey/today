@@ -91,6 +91,46 @@ const DEFAULT_JOBS = {
 };
 
 /**
+ * The deploy path a deployment gets when config.toml sets no deploy_path.
+ * A local deployment runs from the current checkout (see LocalProvider), so
+ * it has no fixed default and this returns null. Remote deployments default
+ * to /opt/today.
+ */
+export function defaultDeployPath(provider) {
+  return provider === 'local' ? null : '/opt/today';
+}
+
+/**
+ * Human-readable deploy path for listings and the configure UI.
+ */
+export function describeDeployPath(provider, deployPath) {
+  return deployPath || defaultDeployPath(provider) || '(this checkout)';
+}
+
+/**
+ * Settings written for a deployment newly created in the configure UI.
+ */
+export function newDeploymentConfig(provider) {
+  const config = { enabled: true };
+  const deployPath = defaultDeployPath(provider);
+  if (deployPath) config.deploy_path = deployPath;
+  return config;
+}
+
+/**
+ * The vault path on a deployment, as seen from that deployment's machine.
+ * Throws a clear error for a local deployment with no deploy_path: its
+ * checkout is only known on the machine itself.
+ */
+export function deploymentVaultPath(deployment) {
+  if (!deployment.deployPath) {
+    throw new Error(`Deployment "${deployment.provider}/${deployment.name}" has no deploy_path. ` +
+      'Set deploy_path to the Today checkout on that machine.');
+  }
+  return join(deployment.deployPath, deployment.remoteVaultPath);
+}
+
+/**
  * Parse deployment configuration from config.toml
  *
  * Config format:
@@ -147,9 +187,7 @@ export function getDeployments() {
         ip,
         enabled: deploymentConfig.enabled !== false,
         domain: deploymentConfig.domain || null,
-        // A local deployment with no deploy_path runs from the current
-        // checkout (see LocalProvider), so it gets no /opt/today default.
-        deployPath: deploymentConfig.deploy_path || (provider === 'local' ? null : '/opt/today'),
+        deployPath: deploymentConfig.deploy_path || defaultDeployPath(provider),
         remoteVaultPath: deploymentConfig.remote_vault_path || 'vault',
         sshUser: deploymentConfig.ssh_user || 'root',
         sshPort: deploymentConfig.ssh_port || 22,
@@ -234,7 +272,7 @@ export function listDeployments() {
     console.log(`${statusColor}${status}${reset} ${d.provider}/${d.name}`);
     console.log(`    Domain: ${d.domain || '(none)'}`);
     console.log(`    Server: ${d.ip || '(not configured)'}`);
-    console.log(`    Path: ${d.deployPath || '(this checkout)'}`);
+    console.log(`    Path: ${describeDeployPath(d.provider, d.deployPath)}`);
     if (!d.enabled) {
       console.log(`    Status: disabled`);
     } else if (!d.ip) {

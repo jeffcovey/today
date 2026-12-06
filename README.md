@@ -558,7 +558,6 @@ Example config.toml entry for a Mac:
 
 ```toml
 [deployments.local.macbook]
-deploy_path = "/Users/you/today"
 enabled = true
 
 [deployments.local.macbook.services]
@@ -568,6 +567,8 @@ scheduler = true
 schedule = "*/10 * * * *"
 command = "bin/plugins sync"
 ```
+
+`deploy_path` is optional for a local deployment. Without it, the deployment runs from the checkout `bin/deploy` runs from, and `bin/deploy --list` shows `(this checkout)`. Set it to point at a different Today checkout on the same machine, or when the deployment is another device's Unison target, since that device cannot know where the checkout is. A remote deployment without `deploy_path` uses `/opt/today`.
 
 Then on the Mac:
 
