@@ -82,6 +82,22 @@ describe('describeUpdateFailure', () => {
     expect(describeUpdateFailure({ status: 1, stdout: 'Partial update text\n', stderr: '' })).toBe('exit status 1');
   });
 
+  test('prefers an error line on stdout over a stderr line that names no error', () => {
+    const error = {
+      status: 1,
+      stderr: '(node:1) Warning: example\n(Use node --trace-warnings)\n',
+      stdout: 'API Error: model example-typo not found\n',
+    };
+
+    expect(describeUpdateFailure(error)).toBe('API Error: model example-typo not found');
+  });
+
+  test('does not report update text that mentions a failure as the reason', () => {
+    const stdout = '## Plan\n- Retry the failed export\n- Fix the error banner\n- Lunch\n';
+
+    expect(describeUpdateFailure({ status: 1, stdout, stderr: '' })).toBe('exit status 1');
+  });
+
   test('uses the last stderr line when none names an error', () => {
     expect(describeUpdateFailure({ status: 1, stderr: 'first\nmodel not available\n' })).toBe('model not available');
   });

@@ -22,11 +22,12 @@ export function extractMostRecentNowEntry(content) {
  * because it lands in the plugin's metadata.
  *
  * `error` is what execSync throws. Its own timeout is reported as such, not as
- * an outside kill. Otherwise the reason is taken from stderr: stack frames are
- * skipped, and the last line that names an error wins over a later line (an
- * uncaught throw prints `Error: ...` and then its stack). With no usable
- * stderr, the last error-looking line of stdout is used, and failing that the
- * signal or exit status.
+ * an outside kill. Otherwise the reason is, in order: the last stderr line
+ * that names an error (an uncaught throw prints `Error: ...` and then its
+ * stack, whose frames are skipped); the last stdout line that starts like an
+ * error report (`Error:`, `API Error:`, `ERROR:`); the last stderr line; and
+ * failing those the signal or exit status. stdout is held to the stricter test
+ * because it carries the generated update text itself.
  */
 export function describeUpdateFailure(error, timeoutMs) {
   if (error?.code === 'ETIMEDOUT') {
@@ -36,12 +37,12 @@ export function describeUpdateFailure(error, timeoutMs) {
     .split('\n')
     .map(l => l.trim())
     .filter(l => l && !/^at\s/.test(l));
-  const lastErrorLine = lines => [...lines].reverse().find(l => /error|failed/i.test(l));
+  const lastMatch = (lines, pattern) => [...lines].reverse().find(l => pattern.test(l));
   const lines = usableLines(error?.stderr);
   // bin/today passes the claude CLI's stdout on, and the CLI may print its
-  // error there; only an error-looking stdout line counts, not update text
-  const stdoutErrorLine = lines.length ? null : lastErrorLine(usableLines(error?.stdout));
-  let detail = lastErrorLine(lines) || lines[lines.length - 1] || stdoutErrorLine
+  // error there; only a line that starts like an error report counts
+  const stdoutErrorLine = lastMatch(usableLines(error?.stdout), /^(?:API Error|Error|ERROR)(?: \[[^\]]+\])?:/);
+  let detail = lastMatch(lines, /error|failed/i) || stdoutErrorLine || lines[lines.length - 1]
     || (error?.signal ? `killed by ${error.signal}` : `exit status ${error?.status ?? 'unknown'}`);
   if (detail.length > 200) detail = detail.slice(0, 197) + '...';
   return detail;
