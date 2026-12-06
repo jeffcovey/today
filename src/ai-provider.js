@@ -684,13 +684,32 @@ export async function streamCompletion(options) {
 }
 
 /**
+ * Provider and model for one feature, from [ai.features.<feature>] when set,
+ * so a feature can keep its own provider when [ai] points elsewhere (e.g.
+ * plans stay on Claude while simple calls go to a local Ollama). Spread the
+ * result into createCompletion/streamCompletion options and pass it to
+ * isAIAvailable; it is {} when the feature has no override.
+ * @param {string} feature - e.g. 'plans', 'tasks'
+ * @returns {{provider?: string, model?: string}}
+ */
+export function getFeatureAIOptions(feature) {
+  const featureConfig = getFullConfig().ai?.features?.[feature] || {};
+  const options = {};
+  if (featureConfig.provider) options.provider = featureConfig.provider;
+  if (featureConfig.model) options.model = featureConfig.model;
+  return options;
+}
+
+/**
  * Check if the configured AI provider is available
+ * @param {Object} [options]
+ * @param {string} [options.provider] - Provider to check (overrides config)
  * @returns {Promise<boolean>}
  */
-export async function isAIAvailable() {
+export async function isAIAvailable(options = {}) {
   const config = getFullConfig();
   const aiConfig = config.ai || {};
-  const providerName = aiConfig.provider || 'anthropic';
+  const providerName = options.provider || aiConfig.provider || 'anthropic';
 
   try {
     switch (providerName) {

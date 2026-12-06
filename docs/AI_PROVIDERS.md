@@ -247,6 +247,33 @@ interactive_provider = "anthropic"
 interactive_model = "sonnet"
 ```
 
+### Per-feature providers
+
+A feature can keep its own provider when `[ai]` points elsewhere. Useful when
+background calls go to a small local model but some features need a stronger
+one:
+
+```toml
+[ai]
+provider = "ollama"
+model = "qwen2.5:7b"
+
+# Plan summaries, suggestions, themes and goals stay on Claude
+[ai.features.plans]
+provider = "anthropic"
+# model = "sonnet"   # optional; the provider's default otherwise
+```
+
+Features that read `[ai.features.<name>]`:
+
+| Feature | What it covers |
+|---------|----------------|
+| `plans` | Daily summaries, tomorrow's suggestions, themes and goals, period summaries (markdown-plans) |
+| `tasks` | Stage and priority tagging of vault tasks (markdown-tasks `auto_classify_stages`, `auto_add_priority`) |
+
+Everything else (email filing, topic tagging, natural-language search, the
+vault chat panel, commit messages) uses `[ai]`.
+
 ---
 
 ## Troubleshooting

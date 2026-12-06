@@ -14,6 +14,7 @@ const {
   getInteractiveProviderName,
   getInteractiveModel,
   getConfiguredModelName,
+  getFeatureAIOptions,
   checkProviderBinarySync,
 } = await import('../src/ai-provider.js');
 
@@ -157,6 +158,35 @@ describe('AI Provider (Vercel AI SDK)', () => {
     });
   });
 
+  describe('getFeatureAIOptions', () => {
+    test('is empty when the feature has no override', () => {
+      getFullConfig.mockReturnValue({ ai: { provider: 'ollama', model: 'qwen2.5:7b' } });
+
+      expect(getFeatureAIOptions('plans')).toEqual({});
+    });
+
+    test("returns the feature's own provider and model", () => {
+      getFullConfig.mockReturnValue({
+        ai: {
+          provider: 'ollama',
+          model: 'qwen2.5:7b',
+          features: { plans: { provider: 'anthropic', model: 'sonnet' } },
+        },
+      });
+
+      expect(getFeatureAIOptions('plans')).toEqual({ provider: 'anthropic', model: 'sonnet' });
+      expect(getFeatureAIOptions('tasks')).toEqual({});
+    });
+
+    test('leaves out a model the feature does not set', () => {
+      getFullConfig.mockReturnValue({
+        ai: { provider: 'ollama', features: { plans: { provider: 'anthropic' } } },
+      });
+
+      expect(getFeatureAIOptions('plans')).toEqual({ provider: 'anthropic' });
+    });
+  });
+
   describe('isAIAvailable', () => {
     test('anthropic-api: returns true when API key is set via TODAY_ANTHROPIC_KEY', async () => {
       process.env.TODAY_ANTHROPIC_KEY = 'test-key';
@@ -170,6 +200,14 @@ describe('AI Provider (Vercel AI SDK)', () => {
       getFullConfig.mockReturnValue({ ai: { provider: 'anthropic-api' } });
 
       expect(await isAIAvailable()).toBe(true);
+    });
+
+    test('checks the provider it is given, not [ai]', async () => {
+      process.env.TODAY_ANTHROPIC_KEY = 'test-key';
+      getFullConfig.mockReturnValue({ ai: { provider: 'openai' } });
+
+      expect(await isAIAvailable()).toBe(false);
+      expect(await isAIAvailable({ provider: 'anthropic-api' })).toBe(true);
     });
 
     test('anthropic-api: returns false when no API key is set', async () => {

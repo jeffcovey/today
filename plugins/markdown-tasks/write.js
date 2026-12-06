@@ -12,8 +12,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
+import { createCompletion, getFeatureAIOptions, isAIAvailable } from '../../src/ai-provider.js';
 import {
   buildLedger,
   compareTaskLines,
@@ -493,16 +493,10 @@ try {
       process.exit(0);
     }
 
-    // Check if Claude CLI is available for AI classification
-    let claudeAvailable = false;
-    if (useAI) {
-      try {
-        execSync('which claude', { encoding: 'utf8' });
-        claudeAvailable = true;
-      } catch {
-        // Claude not available, fall back to keyword matching
-      }
-    }
+    // The background AI provider ([ai], or [ai.features.tasks]); keyword
+    // matching when it isn't available
+    const taskAI = getFeatureAIOptions('tasks');
+    const aiAvailable = useAI && await isAIAvailable(taskAI);
 
     // Group tasks by file
     const tasksByFile = new Map();
@@ -537,7 +531,7 @@ try {
 
       if (tasksToClassify.length === 0) continue;
 
-      if (claudeAvailable) {
+      if (aiAvailable) {
         // AI-powered classification in batches
         for (let i = 0; i < tasksToClassify.length; i += BATCH_SIZE) {
           const batch = tasksToClassify.slice(i, Math.min(i + BATCH_SIZE, tasksToClassify.length));
@@ -556,11 +550,11 @@ Tasks:
 ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 2)}`;
 
           try {
-            const result = execSync(`claude --print '${prompt.replace(/'/g, "'\\''")}'`, {
-              encoding: 'utf8',
-              maxBuffer: 1024 * 1024 * 10,
-              timeout: 60000
-            });
+            const result = (await createCompletion({
+              ...taskAI,
+              messages: [{ role: 'user', content: prompt }],
+              maxTokens: 2000,
+            })) || '';
 
             const jsonMatch = result.match(/\[[\s\S]*\]/);
             if (jsonMatch) {
@@ -649,7 +643,7 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       classified: totalClassified,
       files_modified: filesModified,
       files_skipped_due_to_conflict: filesSkippedDueToConflict,
-      used_ai: claudeAvailable,
+      used_ai: aiAvailable,
       needs_sync: filesModified.length > 0
     }));
 
@@ -740,16 +734,10 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       process.exit(0);
     }
 
-    // Check if Claude CLI is available
-    let claudeAvailable = false;
-    if (useAI) {
-      try {
-        execSync('which claude', { encoding: 'utf8', stdio: 'pipe' });
-        claudeAvailable = true;
-      } catch {
-        // Claude not available, will use keyword fallback
-      }
-    }
+    // The background AI provider ([ai], or [ai.features.tasks]); keyword
+    // matching when it isn't available
+    const taskAI = getFeatureAIOptions('tasks');
+    const aiAvailable = useAI && await isAIAvailable(taskAI);
 
     // Group tasks by file
     const tasksByFile = new Map();
@@ -792,7 +780,7 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
 
       if (tasksToClassify.length === 0) continue;
 
-      if (claudeAvailable) {
+      if (aiAvailable) {
         // AI-powered priority assignment
         const BATCH_SIZE = 20;
 
@@ -815,11 +803,11 @@ Tasks:
 ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 2)}`;
 
           try {
-            const result = execSync(`claude --print '${prompt.replace(/'/g, "'\\''")}'`, {
-              encoding: 'utf8',
-              maxBuffer: 1024 * 1024 * 10,
-              timeout: 60000
-            });
+            const result = (await createCompletion({
+              ...taskAI,
+              messages: [{ role: 'user', content: prompt }],
+              maxTokens: 2000,
+            })) || '';
 
             const jsonMatch = result.match(/\[[\s\S]*\]/);
             if (jsonMatch) {
@@ -893,7 +881,7 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       prioritized: totalPrioritized,
       files_modified: filesModified,
       files_skipped_due_to_conflict: filesSkippedDueToConflict,
-      used_ai: claudeAvailable,
+      used_ai: aiAvailable,
       needs_sync: filesModified.length > 0
     }));
 
