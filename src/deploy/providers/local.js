@@ -68,7 +68,8 @@ export class LocalProvider extends RemoteServer {
   /** Local deployments skip the SSH-key/IP checks. */
   validate() {
     if (!fs.existsSync(this.deployPath)) {
-      printWarning(`Deploy path does not exist: ${this.deployPath}`);
+      printWarning(`Deploy path does not exist: ${this.deployPath}. ` +
+        'Set deploy_path to the Today checkout on this machine, or remove it to use the current checkout.');
       return false;
     }
     return true;
