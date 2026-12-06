@@ -33,6 +33,9 @@ const trashRetentionDays = parseInt(config.trash_retention_days || '7', 10);
 // (use ?? so an explicit 0 is honored — 0 disables the respective behavior).
 const dedupWindowSeconds = Number(config.dedup_window_seconds ?? 30);
 const maxUnpairedStartAgeHours = Number(config.max_unpaired_start_age_hours ?? 48);
+// Starting a new activity ends the one before it, as long as that makes a
+// session no longer than this. 0 turns implicit endings off.
+const maxImplicitSessionHours = Number(config.max_implicit_session_hours ?? 4);
 
 // Resolve paths relative to project root
 const inboxDir = path.join(PROJECT_ROOT, inboxDirectory);
@@ -495,6 +498,41 @@ function addSessionsToTimeLog(sessions) {
 }
 
 /**
+ * Compare activity names, ignoring #tags (added to the log after the fact)
+ * and surrounding whitespace.
+ */
+function sameActivity(a, b) {
+  const normalize = text => (text || '').replace(/#[\w/-]+/g, '').trim();
+  return normalize(a) === normalize(b);
+}
+
+/**
+ * Read logged sessions from the monthly logs covering the given times (and
+ * the current month), sorted by start.
+ */
+function readLoggedSessions(times) {
+  const months = new Set();
+  for (const time of [...times, new Date()]) {
+    months.add(`${time.getFullYear()}-${String(time.getMonth() + 1).padStart(2, '0')}`);
+  }
+
+  const sessions = [];
+  for (const month of months) {
+    const logFile = path.join(PROJECT_ROOT, `vault/logs/time-tracking/${month}.md`);
+    if (!fs.existsSync(logFile)) continue;
+    for (const line of fs.readFileSync(logFile, 'utf-8').split('\n')) {
+      if (!line.trim()) continue;
+      const [startTimestamp, endTimestamp, description] = line.split('|');
+      const start = new Date(startTimestamp);
+      const end = new Date(endTimestamp);
+      if (isNaN(start.getTime()) || isNaN(end.getTime())) continue;
+      sessions.push({ start, end, startTimestamp, description: description || '' });
+    }
+  }
+  return sessions.sort((x, y) => x.start - y.start);
+}
+
+/**
  * Process time tracking markers - collect, collapse duplicates, create sessions
  */
 function processTimeTrackingMarkers(files) {
@@ -582,72 +620,104 @@ function processTimeTrackingMarkers(files) {
   // Sort collapsed markers by timestamp
   collapsedMarkers.sort((a, b) => a.parsedTime - b.parsedTime);
 
-  // Pair starts and stops chronologically
-  const sessions = [];
-  const startStack = [];
-  const usedMarkers = new Set(); // Track which markers were used in sessions
+  const usedMarkers = new Set(); // Markers to trash at the end of this run
 
   // Collapsed-away duplicate copies are redundant; trash them with the rest.
   for (const filePath of duplicateMarkerFiles) {
     usedMarkers.add(filePath);
   }
 
+  // Sessions already in the log: earlier runs paired them, and their marker
+  // files are gone. They bound how long an unpaired Start can have run.
+  const loggedSessions = readLoggedSessions(collapsedMarkers.map(m => m.parsedTime));
+
+  // A Start that repeats a logged session's start (a late copy from another
+  // device), or falls inside one, can't be a new activity: drop it.
   for (const marker of collapsedMarkers) {
-    if (marker.action === 'Start') {
-      startStack.push(marker);
-    } else if (marker.action === 'Stop' && startStack.length > 0) {
-      const startMarker = startStack.pop();
-
-      sessions.push({
-        startTime: startMarker.timestamp,
-        endTime: marker.timestamp,
-        description: startMarker.description
-      });
-
-      // Mark both markers as used
-      usedMarkers.add(startMarker.filePath);
+    if (marker.action !== 'Start') continue;
+    const superseded = loggedSessions.some(session =>
+      Math.abs(marker.parsedTime - session.start) / 1000 <= dedupWindowSeconds ||
+      (marker.parsedTime >= session.start && marker.parsedTime < session.end)
+    );
+    if (superseded) {
       usedMarkers.add(marker.filePath);
     }
   }
+
+  // Pair markers chronologically, one timer at a time. A Stop ends the open
+  // Start. A Start for a different activity also ends it: switching timers in
+  // the Shortcut sends no Stop for the one being left, so without this the
+  // earlier Start never pairs and its time is lost.
+  const sessions = [];
+  let open = null;
+
+  // End the open Start at `until` (a marker time, or Infinity when no later
+  // marker exists), or earlier if a logged session began first.
+  function closeOpen(until, untilTimestamp) {
+    const nextLogged = loggedSessions.find(session => session.start > open.parsedTime);
+    let end = until;
+    let endTimestamp = untilTimestamp;
+    if (nextLogged && nextLogged.start < until) {
+      end = nextLogged.start;
+      endTimestamp = nextLogged.startTimestamp;
+    }
+    if (end === Infinity) return; // Still running: wait for a Stop or a switch.
+
+    if (maxImplicitSessionHours > 0 &&
+        end - open.parsedTime <= maxImplicitSessionHours * 60 * 60 * 1000) {
+      sessions.push({
+        startTime: open.timestamp,
+        endTime: endTimestamp,
+        description: open.description
+      });
+      usedMarkers.add(open.filePath);
+    }
+    // Too long to trust (or implicit endings are off): leave the Start for
+    // the unpaired-Start aging below.
+    open = null;
+  }
+
+  // A later Start of the open activity only repeats it if nothing else ran
+  // in between and the open one could still be running.
+  function isRepeatStart(earlier, later) {
+    return maxImplicitSessionHours > 0 &&
+      sameActivity(earlier.description, later.description) &&
+      later.parsedTime - earlier.parsedTime <= maxImplicitSessionHours * 60 * 60 * 1000 &&
+      !loggedSessions.some(session =>
+        session.start > earlier.parsedTime && session.start < later.parsedTime);
+  }
+
+  for (const marker of collapsedMarkers) {
+    if (usedMarkers.has(marker.filePath)) continue;
+
+    if (marker.action === 'Start') {
+      if (open && isRepeatStart(open, marker)) {
+        // The same activity started again (often a second device, past the
+        // dedup window): the earlier Start stands.
+        usedMarkers.add(marker.filePath);
+        continue;
+      }
+      if (open) closeOpen(marker.parsedTime, marker.timestamp);
+      open = marker;
+    } else if (marker.action === 'Stop' && open) {
+      sessions.push({
+        startTime: open.timestamp,
+        endTime: marker.timestamp,
+        description: open.description
+      });
+      usedMarkers.add(open.filePath);
+      usedMarkers.add(marker.filePath);
+      open = null;
+    }
+  }
+  // The last Start may already be bounded by a session logged in an earlier run.
+  if (open) closeOpen(Infinity, null);
 
   // Add sessions to time tracking log
   if (sessions.length > 0) {
     const { conflict } = addSessionsToTimeLog(sessions);
     if (conflict) {
       return { processed: 0, sessions: 0, conflict: true };
-    }
-  }
-
-  // Check for Start markers that match existing sessions in the log
-  const currentDate = new Date();
-  const year = currentDate.getFullYear();
-  const month = String(currentDate.getMonth() + 1).padStart(2, '0');
-  const logFile = path.join(PROJECT_ROOT, `vault/logs/time-tracking/${year}-${month}.md`);
-
-  let existingSessions = [];
-  if (fs.existsSync(logFile)) {
-    const logContent = fs.readFileSync(logFile, 'utf-8');
-    existingSessions = logContent.trim().split('\n')
-      .filter(line => line.trim())
-      .map(line => {
-        const [startTime, endTime, description] = line.split('|');
-        return { startTime: new Date(startTime), endTime: new Date(endTime) };
-      });
-  }
-
-  // Mark duplicate Start markers (Start markers that match existing logged sessions)
-  for (const marker of collapsedMarkers) {
-    if (marker.action === 'Start' && !usedMarkers.has(marker.filePath)) {
-      // Check if this Start marker matches an existing session (same window we
-      // use to collapse multi-device duplicates).
-      const matchesExisting = existingSessions.some(session => {
-        const timeDiff = Math.abs(marker.parsedTime - session.startTime) / 1000;
-        return timeDiff <= dedupWindowSeconds;
-      });
-
-      if (matchesExisting) {
-        usedMarkers.add(marker.filePath); // Mark for deletion as duplicate
-      }
     }
   }
 

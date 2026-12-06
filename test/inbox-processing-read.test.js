@@ -131,6 +131,148 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(remainingMarkers()).toHaveLength(1); // still waiting for its Stop
   });
 
+  function writeLog(lines) {
+    const logDir = path.join(tempRoot, 'vault', 'logs', 'time-tracking');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(path.join(logDir, logFileNameForNow()), lines.join('\n') + '\n');
+  }
+
+  test('switching to a new activity ends the previous one at the switch', () => {
+    const music = isoAgo(3600);
+    const admin = isoAgo(2400);
+    const stop = isoAgo(600);
+    marker('Start', music, 'Making music');
+    marker('Start', admin, 'Personal Admin');
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(2);
+    expect(readLogLines()).toEqual([
+      `${music}|${admin}|Making music`,
+      `${admin}|${stop}|Personal Admin`
+    ]);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('a chain of switches logs each activity and keeps the last one running', () => {
+    const a = isoAgo(3000);
+    const b = isoAgo(2700);
+    const c = isoAgo(2400);
+    marker('Start', a, 'Accounting');
+    marker('Start', b, 'Sysadmin');
+    marker('Start', c, 'Personal Admin');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(2);
+    expect(readLogLines()).toEqual([`${a}|${b}|Accounting`, `${b}|${c}|Sysadmin`]);
+    expect(remainingMarkers()).toHaveLength(1); // Personal Admin awaits its Stop
+  });
+
+  test('the same activity started again (past the dedup window) keeps the earlier start', () => {
+    const first = isoAgo(1800);
+    marker('Start', first, 'Health & Fitness');
+    marker('Start', isoAgo(1751), 'Health & Fitness'); // 49s later, another device
+    const stop = isoAgo(600);
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()).toEqual([`${first}|${stop}|Health & Fitness`]);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('a session logged in an earlier run ends a leftover Start', () => {
+    const cleaning = isoAgo(7200);
+    const exStart = isoAgo(5400);
+    const exEnd = isoAgo(4800);
+    writeLog([`${exStart}|${exEnd}|Exercise #topic/fitness`]);
+    marker('Start', cleaning, 'House Cleaning');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()).toEqual([
+      `${cleaning}|${exStart}|House Cleaning`,
+      `${exStart}|${exEnd}|Exercise #topic/fitness`
+    ]);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('a leftover Start just before a logged session of the same activity fills the gap', () => {
+    const zStart = isoAgo(3000);
+    const zEnd = isoAgo(600);
+    writeLog([`${zStart}|${zEnd}|Zazen #topic/meditation_mindfulness`]);
+    const early = isoAgo(3240); // 4 min earlier, on the other device
+    marker('Start', early, 'Zazen');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()[0]).toBe(`${early}|${zStart}|Zazen`);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('the same activity started again after other logged work is a new session', () => {
+    const first = isoAgo(7200);
+    const exStart = isoAgo(6000);
+    const exEnd = isoAgo(5400);
+    writeLog([`${exStart}|${exEnd}|Exercise`]);
+    marker('Start', first, 'Content');
+    const again = isoAgo(4800);
+    marker('Start', again, 'Content');
+    const stop = isoAgo(3600);
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(2);
+    expect(readLogLines()).toEqual([
+      `${first}|${exStart}|Content`,
+      `${exStart}|${exEnd}|Exercise`,
+      `${again}|${stop}|Content`
+    ]);
+  });
+
+  test('a Start inside a logged session is dropped', () => {
+    const start = isoAgo(3600);
+    const end = isoAgo(600);
+    writeLog([`${start}|${end}|Accounting`]);
+    marker('Start', isoAgo(3500), 'Accounting');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(0);
+    expect(readLogLines()).toHaveLength(1);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('does not end an activity implicitly past max_implicit_session_hours', () => {
+    marker('Start', isoAgo(10 * 3600), 'Reading');
+    const next = isoAgo(3600);
+    marker('Start', next, 'Exercise'); // 9h later
+
+    const result = runReadPlugin(tempRoot, { max_implicit_session_hours: 4 });
+
+    expect(result.timeTrackingSessions).toBe(0);
+    expect(readLogLines()).toHaveLength(0);
+    expect(remainingMarkers()).toHaveLength(2); // Reading left to age out
+  });
+
+  test('max_implicit_session_hours = 0 keeps the old Start/Stop-only pairing', () => {
+    marker('Start', isoAgo(3600), 'Making music');
+    marker('Start', isoAgo(2400), 'Personal Admin');
+    marker('Stop', isoAgo(600), '');
+
+    const result = runReadPlugin(tempRoot, { max_implicit_session_hours: 0 });
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()[0]).toMatch(/\|Personal Admin$/);
+    expect(remainingMarkers()).toHaveLength(1);
+  });
+
   test('trashes an orphaned Stop with no matching Start', () => {
     marker('Stop', isoAgo(0), 'Reading');
 
