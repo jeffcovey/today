@@ -14,7 +14,9 @@ const {
   getInteractiveProviderName,
   getInteractiveModel,
   getConfiguredModelName,
+  getFeatureAIOptions,
   checkProviderBinarySync,
+  getOllamaRootURL,
 } = await import('../src/ai-provider.js');
 
 const { existsSync } = await import('fs');
@@ -157,6 +159,97 @@ describe('AI Provider (Vercel AI SDK)', () => {
     });
   });
 
+  describe('getFeatureAIOptions', () => {
+    test('is empty when the feature has no override', () => {
+      getFullConfig.mockReturnValue({ ai: { provider: 'ollama', model: 'qwen2.5:7b' } });
+
+      expect(getFeatureAIOptions('plans')).toEqual({});
+    });
+
+    test("returns the feature's own provider and model", () => {
+      getFullConfig.mockReturnValue({
+        ai: {
+          provider: 'ollama',
+          model: 'qwen2.5:7b',
+          features: { plans: { provider: 'anthropic', model: 'sonnet' } },
+        },
+      });
+
+      expect(getFeatureAIOptions('plans')).toEqual({ provider: 'anthropic', model: 'sonnet' });
+      expect(getFeatureAIOptions('tasks')).toEqual({});
+    });
+
+    test('warns when a model without a provider does not suit the [ai] provider', () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        getFullConfig.mockReturnValue({
+          ai: { provider: 'ollama', features: { mismatchfeature: { model: 'sonnet' } } },
+        });
+
+        expect(getFeatureAIOptions('mismatchfeature')).toEqual({ model: 'sonnet' });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toMatch(/mismatchfeature.*sonnet.*ollama.*llama3\.2/);
+
+        // Once per feature, not on every call
+        getFeatureAIOptions('mismatchfeature');
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('does not warn when the model suits the provider or a provider is set', () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        getFullConfig.mockReturnValue({
+          ai: {
+            provider: 'ollama',
+            features: {
+              matchfeature: { model: 'qwen2.5:7b' },
+              ownprovider: { provider: 'anthropic', model: 'sonnet' },
+            },
+          },
+        });
+
+        getFeatureAIOptions('matchfeature');
+        getFeatureAIOptions('ownprovider');
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('leaves out a model the feature does not set', () => {
+      getFullConfig.mockReturnValue({
+        ai: { provider: 'ollama', features: { plans: { provider: 'anthropic' } } },
+      });
+
+      expect(getFeatureAIOptions('plans')).toEqual({ provider: 'anthropic' });
+    });
+  });
+
+  describe('getOllamaRootURL', () => {
+    test.each([
+      'http://ollama.example:11434',
+      'http://ollama.example:11434/',
+      'http://ollama.example:11434/api',
+      'http://ollama.example:11434/api/',
+    ])('reads %s as the server root', (url) => {
+      expect(getOllamaRootURL({ ollama: { base_url: url } })).toBe('http://ollama.example:11434');
+    });
+
+    test('accepts baseURL as well as base_url', () => {
+      expect(getOllamaRootURL({ ollama: { baseURL: 'http://ollama.example:11434/api' } }))
+        .toBe('http://ollama.example:11434');
+    });
+
+    test('falls back to OLLAMA_BASE_URL, then localhost', () => {
+      expect(getOllamaRootURL({})).toBe('http://localhost:11434');
+      process.env.OLLAMA_BASE_URL = 'http://ollama.example:11434/';
+      expect(getOllamaRootURL()).toBe('http://ollama.example:11434');
+    });
+  });
+
   describe('isAIAvailable', () => {
     test('anthropic-api: returns true when API key is set via TODAY_ANTHROPIC_KEY', async () => {
       process.env.TODAY_ANTHROPIC_KEY = 'test-key';
@@ -170,6 +263,14 @@ describe('AI Provider (Vercel AI SDK)', () => {
       getFullConfig.mockReturnValue({ ai: { provider: 'anthropic-api' } });
 
       expect(await isAIAvailable()).toBe(true);
+    });
+
+    test('checks the provider it is given, not [ai]', async () => {
+      process.env.TODAY_ANTHROPIC_KEY = 'test-key';
+      getFullConfig.mockReturnValue({ ai: { provider: 'openai' } });
+
+      expect(await isAIAvailable()).toBe(false);
+      expect(await isAIAvailable({ provider: 'anthropic-api' })).toBe(true);
     });
 
     test('anthropic-api: returns false when no API key is set', async () => {

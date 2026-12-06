@@ -134,10 +134,11 @@ process.exit(result.status ?? 1);
 
 /**
  * Run bin/today against a fake `claude` CLI that records its arguments and
- * whether TODAY_MODEL reached it. The config sets interactive_model to
- * "config-model" so a test can tell the override from the default.
- * `claudeBody` is the fake CLI's code after it records; the default prints a
- * reply and exits 0.
+ * whether TODAY_MODEL and TODAY_LEAN reached it, so a test can see what a
+ * session's children (and any bin/today they run) would inherit. The config
+ * sets interactive_model to "config-model" so a test can tell the override
+ * from the default. `claudeBody` is the fake CLI's code after it records; the
+ * default prints a reply and exits 0.
  */
 function withFakeClaude(callback, claudeBody = "console.log('fake reply');") {
   const dir = mkdtempSync(path.join(tmpdir(), 'today-fake-claude-'));
@@ -158,6 +159,7 @@ function withFakeClaude(callback, claudeBody = "console.log('fake reply');") {
 require('fs').writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({
   args: process.argv.slice(2),
   todayModel: process.env.TODAY_MODEL ?? null,
+  todayLean: process.env.TODAY_LEAN ?? null,
 }));
 ${claudeBody}
 `);
@@ -167,15 +169,18 @@ ${claudeBody}
     PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
     TODAY_CONFIG: configPath,
     USE_BUILTIN_REPL: '',
+    // Blank, so a TODAY_LEAN in the developer's environment cannot leak in
+    TODAY_LEAN: '',
   };
   const readRecord = () => JSON.parse(readFileSync(recordPath, 'utf8'));
   const modelArg = record => {
     const i = record.args.indexOf('--model');
     return i === -1 ? null : record.args[i + 1];
   };
+  const isLean = record => record.args.includes('--strict-mcp-config');
 
   try {
-    return callback({ env, readRecord, modelArg });
+    return callback({ env, readRecord, modelArg, isLean });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -212,6 +217,12 @@ describe('bin/today CLI', () => {
       expect(result.stdout).toContain('--model');
     });
 
+    test('should show --lean option', () => {
+      const result = runToday('--help');
+
+      expect(result.stdout).toContain('--lean');
+    });
+
     test('-h should also show help', () => {
       const result = runToday('-h');
 
@@ -221,6 +232,59 @@ describe('bin/today CLI', () => {
   });
 
   // Note: init command is currently disabled, pending migration to plugin system
+  describe('--lean', () => {
+    const run = (args, env) => runToday(`--skip-update-check ${args}`, { env });
+
+    test('starts claude lean without exporting TODAY_LEAN to children', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--lean --non-interactive --no-sync --quiet "hello"', env);
+
+        expect(result.exitCode).toBe(0);
+        const record = readRecord();
+        expect(isLean(record)).toBe(true);
+        expect(record.args).toEqual(expect.arrayContaining(['--tools', 'Bash,Read']));
+        // A bin/today the session (or plugin sync) runs must not inherit lean mode
+        expect(record.todayLean || null).toBeNull();
+      });
+    });
+
+    test('runs with the full tool set without --lean', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--non-interactive --no-sync --quiet "hello"', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(false);
+      });
+    });
+
+    test('an inherited TODAY_LEAN does not make a run lean', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--non-interactive --no-sync --quiet "hello"', { ...env, TODAY_LEAN: '1' });
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(false);
+      });
+    });
+
+    test('applies to the now subcommand when given before it', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--lean --quiet now --non-interactive --no-sync', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(true);
+      });
+    });
+
+    test('is accepted by the now subcommand', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--quiet now --non-interactive --no-sync --lean', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(true);
+      });
+    });
+  });
+
   describe('--model', () => {
     const run = (args, env) => runToday(`--skip-update-check ${args}`, { env });
 

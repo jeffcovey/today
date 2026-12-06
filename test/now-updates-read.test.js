@@ -66,6 +66,18 @@ describe('now-updates read.js', () => {
     expect(fs.readFileSync(path.join(tempRoot, 'vault', 'now.md'), 'utf8')).toContain('Fake update body');
   });
 
+  test('passes the lean and model settings to bin/today together', () => {
+    writeFakeToday("echo 'Fake update body'");
+
+    const { status, json } = runRead({ model: 'example-model', lean: true });
+
+    expect(status).toBe(0);
+    expect(json.metadata.updateGenerated).toBe(true);
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    expect(args).toContain('--lean');
+    expect(args[args.indexOf('--model') + 1]).toBe('example-model');
+  });
+
   test('records why the update failed instead of dropping the error', () => {
     writeFakeToday("echo 'Error: unknown model example-typo' >&2\nexit 1");
 

@@ -32,6 +32,8 @@ const updateInstructions = (config.instructions || '').trim();
 const userAiInstructions = (config.ai_instructions || '').trim();
 // Model for each update's session; empty uses [ai] interactive_model / the CLI default
 const updateModel = (config.model || '').trim();
+// Run each update's session with a minimal tool set (bin/today --lean)
+const leanSession = config.lean === true;
 
 // How long one update may run before it is abandoned
 const UPDATE_TIMEOUT_MS = 180000;
@@ -192,7 +194,7 @@ function generateUpdate(now) {
     // Call bin/today with instructions, just like --focus does
     // Options must come before the request due to passThroughOptions()
     const output = execSync(
-      `bin/today --non-interactive --no-sync --quiet${updateModel ? ` --model ${shellQuote(updateModel)}` : ''} "${fullRequest.replace(/"/g, '\\"')}"`,
+      `bin/today --non-interactive --no-sync --quiet${leanSession ? ' --lean' : ''}${updateModel ? ` --model ${shellQuote(updateModel)}` : ''} "${fullRequest.replace(/"/g, '\\"')}"`,
       {
         cwd: projectRoot,
         encoding: 'utf8',
