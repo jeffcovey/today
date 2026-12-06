@@ -211,6 +211,12 @@ describe('bin/today CLI', () => {
       expect(result.stdout).toContain('--no-sync');
     });
 
+    test('should show --context-profile option', () => {
+      const result = runToday('--help');
+
+      expect(result.stdout).toContain('--context-profile');
+    });
+
     test('should show --model option', () => {
       const result = runToday('--help');
 
@@ -228,6 +234,46 @@ describe('bin/today CLI', () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('AI-powered daily review and planning tool');
+    });
+  });
+
+  describe('--context-profile', () => {
+    let configDir;
+    let env;
+
+    beforeEach(() => {
+      configDir = mkdtempSync(path.join(tmpdir(), 'today-profile-'));
+      const configPath = path.join(configDir, 'config.toml');
+      writeFileSync(configPath, '[context_profiles.narrow]\nexclude = ["finance"]\n');
+      env = { TODAY_CONFIG: configPath };
+    });
+
+    afterEach(() => {
+      rmSync(configDir, { recursive: true, force: true });
+    });
+
+    test('applies to dry-run, so an unknown name is an error there', () => {
+      const result = runToday('--context-profile no-such-profile dry-run', { env });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Unknown context profile "no-such-profile"');
+    });
+
+    test('rejects an unknown name before syncing', () => {
+      const result = runToday('--context-profile no-such-profile --non-interactive hello', { env });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Unknown context profile "no-such-profile"');
+      expect(result.stdout).not.toContain('Syncing data sources');
+    });
+
+    test('is not read from an inherited environment variable', () => {
+      // A parent bin/today must not narrow the context of the bin/today that
+      // plugin sync (now-updates) starts with its own setting.
+      const result = runToday('dry-run', { env: { ...env, TODAY_CONTEXT_PROFILE: 'no-such-profile' } });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr || '').not.toContain('Unknown context profile');
     });
   });
 

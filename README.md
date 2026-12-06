@@ -134,6 +134,39 @@ bin/today --focus --non-interactive  # Automated preset run
 
 ---
 
+## Context Profiles
+
+Every session gets context from every enabled plugin type. A context profile
+gathers less, for runs that don't need it all, such as the hourly now update.
+It leaves out plugin types, and can gather a type with a narrower command than
+its default:
+
+```toml
+[context_profiles.now]
+exclude = ["finance", "contacts", "health"]
+
+[context_profiles.now.commands]
+email = "bin/email list -d 1 --unread --limit 25"
+issues = "bin/issues open --limit 5"
+```
+
+```bash
+bin/today --context-profile now --non-interactive "What should I do now?"
+```
+
+Use the plugin types that `bin/plugins list` shows as `Type:` (`events`,
+`tasks`, `email`, `finance`, ...). `commands` can't set the `context` type,
+since its plugins have no single command; leave it out with `exclude` instead.
+An unknown profile name, a setting other than `exclude` and `commands`, a
+setting of the wrong type, an unknown plugin type, or an empty command is an
+error.
+
+No profile is shipped, and the now-updates plugin gathers everything until you
+add one and set its `context_profile` setting to the profile's name (for
+example `context_profile = "now"`).
+
+---
+
 ## Vault & Obsidian
 
 Many file-based plugins look for a "vault" directory and follow some [Obsidian](https://obsidian.md) conventions. The path to the vault can be configured, and defaults to `vault/` under Today's directory. Plugins automatically create their required directories inside the vault when first used.
