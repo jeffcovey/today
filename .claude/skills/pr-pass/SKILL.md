@@ -30,8 +30,10 @@ Design and setup: `docs/PR_REVIEW.md`.
 - **Skip a handed-off PR**: the newest comment by the `OWNER`
   with a footer that starts `Claude needs Jeff at <sha>:` names its current head,
   and the owner has not replied since, by the same footer test.
-  A handoff posted on an earlier day (America/New_York) only because the daily
-  limit was reached is not a handoff: ignore it and carry on.
+  A handoff posted on an earlier day (America/New_York) whose only question is
+  whether to review again today (its options are to review again or to wait for
+  the next run) is not a handoff: ignore it and carry on. One that asks anything
+  else (a design question, open findings, which option to take) still counts.
   After a reply, give the decision to the fixer as the owner's instruction;
   "review again" means one more round, past the daily limit. `@dependabot` commands
   are never a reply.
