@@ -112,6 +112,33 @@ describe('describeUpdateFailure', () => {
     expect(describeUpdateFailure(error)).toBe('Error: could not open database');
   });
 
+  test('treats an error subclass as an error report over an earlier Error line', () => {
+    const stderr = [
+      'Error: cache miss, refetching',
+      'TypeError: Cannot read properties of undefined',
+      '    at f (file:///app/src/example.js:1:1)',
+      '',
+    ].join('\n');
+
+    expect(describeUpdateFailure({ status: 1, stderr, stdout: '' })).toBe('TypeError: Cannot read properties of undefined');
+  });
+
+  test('prefers an error subclass with a code on stderr over an error report on stdout', () => {
+    const error = {
+      status: 1,
+      stderr: 'TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string\n',
+      stdout: 'Error: example\n',
+    };
+
+    expect(describeUpdateFailure(error)).toBe('TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string');
+  });
+
+  test('takes an error subclass from stdout when stderr names no error report', () => {
+    const error = { status: 1, stderr: 'request failed\n', stdout: 'Partial text\nRangeError: Invalid time value\n' };
+
+    expect(describeUpdateFailure(error)).toBe('RangeError: Invalid time value');
+  });
+
   test('falls back to a stderr line that mentions a failure when no line starts like an error report', () => {
     const error = {
       status: 1,
