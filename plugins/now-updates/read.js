@@ -18,6 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
+import { describeFailure } from './failure.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -168,6 +169,9 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+// How long one bin/today run may take before execSync stops it
+const UPDATE_TIMEOUT_MS = 180000;
+
 /**
  * Generate a new update by calling bin/today with instructions. Returns
  * { update } on success, { update: null } when there is nothing to add, or
@@ -193,7 +197,7 @@ function generateUpdate(now) {
       {
         cwd: projectRoot,
         encoding: 'utf8',
-        timeout: 180000,
+        timeout: UPDATE_TIMEOUT_MS,
         env: { ...process.env, SKIP_UPDATE_CHECK: '1', SKIP_DEP_CHECK: '1', NOW_UPDATES_GENERATING: '1' }
       }
     );
@@ -203,22 +207,8 @@ function generateUpdate(now) {
 
     return { update: `## Update: ${timestamp}\n\n${cleanOutput}` };
   } catch (err) {
-    return { update: null, error: describeFailure(err) };
+    return { update: null, error: describeFailure(err, UPDATE_TIMEOUT_MS) };
   }
-}
-
-/**
- * One line saying why bin/today failed: its last ERROR line, else its last
- * stderr line, else how it ended. Not err.message, which repeats the whole
- * command line, instructions included.
- */
-function describeFailure(err) {
-  const lines = String(err?.stderr || '').split('\n').map(line => line.trim()).filter(Boolean);
-  const line = lines.findLast(l => /^error\b/i.test(l)) || lines.at(-1);
-  if (line) return line;
-  if (err?.signal) return `bin/today was stopped (${err.signal})`;
-  if (typeof err?.status === 'number') return `bin/today exited with status ${err.status}`;
-  return 'bin/today failed';
 }
 
 /**

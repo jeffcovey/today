@@ -119,6 +119,8 @@ describe('context cache', () => {
       ['a misspelled type in exclude', { exclude: ['finance', 'heath'] }, /unknown plugin type "heath"/],
       ['a misspelled type in commands', { commands: { emails: 'bin/email list' } }, /unknown plugin type "emails"/],
       ['an empty command', { commands: { email: '' } }, /commands\.email is empty/],
+      ['a misspelled exclude key', { excludes: ['finance', 'health'] }, /unknown setting "excludes"/],
+      ['a misspelled commands key', { command: { email: 'bin/email list' } }, /unknown setting "command"/],
       ['a blank command', { commands: { email: '   ' } }, /commands\.email is empty/],
     ])('throws for %s rather than gathering everything', (_label, profile, message) => {
       getConfig.mockReturnValueOnce({ now: profile });

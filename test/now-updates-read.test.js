@@ -77,6 +77,20 @@ describe('now-updates read', () => {
     expect(fs.existsSync(path.join(root, 'vault/now.md'))).toBe(false);
   });
 
+  test('reports the error, not Node.js\'s closing line, when bin/today crashes', () => {
+    stubToday([
+      'echo "TypeError: profile is not iterable" >&2',
+      'echo "    at main (file:///app/bin/today:12:11)" >&2',
+      'echo "" >&2',
+      'echo "Node.js v22.0.0" >&2',
+      'exit 1'
+    ].join('\n'));
+    const result = runReader();
+
+    expect(result.output.metadata.reason).toBe('update failed: TypeError: profile is not iterable');
+    expect(result.output.message).toBe('Update failed: TypeError: profile is not iterable');
+  });
+
   test('names the exit status when bin/today fails without a message', () => {
     stubToday('exit 3');
     const result = runReader();

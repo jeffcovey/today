@@ -308,8 +308,9 @@ async function getContextPluginsData(typeData, projectRoot) {
  * A named context profile from [context_profiles.<name>]: which plugin types
  * to leave out and which to gather with a narrower command than their
  * default. Lets an automated run (e.g. the hourly now update) see only what
- * it needs. Returns null for no name; throws for an unknown name, a setting
- * of the wrong type, an unknown plugin type, or an empty command.
+ * it needs. Returns null for no name; throws for an unknown name, an unknown
+ * setting, a setting of the wrong type, an unknown plugin type, or an empty
+ * command.
  *
  *   [context_profiles.now]
  *   exclude = ["finance", "contacts", "health"]
@@ -331,6 +332,11 @@ export function getContextProfile(name) {
   // A profile exists to keep data out of the prompt, so a setting it can't
   // read is an error rather than quietly gathering everything.
   const where = `[context_profiles.${name}]`;
+  // A misspelled key ("excludes", "command") would be ignored, so nothing left out
+  const unknownKey = Object.keys(profile).find(key => key !== 'exclude' && key !== 'commands');
+  if (unknownKey !== undefined) {
+    throw new Error(`${where} has unknown setting "${unknownKey}"; a profile takes only exclude and commands`);
+  }
   const exclude = profile.exclude ?? [];
   if (!Array.isArray(exclude) || !exclude.every(type => typeof type === 'string')) {
     throw new Error(`${where} exclude must be a list of plugin types, e.g. exclude = ["finance"]`);
