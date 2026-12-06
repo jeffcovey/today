@@ -23,20 +23,20 @@ Design and setup: `docs/PR_REVIEW.md`.
 - **Leave alone** a PR labelled `hands-off`, or one pushed to or commented on by
   `jeffcovey` (with or without a footer) in the last 30 minutes, unless this run
   did it.
-- **Per PR:** two review rounds in one run, and four markers a day
-  (America/New_York). After two rounds, leave it for the next run; at the daily
-  limit, leave it for the next day's run. A limit is never a reason to hand off
-  or comment: it ends on its own.
+- **Per PR:** two review rounds in one run. After two rounds, leave it for the
+  next run. There is no daily limit, and the run limit is never a reason to hand
+  off or comment: it ends on its own. Rounds settle because a follow-up round
+  counts only confirmed findings (`pr-review`).
 - **Skip a handed-off PR**: the newest comment by the `OWNER`
   with a footer that starts `Claude needs Jeff at <sha>:` names its current head,
   and the owner has not replied since, by the same footer test.
-  A handoff posted on an earlier day (America/New_York) whose only question is
-  whether to review again today (its options are to review again or to wait for
-  the next run) is not a handoff: ignore it and carry on. One that asks anything
-  else (a design question, open findings, any option beyond reviewing again or
-  waiting) still counts.
+  A handoff whose only question is whether to review again (its options are
+  to review again or to wait for the next run) is left from the old daily limit
+  and is not a handoff: ignore it and carry on. One that asks anything else (a
+  design question, open findings, any option beyond reviewing again or waiting)
+  still counts.
   After a reply, give the decision to the fixer as the owner's instruction;
-  a reply of "review again" means one more round, even past the daily limit.
+  a reply of "review again" means one more round, even past the run limit.
   `@dependabot` commands are never a reply.
 - A run with nothing to do writes nothing.
 
@@ -120,8 +120,7 @@ branch, and the exact reasons and finding links:
 When a fix needs a decision, or the same step failed twice,
 post one comment whose first line is `Claude needs Jeff at <full head sha>:` and
 the question, with options and your recommendation, then the footer. The PR is
-skipped until the head moves or the owner replies, or, for a handoff only about
-reviewing again today, until the next day.
+skipped until the head moves or the owner replies.
 
 ## Dependabot
 
