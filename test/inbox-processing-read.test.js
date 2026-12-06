@@ -350,6 +350,40 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(remainingMarkers()).toHaveLength(0);
   });
 
+  test('a repeat Start inside a logged session does not take the Stop of a later session of that activity', () => {
+    const meetingStart = isoAgo(7200);
+    const meetingEnd = isoAgo(3600);
+    const againStart = isoAgo(3000);
+    const stop = isoAgo(2400);
+    writeLog([`${meetingStart}|${meetingEnd}|Meeting`]);
+    marker('Start', isoAgo(5400), 'Meeting'); // repeat tap, mid-session
+    marker('Start', againStart, 'Meeting'); // a new session after the logged one
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()).toEqual([`${meetingStart}|${meetingEnd}|Meeting`, `${againStart}|${stop}|Meeting`]);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('a repeat Start inside a logged session does not take the Stop of another activity started inside it', () => {
+    const meetingStart = isoAgo(7200);
+    const meetingEnd = isoAgo(3600);
+    const notesStart = isoAgo(4800);
+    const stop = isoAgo(2700);
+    writeLog([`${meetingStart}|${meetingEnd}|Meeting`]);
+    marker('Start', isoAgo(5400), 'Meeting'); // repeat tap, mid-session
+    marker('Start', notesStart, 'Notes'); // late-synced
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()).toEqual([`${meetingStart}|${meetingEnd}|Meeting`, `${notesStart}|${stop}|Notes`]);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
   test('a logged session\'s leftover Stop does not end a Start inside that session', () => {
     const meetingStart = isoAgo(7200);
     const meetingEnd = isoAgo(3600);

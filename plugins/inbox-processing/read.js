@@ -663,6 +663,7 @@ function processTimeTrackingMarkers(files) {
   // A Start that repeats a logged session's start (a late copy from another
   // device), or falls inside one, of the same activity can't be a new
   // activity: drop it. A Start of a different activity is kept.
+  const droppedCopies = [];
   for (const marker of collapsedMarkers) {
     if (marker.action !== 'Start') continue;
     const session = loggedSessions.find(session =>
@@ -673,22 +674,30 @@ function processTimeTrackingMarkers(files) {
     );
     if (!session) continue;
     usedMarkers.add(marker.filePath);
+    droppedCopies.push({ marker, session });
+  }
 
-    // The copy's own Stop, as late as its Start (give or take the dedup
-    // window), goes with it, so it can't end another activity. A Stop after
-    // a Start of another activity outside this session may be that
-    // activity's own Stop, so it is left for the pairing below.
-    const toleranceMs = Math.abs(marker.parsedTime - session.start) + dedupWindowSeconds * 1000;
+  // The copy's own Stop, as late as its Start (give or take the dedup
+  // window), goes with it, so it can't end another activity. Once any other
+  // Start comes between the copy and a Stop, that Stop may be the other
+  // Start's own, so the copy takes it only if it repeats the session's end:
+  // within the dedup window of that end, or of that end shifted by as much
+  // as the copy's Start was late.
+  for (const { marker, session } of droppedCopies) {
+    const lateMs = marker.parsedTime - session.start;
+    const windowMs = dedupWindowSeconds * 1000;
+    const toleranceMs = Math.abs(lateMs) + windowMs;
     const otherStartBefore = stop => collapsedMarkers.some(other =>
       other.action === 'Start' && !usedMarkers.has(other.filePath) &&
-      !sameActivity(other.description, marker.description) &&
-      other.parsedTime > marker.parsedTime && other.parsedTime < stop.parsedTime &&
-      !(other.parsedTime >= session.start && other.parsedTime < session.end));
+      other.parsedTime > marker.parsedTime && other.parsedTime < stop.parsedTime);
+    const repeatsEnd = stop =>
+      Math.abs(stop.parsedTime - session.end) <= windowMs ||
+      Math.abs(stop.parsedTime - (session.end.getTime() + lateMs)) <= windowMs;
     const copyStop = collapsedMarkers
       .filter(stop => stop.action === 'Stop' && !usedMarkers.has(stop.filePath) &&
         stop.parsedTime > marker.parsedTime &&
         Math.abs(stop.parsedTime - session.end) <= toleranceMs &&
-        !otherStartBefore(stop))
+        (!otherStartBefore(stop) || repeatsEnd(stop)))
       .sort((x, y) => Math.abs(x.parsedTime - session.end) - Math.abs(y.parsedTime - session.end))[0];
     if (copyStop) usedMarkers.add(copyStop.filePath);
   }
