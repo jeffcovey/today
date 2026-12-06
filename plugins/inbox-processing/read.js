@@ -16,8 +16,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { format } from 'date-fns';
+import { TZDate } from '@date-fns/tz';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { hasNumberedSiblings, planSortedInsert } from '../../src/task-files.js';
+import { getConfiguredTimezone } from '../../src/date-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,6 +44,17 @@ const inboxDir = path.join(PROJECT_ROOT, inboxDirectory);
 const diaryDir = path.join(PROJECT_ROOT, diaryDirectory);
 const tasksPath = path.join(PROJECT_ROOT, tasksFile);
 const trashDir = path.join(inboxDir, '.trash');
+// The time-tracking log lives in the configured vault, one file per month of
+// the configured time zone.
+const timeLogDir = path.resolve(PROJECT_ROOT, process.env.VAULT_PATH || 'vault', 'logs', 'time-tracking');
+const timezone = getConfiguredTimezone();
+
+/**
+ * The monthly time-tracking log that holds a session starting at `date`.
+ */
+function timeLogFileFor(date) {
+  return path.join(timeLogDir, `${format(new TZDate(date, timezone), 'yyyy-MM')}.md`);
+}
 
 /**
  * Get today's date in YYYY-MM-DD format
@@ -439,11 +452,7 @@ function processTaskOnlyFile(filePath, content, basename) {
  */
 function addSessionsToTimeLog(sessions) {
   for (const session of sessions) {
-    const date = new Date(session.startTime);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-
-    const logFile = path.join(PROJECT_ROOT, `vault/logs/time-tracking/${year}-${month}.md`);
+    const logFile = timeLogFileFor(new Date(session.startTime));
 
     // Ensure directory exists
     const logDir = path.dirname(logFile);
@@ -499,26 +508,30 @@ function addSessionsToTimeLog(sessions) {
 
 /**
  * Compare activity names, ignoring #tags (added to the log after the fact)
- * and surrounding whitespace.
+ * and surrounding whitespace. A tag starts with a letter, so "Bug #12" and
+ * "Bug #13" stay different activities.
  */
 function sameActivity(a, b) {
-  const normalize = text => (text || '').replace(/#[\w/-]+/g, '').trim();
+  const normalize = text => (text || '').replace(/#[A-Za-z][\w/-]*/g, '').replace(/\s+/g, ' ').trim();
   return normalize(a) === normalize(b);
 }
 
 /**
  * Read logged sessions from the monthly logs covering the given times (and
- * the current month), sorted by start.
+ * the current month), sorted by start. The months a day either side are read
+ * too, so a session filed under a neighbouring month is still seen.
  */
 function readLoggedSessions(times) {
-  const months = new Set();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const logFiles = new Set();
   for (const time of [...times, new Date()]) {
-    months.add(`${time.getFullYear()}-${String(time.getMonth() + 1).padStart(2, '0')}`);
+    for (const offset of [-dayMs, 0, dayMs]) {
+      logFiles.add(timeLogFileFor(new Date(time.getTime() + offset)));
+    }
   }
 
   const sessions = [];
-  for (const month of months) {
-    const logFile = path.join(PROJECT_ROOT, `vault/logs/time-tracking/${month}.md`);
+  for (const logFile of logFiles) {
     if (!fs.existsSync(logFile)) continue;
     for (const line of fs.readFileSync(logFile, 'utf-8').split('\n')) {
       if (!line.trim()) continue;
@@ -632,12 +645,15 @@ function processTimeTrackingMarkers(files) {
   const loggedSessions = readLoggedSessions(collapsedMarkers.map(m => m.parsedTime));
 
   // A Start that repeats a logged session's start (a late copy from another
-  // device), or falls inside one, can't be a new activity: drop it.
+  // device), or falls inside one, of the same activity can't be a new
+  // activity: drop it. A Start of a different activity is kept.
   for (const marker of collapsedMarkers) {
     if (marker.action !== 'Start') continue;
     const superseded = loggedSessions.some(session =>
-      Math.abs(marker.parsedTime - session.start) / 1000 <= dedupWindowSeconds ||
-      (marker.parsedTime >= session.start && marker.parsedTime < session.end)
+      sameActivity(marker.description, session.description) && (
+        Math.abs(marker.parsedTime - session.start) / 1000 <= dedupWindowSeconds ||
+        (marker.parsedTime >= session.start && marker.parsedTime < session.end)
+      )
     );
     if (superseded) {
       usedMarkers.add(marker.filePath);
@@ -651,6 +667,11 @@ function processTimeTrackingMarkers(files) {
   const sessions = [];
   let open = null;
 
+  // Repeat Starts of the open activity (see isRepeatStart), kept until the
+  // open Start is settled: if it is too long ago for an implicit ending, the
+  // latest repeat that fits stands in for it.
+  let repeats = [];
+
   // End the open Start at `until` (a marker time, or Infinity when no later
   // marker exists), or earlier if a logged session began first.
   function closeOpen(until, untilTimestamp) {
@@ -663,18 +684,28 @@ function processTimeTrackingMarkers(files) {
     }
     if (end === Infinity) return; // Still running: wait for a Stop or a switch.
 
-    if (maxImplicitSessionHours > 0 &&
-        end - open.parsedTime <= maxImplicitSessionHours * 60 * 60 * 1000) {
+    // A Start inside a logged session of another activity is ambiguous (a
+    // late sync, or an overlap): only an explicit Stop ends it.
+    const insideLogged = loggedSessions.some(session =>
+      open.parsedTime >= session.start && open.parsedTime < session.end);
+
+    const candidates = [open, ...repeats];
+    const start = maxImplicitSessionHours > 0 && !insideLogged && candidates.find(candidate =>
+      end - candidate.parsedTime <= maxImplicitSessionHours * 60 * 60 * 1000);
+    if (start) {
       sessions.push({
-        startTime: open.timestamp,
+        startTime: start.timestamp,
         endTime: endTimestamp,
-        description: open.description
+        description: start.description
       });
-      usedMarkers.add(open.filePath);
+      // The Starts before it are the same activity, now ended by this
+      // session; the ones after it repeat it.
+      for (const candidate of candidates) usedMarkers.add(candidate.filePath);
     }
-    // Too long to trust (or implicit endings are off): leave the Start for
+    // Too long to trust (or implicit endings are off): leave the Starts for
     // the unpaired-Start aging below.
     open = null;
+    repeats = [];
   }
 
   // A later Start of the open activity only repeats it if nothing else ran
@@ -693,8 +724,8 @@ function processTimeTrackingMarkers(files) {
     if (marker.action === 'Start') {
       if (open && isRepeatStart(open, marker)) {
         // The same activity started again (often a second device, past the
-        // dedup window): the earlier Start stands.
-        usedMarkers.add(marker.filePath);
+        // dedup window): the earlier Start stands, if it can be paired.
+        repeats.push(marker);
         continue;
       }
       if (open) closeOpen(marker.parsedTime, marker.timestamp);
@@ -706,8 +737,10 @@ function processTimeTrackingMarkers(files) {
         description: open.description
       });
       usedMarkers.add(open.filePath);
+      for (const repeat of repeats) usedMarkers.add(repeat.filePath);
       usedMarkers.add(marker.filePath);
       open = null;
+      repeats = [];
     }
   }
   // The last Start may already be bounded by a session logged in an earlier run.

@@ -14,23 +14,24 @@ function isoAgo(seconds) {
   return new Date(Date.now() - seconds * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-function logFileNameForNow() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}.md`;
-}
-
-function runReadPlugin(projectRoot, pluginConfig = {}) {
+// Runs read.js with a config whose time zone is UTC (unless `timezone` says
+// otherwise), so monthly logs are named by the UTC month of a session's start.
+function runReadPlugin(projectRoot, pluginConfig = {}, { env = {}, timezone = 'UTC' } = {}) {
+  const configPath = path.join(projectRoot, 'config.toml');
+  fs.writeFileSync(configPath, `timezone = "${timezone}"\n`);
   const result = spawnSync('node', [readScript], {
     encoding: 'utf8',
     env: {
       ...process.env,
       PROJECT_ROOT: projectRoot,
       VAULT_PATH: path.join(projectRoot, 'vault'),
+      TODAY_CONFIG: configPath,
       SOURCE_ID: 'inbox-processing/test',
       PLUGIN_CONFIG: JSON.stringify({
         inbox_directory: 'vault/inbox',
         ...pluginConfig
-      })
+      }),
+      ...env
     }
   });
   const output = (result.stdout || '').trim();
@@ -63,10 +64,16 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     return fs.readdirSync(inboxDir).filter(f => f.startsWith('time-tracking-'));
   }
 
+  const logDir = () => path.join(tempRoot, 'vault', 'logs', 'time-tracking');
+
+  // Every logged line, across all monthly files: a session is filed under the
+  // month it starts in, which near a month boundary is not the current one.
   function readLogLines() {
-    const logFile = path.join(tempRoot, 'vault', 'logs', 'time-tracking', logFileNameForNow());
-    if (!fs.existsSync(logFile)) return [];
-    return fs.readFileSync(logFile, 'utf-8').trim().split('\n').filter(Boolean);
+    if (!fs.existsSync(logDir())) return [];
+    return fs.readdirSync(logDir())
+      .filter(f => /^\d{4}-\d{2}\.md$/.test(f))
+      .sort()
+      .flatMap(f => fs.readFileSync(path.join(logDir(), f), 'utf-8').split('\n').filter(Boolean));
   }
 
   test('collapses same-second multi-device duplicate Starts and pairs one session', () => {
@@ -131,10 +138,12 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(remainingMarkers()).toHaveLength(1); // still waiting for its Stop
   });
 
+  // File each line under the (UTC) month its session starts in.
   function writeLog(lines) {
-    const logDir = path.join(tempRoot, 'vault', 'logs', 'time-tracking');
-    fs.mkdirSync(logDir, { recursive: true });
-    fs.writeFileSync(path.join(logDir, logFileNameForNow()), lines.join('\n') + '\n');
+    fs.mkdirSync(logDir(), { recursive: true });
+    for (const line of lines) {
+      fs.appendFileSync(path.join(logDir(), `${line.slice(0, 7)}.md`), line + '\n');
+    }
   }
 
   test('switching to a new activity ends the previous one at the switch', () => {
@@ -271,6 +280,131 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(result.timeTrackingSessions).toBe(1);
     expect(readLogLines()[0]).toMatch(/\|Personal Admin$/);
     expect(remainingMarkers()).toHaveLength(1);
+  });
+
+  test('a switch split across two runs still logs the second activity', () => {
+    const accounting = isoAgo(600);
+    const email = isoAgo(595); // 5s later, a different activity
+    marker('Start', accounting, 'Accounting');
+    marker('Start', email, 'Email');
+    expect(runReadPlugin(tempRoot).timeTrackingSessions).toBe(1);
+
+    const stop = isoAgo(60);
+    marker('Stop', stop, '');
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()).toEqual([
+      `${accounting}|${email}|Accounting`,
+      `${email}|${stop}|Email`
+    ]);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('a Start and Stop of another activity inside a logged session are logged', () => {
+    const meetingStart = isoAgo(7200);
+    const meetingEnd = isoAgo(3600);
+    writeLog([`${meetingStart}|${meetingEnd}|Meeting`]);
+    const notes = isoAgo(6000);
+    const stop = isoAgo(5400);
+    marker('Start', notes, 'Notes');
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()).toContain(`${notes}|${stop}|Notes`);
+    expect(remainingMarkers()).toHaveLength(0);
+  });
+
+  test('an unpaired Start inside a logged session of another activity waits for a Stop', () => {
+    writeLog([`${isoAgo(7200)}|${isoAgo(3600)}|Meeting`]);
+    marker('Start', isoAgo(6000), 'Notes');
+    marker('Start', isoAgo(1800), 'Email');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(0);
+    expect(readLogLines()).toHaveLength(1);
+    expect(remainingMarkers()).toHaveLength(2); // Notes kept, not guessed; Email running
+  });
+
+  test('a repeat Start stands in when the earlier one is past max_implicit_session_hours', () => {
+    marker('Start', isoAgo(5 * 3600 + 600), 'Writing');
+    const again = isoAgo(2 * 3600 + 600);
+    marker('Start', again, 'Writing');
+    const email = isoAgo(600);
+    marker('Start', email, 'Email');
+
+    const result = runReadPlugin(tempRoot, { max_implicit_session_hours: 4 });
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()).toEqual([`${again}|${email}|Writing`]);
+    expect(remainingMarkers()).toHaveLength(1); // Email awaits its Stop
+  });
+
+  test('a repeat Start of a still-running activity stays in the inbox', () => {
+    marker('Start', isoAgo(1800), 'Writing');
+    marker('Start', isoAgo(1751), 'Writing');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(0);
+    expect(remainingMarkers()).toHaveLength(2);
+  });
+
+  test('a number after # is part of the activity name, not a tag', () => {
+    const first = isoAgo(3600);
+    const second = isoAgo(2400);
+    const stop = isoAgo(600);
+    marker('Start', first, 'Bug #12');
+    marker('Start', second, 'Bug #13');
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(2);
+    expect(readLogLines()).toEqual([`${first}|${second}|Bug #12`, `${second}|${stop}|Bug #13`]);
+  });
+
+  test('writes the log in the configured vault', () => {
+    const notesVault = path.join(tempRoot, 'notes');
+    fs.mkdirSync(path.join(notesVault, 'inbox'), { recursive: true });
+    const start = '2026-03-10T10:00:00Z';
+    const stop = '2026-03-10T10:30:00Z';
+    for (const [action, ts] of [['Start', start], ['Stop', stop]]) {
+      fs.writeFileSync(path.join(notesVault, 'inbox', `time-tracking-${action}.txt`), `${action}\n${ts}\nReading\n`);
+    }
+
+    runReadPlugin(tempRoot, { inbox_directory: 'notes/inbox' }, { env: { VAULT_PATH: notesVault } });
+
+    expect(fs.readFileSync(path.join(notesVault, 'logs', 'time-tracking', '2026-03.md'), 'utf-8'))
+      .toBe(`${start}|${stop}|Reading\n`);
+    expect(fs.existsSync(path.join(tempRoot, 'vault', 'logs'))).toBe(false);
+  });
+
+  test('files a session under its month in the configured time zone', () => {
+    const start = '2026-11-30T23:30:00-05:00'; // already December in UTC
+    const stop = '2026-11-30T23:50:00-05:00';
+    marker('Start', start, 'Reading');
+    marker('Stop', stop, '');
+
+    runReadPlugin(tempRoot, {}, { env: { TZ: 'UTC' }, timezone: 'America/New_York' });
+
+    expect(fs.readdirSync(logDir())).toEqual(['2026-11.md']);
+  });
+
+  test('reads logged sessions from the configured time zone\'s month', () => {
+    fs.mkdirSync(logDir(), { recursive: true });
+    const exStart = '2026-11-30T23:30:00-05:00';
+    fs.writeFileSync(path.join(logDir(), '2026-11.md'), `${exStart}|2026-11-30T23:50:00-05:00|Exercise\n`);
+    const cleaning = '2026-11-30T23:00:00-05:00';
+    marker('Start', cleaning, 'House Cleaning');
+
+    const result = runReadPlugin(tempRoot, {}, { env: { TZ: 'UTC' }, timezone: 'America/New_York' });
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(readLogLines()[0]).toBe(`${cleaning}|${exStart}|House Cleaning`);
   });
 
   test('trashes an orphaned Stop with no matching Start', () => {
