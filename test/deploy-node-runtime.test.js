@@ -8,7 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { NODE_MAJOR, nodeInstallScript } from '../src/deploy/node-runtime.js';
+import { NODE_MAJOR, nodeInstallScript, npmInstallScript } from '../src/deploy/node-runtime.js';
 import { GenericVpsProvider } from '../src/deploy/providers/generic-vps.js';
 import { DigitalOceanProvider } from '../src/deploy/providers/digitalocean.js';
 import { HetznerProvider } from '../src/deploy/providers/hetzner.js';
@@ -80,6 +80,7 @@ printf '#!${BASH}\\necho v${NODE_MAJOR}.1.0\\n' > "\${0%/*}/node"`);
     expect(calls).toContain(`setup_${NODE_MAJOR}.x`);
     expect(calls).toContain('apt-get install -y nodejs');
     expect(r.stdout).toContain(`v${NODE_MAJOR}.1.0`);
+    expect(r.stdout).toContain('Node.js was upgraded from major 20. Deploy next');
   });
 
   test('installs Node when missing', () => {
@@ -110,11 +111,94 @@ if [ "$1" = install ]; then printf '#!${BASH}\\necho v${NODE_MAJOR}.0.0\\n' > "\
     expect(fs.readFileSync(log, 'utf8')).toContain('apk add --upgrade nodejs npm');
   });
 
+  test('stops before apt when distro libnode packages would conflict', () => {
+    fakeNode(bin, 'v18.19.1');
+    writeStub(bin, 'dpkg-query', `echo "install ok installed libnode-dev"
+echo "install ok installed libnode109"
+echo "deinstall ok config-files libnode72"`);
+    writeStub(bin, 'curl', `echo "curl $*" >> "$LOG"; echo true`);
+    writeStub(bin, 'apt-get', 'echo "apt-get $*" >> "$LOG"');
+    const r = runInstall(bin, log);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('(libnode-dev libnode109)');
+    expect(r.stderr).toContain(`install Node.js ${NODE_MAJOR}+ manually`);
+    expect(fs.readFileSync(log, 'utf8')).toBe('');
+  });
+
+  test('prints the manual-install message when the NodeSource install fails', () => {
+    fakeNode(bin, 'v20.11.0');
+    writeStub(bin, 'dpkg-query', 'exit 1');
+    writeStub(bin, 'curl', 'echo true');
+    writeStub(bin, 'apt-get', 'echo "dpkg: error processing archive" >&2; exit 100');
+    const r = runInstall(bin, log);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain(`Installing Node.js ${NODE_MAJOR}.x from NodeSource failed`);
+    expect(r.stderr).toContain(`Install Node.js ${NODE_MAJOR}+ manually`);
+  });
+
+  test('does a full upgrade on pacman systems', () => {
+    fakeNode(bin, 'v20.11.0');
+    writeStub(bin, 'pacman', `echo "pacman $*" >> "$LOG"
+printf '#!${BASH}\\necho v${NODE_MAJOR}.2.0\\n' > "\${0%/*}/node"`);
+    const r = runInstall(bin, log);
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(log, 'utf8')).toBe('pacman -Syu --noconfirm nodejs npm\n');
+  });
+
   test('fails setup when no known package manager exists', () => {
     fakeNode(bin, 'v18.0.0');
     const r = runInstall(bin, log);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain('Could not install Node.js automatically');
+  });
+});
+
+describe('npmInstallScript', () => {
+  let tmp, bin, log, app;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-install-test-'));
+    bin = path.join(tmp, 'bin');
+    app = path.join(tmp, 'app');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(app, 'node_modules'), { recursive: true });
+    log = path.join(tmp, 'calls.log');
+    fs.writeFileSync(log, '');
+    const cat = ['/bin/cat', '/usr/bin/cat'].find(p => fs.existsSync(p));
+    fs.symlinkSync(cat, path.join(bin, 'cat'));
+    writeStub(bin, 'npm', 'echo "npm $*" >> "$LOG"');
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function run() {
+    return spawnSync(BASH, ['-c', npmInstallScript(app)], {
+      env: { PATH: bin, LOG: log },
+      encoding: 'utf8',
+    });
+  }
+
+  test('rebuilds native modules after the Node ABI changes, then not again', () => {
+    fs.writeFileSync(path.join(app, 'node_modules', '.today-node-abi'), '115\n');
+    writeStub(bin, 'node', 'echo 127');
+    let r = run();
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(log, 'utf8')).toBe('npm install --production\nnpm rebuild\n');
+
+    fs.writeFileSync(log, '');
+    r = run();
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(log, 'utf8')).toBe('npm install --production\n');
+  });
+
+  test('fails the deploy when the rebuild fails', () => {
+    writeStub(bin, 'node', 'echo 127');
+    writeStub(bin, 'npm', 'echo "npm $*" >> "$LOG"; [ "$1" != rebuild ]');
+    const r = run();
+    expect(r.status).not.toBe(0);
+    expect(fs.existsSync(path.join(app, 'node_modules', '.today-node-abi'))).toBe(false);
   });
 });
 
