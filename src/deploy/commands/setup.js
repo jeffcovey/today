@@ -23,7 +23,7 @@ export async function setupCommand(server, args = []) {
     console.log('');
     console.log('This will:');
     console.log('  • Update system packages');
-    console.log('  • Install Node.js 20.x');
+    console.log('  • Install Node.js 22.x');
     console.log('  • Install nginx, sqlite3, and other dependencies');
     console.log('  • Create deployment directories');
     console.log('  • Configure firewall');

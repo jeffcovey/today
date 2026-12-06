@@ -76,7 +76,7 @@ export class GenericVpsProvider extends RemoteServer {
       if ! command -v node &> /dev/null; then
         # Try to install Node.js based on distro
         if command -v apt-get &> /dev/null; then
-          curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+          curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
           apt-get install -y nodejs
         elif command -v dnf &> /dev/null; then
           dnf module enable -y nodejs:20

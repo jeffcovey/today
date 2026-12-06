@@ -49,9 +49,9 @@ export class HetznerProvider extends RemoteServer {
       apt-get update
       apt-get upgrade -y
 
-      echo "Installing Node.js 20.x..."
+      echo "Installing Node.js 22.x..."
       if ! command -v node &> /dev/null; then
-        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+        curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
         apt-get install -y nodejs
       fi
       node --version
