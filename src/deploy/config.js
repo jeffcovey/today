@@ -147,7 +147,9 @@ export function getDeployments() {
         ip,
         enabled: deploymentConfig.enabled !== false,
         domain: deploymentConfig.domain || null,
-        deployPath: deploymentConfig.deploy_path || '/opt/today',
+        // A local deployment with no deploy_path runs from the current
+        // checkout (see LocalProvider), so it gets no /opt/today default.
+        deployPath: deploymentConfig.deploy_path || (provider === 'local' ? null : '/opt/today'),
         remoteVaultPath: deploymentConfig.remote_vault_path || 'vault',
         sshUser: deploymentConfig.ssh_user || 'root',
         sshPort: deploymentConfig.ssh_port || 22,
@@ -232,7 +234,7 @@ export function listDeployments() {
     console.log(`${statusColor}${status}${reset} ${d.provider}/${d.name}`);
     console.log(`    Domain: ${d.domain || '(none)'}`);
     console.log(`    Server: ${d.ip || '(not configured)'}`);
-    console.log(`    Path: ${d.deployPath}`);
+    console.log(`    Path: ${d.deployPath || '(this checkout)'}`);
     if (!d.enabled) {
       console.log(`    Status: disabled`);
     } else if (!d.ip) {
