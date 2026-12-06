@@ -54,7 +54,19 @@ describe('now-updates describeFailure', () => {
     expect(describeFailure(err, timeoutMs)).toBe('API Error: rate limited');
   });
 
-  test('still prefers a stderr error line to a stdout error line', () => {
+  test('prefers a stdout error report to a stderr line that only mentions a failure', () => {
+    const err = { status: 1, stderr: 'Failed to load plugin foo: bad toml\n', stdout: 'API Error: rate limited\n' };
+    expect(describeFailure(err, timeoutMs)).toBe('API Error: rate limited');
+    expect(describeFailure({ status: 1, stderr: 'Failed to load plugin foo: bad toml\n', stdout: 'Update text\n' }, timeoutMs))
+      .toBe('Failed to load plugin foo: bad toml');
+  });
+
+  test('prefers a stderr error report to a later stderr line that mentions an error', () => {
+    const stderr = 'TypeError: profile is not iterable\nno errors were logged\n';
+    expect(describeFailure({ status: 1, stderr }, timeoutMs)).toBe('TypeError: profile is not iterable');
+  });
+
+  test('still prefers a stderr error report to a stdout error report', () => {
     const err = { status: 1, stderr: 'ERROR: Unknown context profile "now"\n', stdout: 'Error: rate limited\n' };
     expect(describeFailure(err, timeoutMs)).toBe('ERROR: Unknown context profile "now"');
   });
