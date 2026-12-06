@@ -14,7 +14,9 @@ import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import {
   AI_BATCH_TIMEOUT_MS,
+  batchTimeoutMs,
   nextBatchTimeoutMs,
+  summarizeBatches,
   parseStageReply,
   taggingMode,
 } from '../src/task-ai-tagging.js';
@@ -80,6 +82,38 @@ describe('nextBatchTimeoutMs', () => {
     expect(nextBatchTimeoutMs(1000, 500)).toBe(0);
     expect(nextBatchTimeoutMs(1000, 5000)).toBe(0);
   });
+
+  test('uses the provider\'s batch limit when given', () => {
+    expect(nextBatchTimeoutMs(10_000_000, 0, batchTimeoutMs('ollama'))).toBe(batchTimeoutMs('ollama'));
+  });
+});
+
+describe('batchTimeoutMs', () => {
+  test('gives a local Ollama longer than a hosted provider', () => {
+    expect(batchTimeoutMs('anthropic')).toBe(AI_BATCH_TIMEOUT_MS);
+    expect(batchTimeoutMs('openai')).toBe(AI_BATCH_TIMEOUT_MS);
+    expect(batchTimeoutMs('ollama')).toBeGreaterThan(AI_BATCH_TIMEOUT_MS);
+  });
+});
+
+describe('summarizeBatches', () => {
+  const base = { action: 'classify-stages', providerName: 'ollama' };
+
+  test('fails when every batch sent failed', () => {
+    const summary = summarizeBatches({ ...base, attempted: 2, errors: ['timed out', 'timed out'] });
+    expect(summary).toMatchObject({ success: false, ai_failed_batches: 2 });
+    expect(summary.error).toMatch(/ollama.*classify-stages.*timed out/);
+  });
+
+  test('succeeds, with a count, when only some batches failed', () => {
+    expect(summarizeBatches({ ...base, attempted: 3, errors: ['timed out'] }))
+      .toEqual({ success: true, ai_failed_batches: 1 });
+  });
+
+  test('succeeds when no batch was sent', () => {
+    expect(summarizeBatches({ ...base, attempted: 0, errors: [] }))
+      .toEqual({ success: true, ai_failed_batches: 0 });
+  });
 });
 
 describe('markdown-tasks/write.js AI tagging', () => {
@@ -107,8 +141,9 @@ describe('markdown-tasks/write.js AI tagging', () => {
     return configPath;
   }
 
-  // A stand-in Ollama: /api/tags answers, /api/chat replies with `content`
-  async function startFakeOllama(content) {
+  // A stand-in Ollama: /api/tags answers, /api/chat replies with `content`,
+  // or with `chatError` and a 404 as Ollama does for a model not pulled
+  async function startFakeOllama(content, { chatError } = {}) {
     server = http.createServer((req, res) => {
       let body = '';
       req.on('data', chunk => { body += chunk; });
@@ -116,6 +151,9 @@ describe('markdown-tasks/write.js AI tagging', () => {
         res.setHeader('Content-Type', 'application/json');
         if (req.url === '/api/tags') {
           res.end(JSON.stringify({ models: [] }));
+        } else if (req.url === '/api/chat' && chatError) {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: chatError }));
         } else if (req.url === '/api/chat') {
           res.end(JSON.stringify({
             model: 'llama3.2',
@@ -156,10 +194,10 @@ describe('markdown-tasks/write.js AI tagging', () => {
     };
     for (const key of ['OLLAMA_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']) delete env[key];
     return new Promise((resolve, reject) => {
-      execFile('node', [WRITE_SCRIPT], { env, encoding: 'utf8', timeout: 30000 }, (err, stdout) => {
+      execFile('node', [WRITE_SCRIPT], { env, encoding: 'utf8', timeout: 30000 }, (err, stdout, stderr) => {
         if (stdout) {
           try {
-            resolve(JSON.parse(stdout));
+            resolve({ ...JSON.parse(stdout), exitCode: err ? err.code : 0, stderr });
             return;
           } catch (parseErr) {
             reject(parseErr);
@@ -211,6 +249,45 @@ describe('markdown-tasks/write.js AI tagging', () => {
       expect(result).toMatchObject({ success: false, provider_unavailable: true });
       expect(result.error).toMatch(/ollama/);
       expect(fs.readFileSync(tasksFile, 'utf8')).toBe(before);
+    }
+  );
+
+  test.each(['classify-stages', 'add-priority'])(
+    '%s fails and says why when every AI batch fails',
+    async (action) => {
+      const before = '- [ ] Phone the plumber\n- [ ] Fix the gate latch\n';
+      fs.writeFileSync(tasksFile, before);
+      const baseURL = await startFakeOllama('', { chatError: 'model "llama3.2" not found, try pulling it first' });
+      const configPath = writeConfig(`[ai]\nprovider = "ollama"\n\n[ai.ollama]\nbase_url = "${baseURL}"\n`);
+
+      const result = await runWrite(
+        { action, tasks: taskEntries(['Phone the plumber', 'Fix the gate latch']) },
+        configPath
+      );
+
+      expect(result).toMatchObject({ success: false, used_ai: true, ai_failed_batches: 1, exitCode: 1 });
+      expect(result.error).toMatch(/not found, try pulling it first/);
+      expect(result.stderr).toMatch(new RegExp(`${action}: AI batch failed: Not Found.*not found, try pulling it first`));
+      expect(fs.readFileSync(tasksFile, 'utf8')).toBe(before);
+    }
+  );
+
+  test.each(['/', '/api', '/api/'])(
+    'classify-stages reaches Ollama when base_url ends in "%s"',
+    async (suffix) => {
+      fs.writeFileSync(tasksFile, '- [ ] Phone the plumber\n');
+      const baseURL = await startFakeOllama('[{"index":0,"stage":"front-stage"}]');
+      const configPath = writeConfig(
+        `[ai]\nprovider = "ollama"\n\n[ai.ollama]\nbase_url = "${baseURL}${suffix}"\n`
+      );
+
+      const result = await runWrite(
+        { action: 'classify-stages', tasks: taskEntries(['Phone the plumber']) },
+        configPath
+      );
+
+      expect(result).toMatchObject({ success: true, used_ai: true, classified: 1, ai_failed_batches: 0 });
+      expect(fs.readFileSync(tasksFile, 'utf8')).toBe('- [ ] Phone the plumber #stage/front-stage\n');
     }
   );
 

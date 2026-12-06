@@ -9,6 +9,19 @@ export const VALID_STAGES = ['front-stage', 'back-stage', 'off-stage'];
 // Each batch gets as long as the old `claude --print` call did.
 export const AI_BATCH_TIMEOUT_MS = 60 * 1000;
 
+// A local Ollama may load the model into memory on the first call and then
+// write the whole 20-item reply on a CPU, which can take longer than a minute.
+export const OLLAMA_BATCH_TIMEOUT_MS = 3 * 60 * 1000;
+
+/**
+ * Longest time one batch may take with this provider.
+ * @param {string} providerName
+ * @returns {number}
+ */
+export function batchTimeoutMs(providerName) {
+  return providerName === 'ollama' ? OLLAMA_BATCH_TIMEOUT_MS : AI_BATCH_TIMEOUT_MS;
+}
+
 // Total AI time for one write command. Plugin commands are killed after
 // PLUGIN_COMMAND_TIMEOUT_MS (8 minutes, src/plugin-loader.js), so stop
 // starting batches well before that; the tasks left over stay untagged and
@@ -19,12 +32,52 @@ export const AI_RUN_BUDGET_MS = 5 * 60 * 1000;
  * Time the next batch may take, or 0 when the run's budget is spent.
  * @param {number} deadline - Date.now()-based time the AI work must end by
  * @param {number} [now]
+ * @param {number} [perBatchMs] - the provider's batch limit (batchTimeoutMs)
  * @returns {number}
  */
-export function nextBatchTimeoutMs(deadline, now = Date.now()) {
+export function nextBatchTimeoutMs(deadline, now = Date.now(), perBatchMs = AI_BATCH_TIMEOUT_MS) {
   const remaining = deadline - now;
   if (remaining < 1000) return 0;
-  return Math.min(AI_BATCH_TIMEOUT_MS, remaining);
+  return Math.min(perBatchMs, remaining);
+}
+
+/**
+ * The result of a tagging run's AI batches, so failures are not silent.
+ * Every batch error is logged to stderr. When every batch that was sent
+ * failed (a timeout, a missing model, a bad key), the run is a failure:
+ * nothing was tagged, and the same tasks would be sent again next sync.
+ * @param {object} args
+ * @param {string} args.action - 'classify-stages' or 'add-priority'
+ * @param {string} args.providerName
+ * @param {number} args.attempted - batches sent to the provider
+ * @param {Array<string>} args.errors - one message per failed batch
+ * @returns {{success: boolean, ai_failed_batches: number, error?: string}}
+ */
+export function summarizeBatches({ action, providerName, attempted, errors }) {
+  const summary = { success: true, ai_failed_batches: errors.length };
+  if (attempted > 0 && errors.length === attempted) {
+    summary.success = false;
+    summary.error = `AI provider "${providerName}" failed every ${action} batch (${attempted}); ` +
+      `nothing was tagged. First error: ${errors[0]}`;
+  }
+  return summary;
+}
+
+/**
+ * Log one failed batch to stderr and return its message.
+ * @param {string} action
+ * @param {Error|unknown} err
+ * @returns {string}
+ */
+export function reportBatchError(action, err) {
+  let message = (err && err.message) || String(err);
+  // The SDK's message is often just the HTTP status ("Not Found"); the
+  // provider's body says why (Ollama: the model is not pulled)
+  if (typeof err?.responseBody === 'string' && err.responseBody.trim()) {
+    message += ` (${err.responseBody.trim().slice(0, 200)})`;
+  }
+  console.error(`[markdown-tasks] ${action}: AI batch failed: ${message}`);
+  return message;
 }
 
 /**

@@ -16,6 +16,7 @@ const {
   getConfiguredModelName,
   getFeatureAIOptions,
   checkProviderBinarySync,
+  getOllamaRootURL,
 } = await import('../src/ai-provider.js');
 
 const { existsSync } = await import('fs');
@@ -224,6 +225,28 @@ describe('AI Provider (Vercel AI SDK)', () => {
       });
 
       expect(getFeatureAIOptions('plans')).toEqual({ provider: 'anthropic' });
+    });
+  });
+
+  describe('getOllamaRootURL', () => {
+    test.each([
+      'http://ollama.example:11434',
+      'http://ollama.example:11434/',
+      'http://ollama.example:11434/api',
+      'http://ollama.example:11434/api/',
+    ])('reads %s as the server root', (url) => {
+      expect(getOllamaRootURL({ ollama: { base_url: url } })).toBe('http://ollama.example:11434');
+    });
+
+    test('accepts baseURL as well as base_url', () => {
+      expect(getOllamaRootURL({ ollama: { baseURL: 'http://ollama.example:11434/api' } }))
+        .toBe('http://ollama.example:11434');
+    });
+
+    test('falls back to OLLAMA_BASE_URL, then localhost', () => {
+      expect(getOllamaRootURL({})).toBe('http://localhost:11434');
+      process.env.OLLAMA_BASE_URL = 'http://ollama.example:11434/';
+      expect(getOllamaRootURL()).toBe('http://ollama.example:11434');
     });
   });
 

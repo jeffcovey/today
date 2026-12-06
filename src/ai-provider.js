@@ -79,17 +79,27 @@ async function getGoogleModel(modelName) {
 }
 
 /**
+ * The Ollama server's root URL, from `[ai.ollama] base_url` (or `baseURL`),
+ * then OLLAMA_BASE_URL, then localhost. A trailing `/` or `/api` is dropped,
+ * so completions, the availability check, and the model-info lookups all
+ * reach the same server whichever way the URL is written.
+ * @param {object} [aiConfig] - the `[ai]` table
+ * @returns {string}
+ */
+export function getOllamaRootURL(aiConfig = {}) {
+  return (aiConfig.ollama?.base_url || aiConfig.ollama?.baseURL || process.env.OLLAMA_BASE_URL || 'http://localhost:11434')
+    .replace(/\/+$/, '')
+    .replace(/\/api$/, '');
+}
+
+/**
  * Get the Ollama provider/model
  */
-async function getOllamaModel(modelName, options = {}) {
+async function getOllamaModel(modelName, aiConfig = {}) {
   if (!ollamaProvider) {
     const { createOllama } = await import('ollama-ai-provider-v2');
-    // base_url / OLLAMA_BASE_URL is the server's root (as the availability and
-    // context-size checks use it); the provider wants its /api endpoint.
-    const root = (options.baseURL || process.env.OLLAMA_BASE_URL || 'http://localhost:11434')
-      .replace(/\/+$/, '')
-      .replace(/\/api$/, '');
-    ollamaProvider = createOllama({ baseURL: `${root}/api` });
+    // The provider wants the server's /api endpoint.
+    ollamaProvider = createOllama({ baseURL: `${getOllamaRootURL(aiConfig)}/api` });
   }
   return ollamaProvider(modelName);
 }
@@ -158,7 +168,7 @@ async function getOllamaContextLimit(modelName, aiConfig = {}) {
   const configMax = aiConfig.ollama?.max_context || OLLAMA_DEFAULT_MAX_CONTEXT;
 
   // Try to get model's actual context length
-  const baseURL = aiConfig.ollama?.base_url || process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+  const baseURL = getOllamaRootURL(aiConfig);
   const modelInfo = await getOllamaModelInfo(modelName, baseURL);
 
   if (modelInfo?.contextLength) {
@@ -447,9 +457,7 @@ async function getConfiguredModel(options = {}) {
     case 'gemini':
       return getGoogleModel(modelName);
     case 'ollama':
-      return getOllamaModel(modelName, {
-        baseURL: aiConfig.ollama?.base_url || aiConfig.ollama?.baseURL,
-      });
+      return getOllamaModel(modelName, aiConfig);
     default:
       throw new Error(`Unknown AI provider: ${providerName}. Available: anthropic, anthropic-api, openai, google, ollama`);
   }
@@ -770,7 +778,7 @@ export async function isAIAvailable(options = {}) {
         return !!(process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || aiConfig.google?.api_key);
       case 'ollama':
         // Check if Ollama is reachable
-        const baseURL = aiConfig.ollama?.base_url || process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+        const baseURL = getOllamaRootURL(aiConfig);
         const response = await fetch(`${baseURL}/api/tags`, {
           method: 'GET',
           signal: AbortSignal.timeout(2000),
@@ -871,7 +879,7 @@ export async function getEffectiveContextLimit(provider, model) {
   }
 
   // Try to get model info from Ollama
-  const baseURL = aiConfig.ollama?.base_url || process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+  const baseURL = getOllamaRootURL(aiConfig);
   const modelInfo = await getOllamaModelInfo(model, baseURL);
 
   if (modelInfo?.contextLength) {

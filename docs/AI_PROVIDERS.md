@@ -153,6 +153,8 @@ model = "llama3.2"
 base_url = "http://192.168.1.100:11434"
 ```
 
+`base_url` is the server's root; a trailing `/` or `/api` is ignored.
+
 ### Models
 
 Browse available models at [ollama.com/library](https://ollama.com/library).
@@ -284,8 +286,11 @@ Features that read `[ai.features.<name>]`:
 Task tagging uses keyword rules when no AI is set up (no `claude` binary or
 API key). When the provider is Ollama and it does not answer, tagging writes
 nothing and waits for the next sync, so an outage leaves no keyword tags
-behind. A run stops starting AI batches after five minutes; the remaining
-tasks are tagged on later syncs.
+behind. Each batch of 20 tasks may take up to a minute, or three minutes with
+Ollama, which may first have to load the model. A batch that fails or times
+out is logged and its tasks are tried again next sync; when every batch in a
+run fails, the run reports an error rather than success. A run stops starting
+AI batches after five minutes; the remaining tasks are tagged on later syncs.
 
 Everything else (email filing, topic tagging, natural-language search, the
 vault chat panel, commit messages) uses `[ai]`.

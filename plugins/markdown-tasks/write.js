@@ -14,7 +14,15 @@ import fs from 'fs';
 import path from 'path';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { createCompletion, getFeatureAIOptions, getProviderName, isAIAvailable } from '../../src/ai-provider.js';
-import { AI_RUN_BUDGET_MS, nextBatchTimeoutMs, parseStageReply, taggingMode } from '../../src/task-ai-tagging.js';
+import {
+  AI_RUN_BUDGET_MS,
+  batchTimeoutMs,
+  nextBatchTimeoutMs,
+  parseStageReply,
+  reportBatchError,
+  summarizeBatches,
+  taggingMode,
+} from '../../src/task-ai-tagging.js';
 import {
   buildLedger,
   compareTaskLines,
@@ -515,7 +523,10 @@ try {
     }
     const aiAvailable = mode === 'ai';
     const aiDeadline = Date.now() + AI_RUN_BUDGET_MS;
+    const perBatchMs = batchTimeoutMs(taskProvider);
     let aiDeferred = 0;
+    let batchesAttempted = 0;
+    const batchErrors = [];
 
     // Group tasks by file
     const tasksByFile = new Map();
@@ -554,7 +565,7 @@ try {
         // AI-powered classification in batches
         for (let i = 0; i < tasksToClassify.length; i += BATCH_SIZE) {
           const batch = tasksToClassify.slice(i, Math.min(i + BATCH_SIZE, tasksToClassify.length));
-          const timeoutMs = nextBatchTimeoutMs(aiDeadline);
+          const timeoutMs = nextBatchTimeoutMs(aiDeadline, Date.now(), perBatchMs);
           if (!timeoutMs) {
             // Out of time for this run; the rest are tagged next sync
             aiDeferred += tasksToClassify.length - i;
@@ -574,6 +585,7 @@ Respond with a JSON array where each has:
 Tasks:
 ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 2)}`;
 
+          batchesAttempted++;
           try {
             const result = (await createCompletion({
               ...taskAI,
@@ -609,7 +621,8 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
               totalClassified++;
             }
           } catch (err) {
-            // AI failed for this batch, continue with next
+            // Log it and go on to the next batch; counted in the result
+            batchErrors.push(reportBatchError('classify-stages', err));
           }
         }
       } else {
@@ -659,16 +672,25 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       }
     }
 
-    console.log(JSON.stringify({
-      success: true,
+    const batchSummary = summarizeBatches({
       action: 'classify-stages',
+      providerName: taskProvider,
+      attempted: batchesAttempted,
+      errors: batchErrors,
+    });
+    console.log(JSON.stringify({
+      success: batchSummary.success,
+      action: 'classify-stages',
+      ...(batchSummary.error ? { error: batchSummary.error } : {}),
       classified: totalClassified,
       files_modified: filesModified,
       files_skipped_due_to_conflict: filesSkippedDueToConflict,
       used_ai: aiAvailable,
       ai_deferred: aiDeferred,
+      ai_failed_batches: batchSummary.ai_failed_batches,
       needs_sync: filesModified.length > 0
     }));
+    if (!batchSummary.success) process.exitCode = 1;
 
   } else if (action === 'add-date-created') {
     // Add created date markers to tasks that don't have them
@@ -778,7 +800,10 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
     }
     const aiAvailable = mode === 'ai';
     const aiDeadline = Date.now() + AI_RUN_BUDGET_MS;
+    const perBatchMs = batchTimeoutMs(taskProvider);
     let aiDeferred = 0;
+    let batchesAttempted = 0;
+    const batchErrors = [];
 
     // Group tasks by file
     const tasksByFile = new Map();
@@ -827,7 +852,7 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
 
         for (let i = 0; i < tasksToClassify.length; i += BATCH_SIZE) {
           const batch = tasksToClassify.slice(i, Math.min(i + BATCH_SIZE, tasksToClassify.length));
-          const timeoutMs = nextBatchTimeoutMs(aiDeadline);
+          const timeoutMs = nextBatchTimeoutMs(aiDeadline, Date.now(), perBatchMs);
           if (!timeoutMs) {
             // Out of time for this run; the rest are tagged next sync
             aiDeferred += tasksToClassify.length - i;
@@ -849,6 +874,7 @@ Respond with a JSON array where each has:
 Tasks:
 ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 2)}`;
 
+          batchesAttempted++;
           try {
             const result = (await createCompletion({
               ...taskAI,
@@ -880,8 +906,9 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
                 }
               }
             }
-          } catch {
-            // AI failed for this batch, continue
+          } catch (err) {
+            // Log it and go on to the next batch; counted in the result
+            batchErrors.push(reportBatchError('add-priority', err));
           }
         }
       } else {
@@ -923,16 +950,25 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
       }
     }
 
-    console.log(JSON.stringify({
-      success: true,
+    const batchSummary = summarizeBatches({
       action: 'add-priority',
+      providerName: taskProvider,
+      attempted: batchesAttempted,
+      errors: batchErrors,
+    });
+    console.log(JSON.stringify({
+      success: batchSummary.success,
+      action: 'add-priority',
+      ...(batchSummary.error ? { error: batchSummary.error } : {}),
       prioritized: totalPrioritized,
       files_modified: filesModified,
       files_skipped_due_to_conflict: filesSkippedDueToConflict,
       used_ai: aiAvailable,
       ai_deferred: aiDeferred,
+      ai_failed_batches: batchSummary.ai_failed_batches,
       needs_sync: filesModified.length > 0
     }));
+    if (!batchSummary.success) process.exitCode = 1;
 
   } else if (action === 'archive-completed' || action === 'guard-ledger') {
     // guard-ledger (every sync): put back what a file sync undid after the
