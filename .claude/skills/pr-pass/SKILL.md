@@ -25,10 +25,13 @@ Design and setup: `docs/PR_REVIEW.md`.
   did it.
 - **Per PR:** two review rounds in one run, and four markers a day
   (America/New_York). After two rounds, leave it for the next run; at the daily
-  limit, hand it to the owner.
+  limit, leave it for the next day's run. A limit is never a reason to hand off
+  or comment: it ends on its own.
 - **Skip a handed-off PR**: the newest comment by the `OWNER`
   with a footer that starts `Claude needs Jeff at <sha>:` names its current head,
   and the owner has not replied since, by the same footer test.
+  A handoff posted on an earlier day (America/New_York) only because the daily
+  limit was reached is not a handoff: ignore it and carry on.
   After a reply, give the decision to the fixer as the owner's instruction;
   "review again" means one more round, past the daily limit. `@dependabot` commands
   are never a reply.
@@ -111,7 +114,7 @@ branch, and the exact reasons and finding links:
 
 ## Handing to the owner
 
-When a fix needs a decision, a limit is reached, or the same step failed twice,
+When a fix needs a decision, or the same step failed twice,
 post one comment whose first line is `Claude needs Jeff at <full head sha>:` and
 the question, with options and your recommendation, then the footer. The PR is
 skipped until the head moves or the owner replies.
