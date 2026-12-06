@@ -675,12 +675,20 @@ function processTimeTrackingMarkers(files) {
     usedMarkers.add(marker.filePath);
 
     // The copy's own Stop, as late as its Start (give or take the dedup
-    // window), goes with it, so it can't end another activity.
+    // window), goes with it, so it can't end another activity. A Stop after
+    // a Start of another activity outside this session may be that
+    // activity's own Stop, so it is left for the pairing below.
     const toleranceMs = Math.abs(marker.parsedTime - session.start) + dedupWindowSeconds * 1000;
+    const otherStartBefore = stop => collapsedMarkers.some(other =>
+      other.action === 'Start' && !usedMarkers.has(other.filePath) &&
+      !sameActivity(other.description, marker.description) &&
+      other.parsedTime > marker.parsedTime && other.parsedTime < stop.parsedTime &&
+      !(other.parsedTime >= session.start && other.parsedTime < session.end));
     const copyStop = collapsedMarkers
       .filter(stop => stop.action === 'Stop' && !usedMarkers.has(stop.filePath) &&
         stop.parsedTime > marker.parsedTime &&
-        Math.abs(stop.parsedTime - session.end) <= toleranceMs)
+        Math.abs(stop.parsedTime - session.end) <= toleranceMs &&
+        !otherStartBefore(stop))
       .sort((x, y) => Math.abs(x.parsedTime - session.end) - Math.abs(y.parsedTime - session.end))[0];
     if (copyStop) usedMarkers.add(copyStop.filePath);
   }
