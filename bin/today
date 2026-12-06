@@ -388,7 +388,7 @@ async function main() {
     }
   }
 
-  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false) {
+  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, lean = false) {
     const log = quiet ? () => {} : console.log.bind(console);
     const timezone = getTimezone();
 
@@ -551,10 +551,12 @@ ${contextSection}`;
         fs.writeFileSync(promptFile, prompt);
         const userMessage = directRequest || 'What should I focus on right now?';
         try {
-          // --lean (TODAY_LEAN): no MCP servers, no skills, and only Bash and Read.
-          // An automated run that reads data and writes text needs nothing else, and
-          // the default tool set adds ~16K tokens to every API call.
-          const leanArgs = process.env.TODAY_LEAN === '1'
+          // --lean: no MCP servers, no skills, and only Bash and Read. An automated
+          // run that reads data and writes text needs nothing else, and the default
+          // tool set adds ~16K tokens to every API call. It is passed as an argument,
+          // not through the environment, so child processes (plugin sync, the claude
+          // CLI and any bin/today it runs) keep their own setting.
+          const leanArgs = lean
             ? ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--disable-slash-commands', '--tools', 'Bash,Read']
             : [];
           const result = spawnSync(claudeBinary, [...(model ? ['--model', model] : []), ...leanArgs, '--print', '--dangerously-skip-permissions', '--append-system-prompt-file', promptFile, '--', userMessage], {
@@ -662,7 +664,7 @@ ${contextSection}`;
   }
 
   async function runSession(request, options) {
-    const { sync, nonInteractive, quiet, date: targetDate, refreshContext } = options;
+    const { sync, nonInteractive, quiet, date: targetDate, refreshContext, lean } = options;
     const log = quiet ? () => {} : console.log.bind(console);
 
     if (request) {
@@ -684,7 +686,7 @@ ${contextSection}`;
       log('⚠️  Skipping sync (--no-sync flag provided)');
     }
 
-    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext);
+    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, lean === true);
   }
 
   // Helper to merge parent (global) options with command-specific options
@@ -752,7 +754,6 @@ ${contextSection}`;
     .argument('[request...]', 'Optional request for focused session')
     .action(async (requestParts, options) => {
       if (options.quiet) process.env.TODAY_QUIET = '1';
-      if (options.lean) process.env.TODAY_LEAN = '1';
       await ensureConfigAndDatabase();
 
       // Handle --focus option
@@ -818,6 +819,7 @@ ${contextSection}`;
     .description('Quick "what should I do right now?" session')
     .option('--no-sync', 'Skip sync step')
     .option('--non-interactive', 'Run in non-interactive mode')
+    .option('--lean', 'Non-interactive runs: no MCP servers or skills, only the Bash and Read tools')
     .action(async (options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase();
