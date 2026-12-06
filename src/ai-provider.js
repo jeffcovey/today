@@ -466,6 +466,9 @@ async function getConfiguredModel(options = {}) {
  * @param {number} [options.temperature=0] - Temperature (0-1)
  * @param {Object} [options.tools] - Tool definitions for the AI to use
  * @param {number} [options.maxSteps=5] - Maximum tool use iterations
+ * @param {number} [options.timeoutMs] - Give up after this long (default 180 s
+ *   on the CLI provider, no limit on SDK providers when unset)
+ * @param {AbortSignal} [options.abortSignal] - Abort signal for cancellation
  * @returns {Promise<string>} - The generated text
  */
 export async function createCompletion(options) {
@@ -489,6 +492,9 @@ export async function createCompletion(options) {
     maxOutputTokens: options.maxTokens || 1000,
     temperature: options.temperature ?? 0,
   };
+
+  const abortSignal = completionAbortSignal(options);
+  if (abortSignal) genOptions.abortSignal = abortSignal;
 
   // Add tools if provided
   if (options.tools) {
@@ -592,6 +598,26 @@ export async function createCompletion(options) {
 }
 
 /**
+ * One abort signal from options.timeoutMs and options.abortSignal, or null
+ * when neither is set. AbortSignal.timeout's timer does not hold the process
+ * open. (AbortSignal.any needs Node 20.3; engines allows 20.0.)
+ */
+function completionAbortSignal(options) {
+  const timeoutSignal = options.timeoutMs > 0 ? AbortSignal.timeout(options.timeoutMs) : null;
+  if (!timeoutSignal) return options.abortSignal || null;
+  if (!options.abortSignal) return timeoutSignal;
+  const controller = new AbortController();
+  for (const signal of [timeoutSignal, options.abortSignal]) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+/**
  * Estimate token count from character count (rough approximation: ~4 chars per token)
  */
 function estimateTokens(charCount) {
@@ -683,6 +709,9 @@ export async function streamCompletion(options) {
   return streamText(streamOptions);
 }
 
+// Features already warned about, so a sync logs each mismatch once
+const warnedFeatureModelMismatch = new Set();
+
 /**
  * Provider and model for one feature, from [ai.features.<feature>] when set,
  * so a feature can keep its own provider when [ai] points elsewhere (e.g.
@@ -693,10 +722,26 @@ export async function streamCompletion(options) {
  * @returns {{provider?: string, model?: string}}
  */
 export function getFeatureAIOptions(feature) {
-  const featureConfig = getFullConfig().ai?.features?.[feature] || {};
+  const aiConfig = getFullConfig().ai || {};
+  const featureConfig = aiConfig.features?.[feature] || {};
   const options = {};
   if (featureConfig.provider) options.provider = featureConfig.provider;
   if (featureConfig.model) options.model = featureConfig.model;
+
+  // A model without a provider runs on the [ai] provider. One that provider
+  // can't run is swapped for its default, so say so rather than quietly
+  // running a different model.
+  if (options.model && !options.provider) {
+    const providerName = aiConfig.provider || 'anthropic';
+    if (!modelMatchesProvider(options.model, providerName) && !warnedFeatureModelMismatch.has(feature)) {
+      warnedFeatureModelMismatch.add(feature);
+      console.warn(
+        `[AI Provider] [ai.features.${feature}] model "${options.model}" does not suit the ` +
+        `[ai] provider "${providerName}", so ${DEFAULT_MODELS[providerName] || 'its default'} is used. ` +
+        `Set provider in [ai.features.${feature}] too.`
+      );
+    }
+  }
   return options;
 }
 

@@ -178,6 +178,46 @@ describe('AI Provider (Vercel AI SDK)', () => {
       expect(getFeatureAIOptions('tasks')).toEqual({});
     });
 
+    test('warns when a model without a provider does not suit the [ai] provider', () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        getFullConfig.mockReturnValue({
+          ai: { provider: 'ollama', features: { mismatchfeature: { model: 'sonnet' } } },
+        });
+
+        expect(getFeatureAIOptions('mismatchfeature')).toEqual({ model: 'sonnet' });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toMatch(/mismatchfeature.*sonnet.*ollama.*llama3\.2/);
+
+        // Once per feature, not on every call
+        getFeatureAIOptions('mismatchfeature');
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('does not warn when the model suits the provider or a provider is set', () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        getFullConfig.mockReturnValue({
+          ai: {
+            provider: 'ollama',
+            features: {
+              matchfeature: { model: 'qwen2.5:7b' },
+              ownprovider: { provider: 'anthropic', model: 'sonnet' },
+            },
+          },
+        });
+
+        getFeatureAIOptions('matchfeature');
+        getFeatureAIOptions('ownprovider');
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     test('leaves out a model the feature does not set', () => {
       getFullConfig.mockReturnValue({
         ai: { provider: 'ollama', features: { plans: { provider: 'anthropic' } } },

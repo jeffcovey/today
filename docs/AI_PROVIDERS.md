@@ -261,8 +261,18 @@ model = "qwen2.5:7b"
 # Plan summaries, suggestions, themes and goals stay on Claude
 [ai.features.plans]
 provider = "anthropic"
-# model = "sonnet"   # optional; the provider's default otherwise
+# model = "sonnet"   # optional; see below
 ```
+
+Without a feature `model`, the feature uses `[ai].model` when that model
+belongs to the feature's provider (for example `[ai] provider =
+"anthropic-api"`, `model = "opus"` with a feature `provider = "anthropic"`
+runs the feature on opus), and the provider's default otherwise.
+
+A feature `model` without a feature `provider` runs on the `[ai]` provider.
+If that provider can't run it (`model = "sonnet"` under `[ai] provider =
+"ollama"`), the provider's default is used and a warning is logged, so set
+`provider` alongside `model`.
 
 Features that read `[ai.features.<name>]`:
 
@@ -270,6 +280,12 @@ Features that read `[ai.features.<name>]`:
 |---------|----------------|
 | `plans` | Daily summaries, tomorrow's suggestions, themes and goals, period summaries (markdown-plans) |
 | `tasks` | Stage and priority tagging of vault tasks (markdown-tasks `auto_classify_stages`, `auto_add_priority`) |
+
+Task tagging uses keyword rules when no AI is set up (no `claude` binary or
+API key). When the provider is Ollama and it does not answer, tagging writes
+nothing and waits for the next sync, so an outage leaves no keyword tags
+behind. A run stops starting AI batches after five minutes; the remaining
+tasks are tagged on later syncs.
 
 Everything else (email filing, topic tagging, natural-language search, the
 vault chat panel, commit messages) uses `[ai]`.

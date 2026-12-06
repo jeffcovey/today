@@ -1,0 +1,229 @@
+/**
+ * AI stage and priority tagging in plugins/markdown-tasks/write.js.
+ *
+ * The end-to-end tests run the plugin against a stand-in Ollama server (or a
+ * closed port) set up through a throwaway config.toml, so they never reach a
+ * real model.
+ */
+
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { execFile } from 'child_process';
+import { fileURLToPath } from 'url';
+import {
+  AI_BATCH_TIMEOUT_MS,
+  nextBatchTimeoutMs,
+  parseStageReply,
+  taggingMode,
+} from '../src/task-ai-tagging.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WRITE_SCRIPT = path.join(REPO_ROOT, 'plugins/markdown-tasks/write.js');
+const TASKS_PATH = 'tasks/tasks.md';
+
+describe('parseStageReply', () => {
+  test('keeps only the three stages, for tasks in the batch', () => {
+    const reply = `Here you go:
+[
+  {"index": 0, "stage": "Back Stage"},
+  {"index": 1},
+  {"index": 2, "stage": "off-stage"},
+  {"index": 3, "stage": "front-stage"},
+  {"index": "4", "stage": "back-stage"},
+  {"index": 9, "stage": "back-stage"},
+  {"index": 3, "stage": "off-stage"},
+  null
+]`;
+
+    expect(parseStageReply(reply, 5)).toEqual([
+      { index: 2, stage: 'off-stage' },
+      { index: 3, stage: 'front-stage' },
+    ]);
+  });
+
+  test('is empty for a reply with no usable JSON array', () => {
+    expect(parseStageReply('', 3)).toEqual([]);
+    expect(parseStageReply('no idea', 3)).toEqual([]);
+    expect(parseStageReply('[not json]', 3)).toEqual([]);
+    expect(parseStageReply(undefined, 3)).toEqual([]);
+  });
+});
+
+describe('taggingMode', () => {
+  test('uses AI when the provider answers', () => {
+    expect(taggingMode({ useAI: true, providerName: 'ollama', available: true })).toBe('ai');
+  });
+
+  test('skips when a configured Ollama does not answer', () => {
+    expect(taggingMode({ useAI: true, providerName: 'ollama', available: false })).toBe('skip');
+  });
+
+  test('falls back to keywords when no AI is set up', () => {
+    expect(taggingMode({ useAI: true, providerName: 'anthropic', available: false })).toBe('keywords');
+    expect(taggingMode({ useAI: true, providerName: 'openai', available: false })).toBe('keywords');
+    expect(taggingMode({ useAI: false, providerName: 'ollama', available: false })).toBe('keywords');
+  });
+});
+
+describe('nextBatchTimeoutMs', () => {
+  test('gives each batch at most the batch timeout', () => {
+    expect(nextBatchTimeoutMs(10_000_000, 0)).toBe(AI_BATCH_TIMEOUT_MS);
+  });
+
+  test('shrinks to the time left in the run', () => {
+    expect(nextBatchTimeoutMs(20_000, 0)).toBe(20_000);
+  });
+
+  test('is 0 once the run budget is spent', () => {
+    expect(nextBatchTimeoutMs(1000, 500)).toBe(0);
+    expect(nextBatchTimeoutMs(1000, 5000)).toBe(0);
+  });
+});
+
+describe('markdown-tasks/write.js AI tagging', () => {
+  let dir;
+  let tasksFile;
+  let server;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-tasks-ai-'));
+    tasksFile = path.join(dir, TASKS_PATH);
+    fs.mkdirSync(path.dirname(tasksFile), { recursive: true });
+  });
+
+  afterEach(async () => {
+    if (server) {
+      await new Promise(resolve => server.close(resolve));
+      server = null;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function writeConfig(toml) {
+    const configPath = path.join(dir, 'config.toml');
+    fs.writeFileSync(configPath, toml);
+    return configPath;
+  }
+
+  // A stand-in Ollama: /api/tags answers, /api/chat replies with `content`
+  async function startFakeOllama(content) {
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/api/tags') {
+          res.end(JSON.stringify({ models: [] }));
+        } else if (req.url === '/api/chat') {
+          res.end(JSON.stringify({
+            model: 'llama3.2',
+            created_at: new Date(0).toISOString(),
+            message: { role: 'assistant', content },
+            done: true,
+            done_reason: 'stop',
+            prompt_eval_count: 1,
+            eval_count: 1,
+          }));
+        } else {
+          res.statusCode = 404;
+          res.end('{}');
+        }
+      });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+
+  // A port nothing listens on
+  async function closedPortURL() {
+    const probe = http.createServer();
+    await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address();
+    await new Promise(resolve => probe.close(resolve));
+    return `http://127.0.0.1:${port}`;
+  }
+
+  function runWrite(entry, configPath) {
+    const env = {
+      ...process.env,
+      PROJECT_ROOT: dir,
+      VAULT_PATH: dir,
+      TODAY_CONFIG: configPath,
+      PLUGIN_CONFIG: JSON.stringify({ directory: 'tasks', default_task_file: TASKS_PATH }),
+      ENTRY_JSON: JSON.stringify(entry),
+    };
+    for (const key of ['OLLAMA_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']) delete env[key];
+    return new Promise((resolve, reject) => {
+      execFile('node', [WRITE_SCRIPT], { env, encoding: 'utf8', timeout: 30000 }, (err, stdout) => {
+        if (stdout) {
+          try {
+            resolve(JSON.parse(stdout));
+            return;
+          } catch (parseErr) {
+            reject(parseErr);
+            return;
+          }
+        }
+        reject(err || new Error('no output'));
+      });
+    });
+  }
+
+  const taskEntries = titles => titles.map((title, i) => ({
+    id: `t${i}`,
+    title,
+    file_path: TASKS_PATH,
+    line_number: i + 1,
+  }));
+
+  test('classify-stages writes only valid stages from the model', async () => {
+    const titles = ['Water the ferns', 'Sort the spice rack', 'Phone the plumber'];
+    fs.writeFileSync(tasksFile, titles.map(t => `- [ ] ${t}`).join('\n') + '\n');
+    const baseURL = await startFakeOllama(
+      '[{"index":0,"stage":"Back Stage"},{"index":1},{"index":2,"stage":"front-stage"}]'
+    );
+    const configPath = writeConfig(`[ai]\nprovider = "ollama"\n\n[ai.ollama]\nbase_url = "${baseURL}"\n`);
+
+    const result = await runWrite({ action: 'classify-stages', tasks: taskEntries(titles) }, configPath);
+
+    expect(result).toMatchObject({ success: true, used_ai: true, classified: 1 });
+    expect(fs.readFileSync(tasksFile, 'utf8')).toBe(
+      '- [ ] Water the ferns\n- [ ] Sort the spice rack\n- [ ] Phone the plumber #stage/front-stage\n'
+    );
+  });
+
+  test.each(['classify-stages', 'add-priority'])(
+    '%s writes no keyword tags while a configured Ollama is unreachable',
+    async (action) => {
+      const before = '- [ ] Phone the plumber\n- [ ] Fix the gate latch\n';
+      fs.writeFileSync(tasksFile, before);
+      const configPath = writeConfig(
+        `[ai]\nprovider = "ollama"\n\n[ai.ollama]\nbase_url = "${await closedPortURL()}"\n`
+      );
+
+      const result = await runWrite(
+        { action, tasks: taskEntries(['Phone the plumber', 'Fix the gate latch']) },
+        configPath
+      );
+
+      expect(result).toMatchObject({ success: false, provider_unavailable: true });
+      expect(result.error).toMatch(/ollama/);
+      expect(fs.readFileSync(tasksFile, 'utf8')).toBe(before);
+    }
+  );
+
+  test('still uses keywords when no AI provider is set up', async () => {
+    fs.writeFileSync(tasksFile, '- [ ] Call the plumber\n');
+    const configPath = writeConfig('[ai]\nprovider = "openai"\n');
+
+    const result = await runWrite(
+      { action: 'classify-stages', tasks: taskEntries(['Call the plumber']) },
+      configPath
+    );
+
+    expect(result).toMatchObject({ success: true, used_ai: false, classified: 1 });
+    expect(fs.readFileSync(tasksFile, 'utf8')).toBe('- [ ] Call the plumber #stage/front-stage\n');
+  });
+});
