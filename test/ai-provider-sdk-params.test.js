@@ -61,6 +61,32 @@ describe('AI Provider passes SDK-supported option names', () => {
       expect(stepCountIs).toHaveBeenCalledWith(5);
     });
 
+    test('passes an abort signal that fires after timeoutMs', async () => {
+      await createCompletion({ messages, timeoutMs: 20 });
+
+      const { abortSignal } = generateText.mock.calls[0][0];
+      expect(abortSignal).toBeInstanceOf(AbortSignal);
+      expect(abortSignal.aborted).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 60));
+      expect(abortSignal.aborted).toBe(true);
+    });
+
+    test('a caller abort signal still cancels when timeoutMs is set', async () => {
+      const controller = new AbortController();
+      await createCompletion({ messages, timeoutMs: 60000, abortSignal: controller.signal });
+
+      const { abortSignal } = generateText.mock.calls[0][0];
+      expect(abortSignal.aborted).toBe(false);
+      controller.abort();
+      expect(abortSignal.aborted).toBe(true);
+    });
+
+    test('sends no abort signal when neither is given', async () => {
+      await createCompletion({ messages });
+
+      expect(generateText.mock.calls[0][0]).not.toHaveProperty('abortSignal');
+    });
+
     test('omits stopWhen when no tools are provided', async () => {
       await createCompletion({ messages });
 
