@@ -17,7 +17,9 @@ import { createCompletion, getFeatureAIOptions, getProviderName, isAIAvailable }
 import {
   AI_RUN_BUDGET_MS,
   batchTimeoutMs,
+  NO_USABLE_REPLY,
   nextBatchTimeoutMs,
+  parsePriorityReply,
   parseStageReply,
   reportBatchError,
   summarizeBatches,
@@ -596,7 +598,10 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
 
             // Only known stages for tasks in this batch; anything else would
             // write a bad tag that marks the task classified for good
-            for (const cls of parseStageReply(result, batch.length)) {
+            const stages = parseStageReply(result, batch.length);
+            // A reply with nothing usable (prose, bad JSON) is a failed batch
+            if (stages.length === 0) throw new Error(NO_USABLE_REPLY);
+            for (const cls of stages) {
               const taskInfo = batch[cls.index];
 
               const stage = `#stage/${cls.stage}`;
@@ -883,27 +888,22 @@ ${JSON.stringify(batch.map((t, idx) => ({ index: idx, title: t.title })), null, 
               timeoutMs,
             })) || '';
 
-            const jsonMatch = result.match(/\[[\s\S]*\]/);
-            if (jsonMatch) {
-              const classifications = JSON.parse(jsonMatch[0]);
+            // Only known priorities for tasks in this batch, checked before
+            // any line changes so a bad entry cannot stop the batch midway
+            const priorities = parsePriorityReply(result, batch.length);
+            // A reply with nothing usable (prose, bad JSON) is a failed batch
+            if (priorities.length === 0) throw new Error(NO_USABLE_REPLY);
+            for (const cls of priorities) {
+              const taskInfo = batch[cls.index];
+              let newLine = taskInfo.line;
 
-              for (const cls of classifications) {
-                const taskInfo = batch[cls.index];
-                if (!taskInfo || !cls.priority) continue;
-
-                // Validate priority emoji
-                if (!['🔺', '⏫', '🔼', '🔽', '⏬'].includes(cls.priority)) continue;
-
-                let newLine = taskInfo.line;
-
-                // Insert priority after "- [ ] title" but before tags/dates
-                const match = newLine.match(/^(- \[ \] [^#➕📅⏳✅🔁]+)(.*)/);
-                if (match) {
-                  newLine = `${match[1].trimEnd()} ${cls.priority}${match[2] ? ' ' + match[2].trim() : ''}`;
-                  lines[taskInfo.lineIndex] = newLine;
-                  modified = true;
-                  totalPrioritized++;
-                }
+              // Insert priority after "- [ ] title" but before tags/dates
+              const match = newLine.match(/^(- \[ \] [^#➕📅⏳✅🔁]+)(.*)/);
+              if (match) {
+                newLine = `${match[1].trimEnd()} ${cls.priority}${match[2] ? ' ' + match[2].trim() : ''}`;
+                lines[taskInfo.lineIndex] = newLine;
+                modified = true;
+                totalPrioritized++;
               }
             }
           } catch (err) {

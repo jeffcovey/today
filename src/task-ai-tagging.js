@@ -80,17 +80,23 @@ export function reportBatchError(action, err) {
   return message;
 }
 
+export const VALID_PRIORITIES = ['🔺', '⏫', '🔼', '🔽', '⏬'];
+
+// Message for a batch whose reply gave nothing to write, so it counts as failed
+export const NO_USABLE_REPLY = 'no usable JSON in reply';
+
 /**
- * Pull the stage classifications out of a model's reply, keeping only entries
- * that name a task in the batch and one of the three stages. Anything else is
- * dropped, so the task stays untagged and is tried again next sync instead of
- * getting a tag like `#stage/undefined` that marks it classified for good.
+ * Pull `{index, [field]}` entries out of a model's reply, keeping only those
+ * that name a task in the batch (an integer index) and an allowed value.
+ * Anything else is dropped, and only the first entry for an index is kept.
  * @param {string} reply
  * @param {number} batchLength
- * @returns {Array<{index: number, stage: string}>}
+ * @param {string} field
+ * @param {Array<string>} allowed
+ * @returns {Array<object>}
  */
-export function parseStageReply(reply, batchLength) {
-  const jsonMatch = (reply || '').match(/\[[\s\S]*\]/);
+function parseTagReply(reply, batchLength, field, allowed) {
+  const jsonMatch = (typeof reply === 'string' ? reply : '').match(/\[[\s\S]*\]/);
   if (!jsonMatch) return [];
   let parsed;
   try {
@@ -104,14 +110,39 @@ export function parseStageReply(reply, batchLength) {
   const out = [];
   for (const cls of parsed) {
     if (!cls || typeof cls !== 'object') continue;
-    const { index, stage } = cls;
+    const index = cls.index;
+    const value = cls[field];
     if (!Number.isInteger(index) || index < 0 || index >= batchLength) continue;
-    if (!VALID_STAGES.includes(stage)) continue;
+    if (!allowed.includes(value)) continue;
     if (seen.has(index)) continue;
     seen.add(index);
-    out.push({ index, stage });
+    out.push({ index, [field]: value });
   }
   return out;
+}
+
+/**
+ * Pull the stage classifications out of a model's reply, keeping only entries
+ * that name a task in the batch and one of the three stages. Anything else is
+ * dropped, so the task stays untagged and is tried again next sync instead of
+ * getting a tag like `#stage/undefined` that marks it classified for good.
+ * @param {string} reply
+ * @param {number} batchLength
+ * @returns {Array<{index: number, stage: string}>}
+ */
+export function parseStageReply(reply, batchLength) {
+  return parseTagReply(reply, batchLength, 'stage', VALID_STAGES);
+}
+
+/**
+ * Pull the priority emojis out of a model's reply, keeping only entries that
+ * name a task in the batch and one of the five priority emojis.
+ * @param {string} reply
+ * @param {number} batchLength
+ * @returns {Array<{index: number, priority: string}>}
+ */
+export function parsePriorityReply(reply, batchLength) {
+  return parseTagReply(reply, batchLength, 'priority', VALID_PRIORITIES);
 }
 
 /**

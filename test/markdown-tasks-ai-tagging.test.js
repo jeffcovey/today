@@ -17,6 +17,7 @@ import {
   batchTimeoutMs,
   nextBatchTimeoutMs,
   summarizeBatches,
+  parsePriorityReply,
   parseStageReply,
   taggingMode,
 } from '../src/task-ai-tagging.js';
@@ -50,6 +51,35 @@ describe('parseStageReply', () => {
     expect(parseStageReply('no idea', 3)).toEqual([]);
     expect(parseStageReply('[not json]', 3)).toEqual([]);
     expect(parseStageReply(undefined, 3)).toEqual([]);
+  });
+});
+
+describe('parsePriorityReply', () => {
+  test('keeps only the five priority emojis, for tasks in the batch', () => {
+    const reply = `[
+  {"index": 0, "priority": "⏫"},
+  null,
+  "🔺",
+  {"index": "length", "priority": "🔼"},
+  {"index": 1, "priority": "high"},
+  {"index": 1.5, "priority": "🔽"},
+  {"index": -1, "priority": "🔽"},
+  {"index": 2, "priority": "⏬"},
+  {"index": 2, "priority": "🔺"},
+  {"index": 3, "priority": "🔺"}
+]`;
+
+    expect(parsePriorityReply(reply, 3)).toEqual([
+      { index: 0, priority: '⏫' },
+      { index: 2, priority: '⏬' },
+    ]);
+  });
+
+  test('is empty for a reply with no usable JSON array', () => {
+    expect(parsePriorityReply('', 3)).toEqual([]);
+    expect(parsePriorityReply('All of these look medium to me.', 3)).toEqual([]);
+    expect(parsePriorityReply('[not json]', 3)).toEqual([]);
+    expect(parsePriorityReply('{"index": 0, "priority": "⏫"}', 3)).toEqual([]);
   });
 });
 
@@ -271,6 +301,52 @@ describe('markdown-tasks/write.js AI tagging', () => {
       expect(fs.readFileSync(tasksFile, 'utf8')).toBe(before);
     }
   );
+
+  test.each([
+    ['a null entry', '[{"index":0,"priority":"⏫"}, null]'],
+    ['an index that is not a number', '[{"index":0,"priority":"⏫"}, {"index":"length","priority":"🔼"}]'],
+  ])('add-priority skips %s and still reports the tag it wrote', async (_label, reply) => {
+    fs.writeFileSync(tasksFile, '- [ ] Fix the gate latch\n');
+    const baseURL = await startFakeOllama(reply);
+    const configPath = writeConfig(`[ai]\nprovider = "ollama"\n\n[ai.ollama]\nbase_url = "${baseURL}"\n`);
+
+    const result = await runWrite(
+      { action: 'add-priority', tasks: taskEntries(['Fix the gate latch']) },
+      configPath
+    );
+
+    expect(result).toMatchObject({
+      success: true,
+      used_ai: true,
+      prioritized: 1,
+      ai_failed_batches: 0,
+      files_modified: [TASKS_PATH],
+      exitCode: 0,
+    });
+    expect(fs.readFileSync(tasksFile, 'utf8')).toBe('- [ ] Fix the gate latch ⏫\n');
+  });
+
+  test.each([
+    ['classify-stages', 'These all look like solo work to me.'],
+    ['classify-stages', '[{"index":0,"stage":"Back Stage"}]'],
+    ['add-priority', 'These all look like medium priority to me.'],
+    ['add-priority', '[{"index":0,"priority":"high"}]'],
+  ])('%s counts a reply with nothing usable as a failed batch (%s)', async (action, reply) => {
+    const before = '- [ ] Phone the plumber\n- [ ] Fix the gate latch\n';
+    fs.writeFileSync(tasksFile, before);
+    const baseURL = await startFakeOllama(reply);
+    const configPath = writeConfig(`[ai]\nprovider = "ollama"\n\n[ai.ollama]\nbase_url = "${baseURL}"\n`);
+
+    const result = await runWrite(
+      { action, tasks: taskEntries(['Phone the plumber', 'Fix the gate latch']) },
+      configPath
+    );
+
+    expect(result).toMatchObject({ success: false, used_ai: true, ai_failed_batches: 1, exitCode: 1 });
+    expect(result.error).toMatch(/no usable JSON in reply/);
+    expect(result.stderr).toMatch(new RegExp(`${action}: AI batch failed: no usable JSON in reply`));
+    expect(fs.readFileSync(tasksFile, 'utf8')).toBe(before);
+  });
 
   test.each(['/', '/api', '/api/'])(
     'classify-stages reaches Ollama when base_url ends in "%s"',

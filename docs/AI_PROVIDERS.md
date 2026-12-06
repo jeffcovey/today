@@ -287,9 +287,10 @@ Task tagging uses keyword rules when no AI is set up (no `claude` binary or
 API key). When the provider is Ollama and it does not answer, tagging writes
 nothing and waits for the next sync, so an outage leaves no keyword tags
 behind. Each batch of 20 tasks may take up to a minute, or three minutes with
-Ollama, which may first have to load the model. A batch that fails or times
-out is logged and its tasks are tried again next sync; when every batch in a
-run fails, the run reports an error rather than success. A run stops starting
+Ollama, which may first have to load the model. A batch that fails, times
+out, or gets a reply with no usable JSON tags (prose, an unknown stage or
+priority) is logged and its tasks are tried again next sync; when every batch
+in a run fails, the run reports an error rather than success. A run stops starting
 AI batches after five minutes; the remaining tasks are tagged on later syncs.
 
 Everything else (email filing, topic tagging, natural-language search, the
