@@ -66,6 +66,22 @@ describe('describeUpdateFailure', () => {
     expect(describeUpdateFailure({ status: 1, stderr })).toBe('Error: could not open database');
   });
 
+  test('prefers the error line over a later line that names no error', () => {
+    const stderr = 'Error: unknown model example-typo\nRun with --help for usage\n';
+
+    expect(describeUpdateFailure({ status: 1, stderr })).toBe('Error: unknown model example-typo');
+  });
+
+  test('takes an error line from stdout when stderr is empty', () => {
+    const stdout = 'Some partial text\nAPI Error: model example-typo not found\n\n';
+
+    expect(describeUpdateFailure({ status: 1, stdout, stderr: '' })).toBe('API Error: model example-typo not found');
+  });
+
+  test('does not report ordinary stdout text as the reason', () => {
+    expect(describeUpdateFailure({ status: 1, stdout: 'Partial update text\n', stderr: '' })).toBe('exit status 1');
+  });
+
   test('uses the last stderr line when none names an error', () => {
     expect(describeUpdateFailure({ status: 1, stderr: 'first\nmodel not available\n' })).toBe('model not available');
   });

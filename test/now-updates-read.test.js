@@ -76,7 +76,24 @@ describe('now-updates read.js', () => {
     expect(json.metadata.reason).toContain('update failed');
     expect(json.metadata.reason).toContain('unknown model example-typo');
     expect(stderr).toContain('unknown model example-typo');
+    // The plugin loader shows only a context plugin's top-level message
+    expect(json.message).toContain('unknown model example-typo');
     expect(fs.existsSync(path.join(tempRoot, 'vault', 'now.md'))).toBe(false);
+  });
+
+  test('reports an error the claude CLI printed on stdout', () => {
+    writeFakeToday("echo 'API Error: model example-typo not found'\nexit 1");
+
+    const { json } = runRead({ model: 'example-typo' });
+
+    expect(json.metadata.reason).toContain('model example-typo not found');
+    expect(json.message).toContain('model example-typo not found');
+  });
+
+  test('leaves the message unset when the update succeeds', () => {
+    writeFakeToday("echo 'Fake update body'");
+
+    expect(runRead().json.message).toBeUndefined();
   });
 
   test('records when bin/today printed nothing', () => {

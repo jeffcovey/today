@@ -287,6 +287,8 @@ async function main() {
     metadata.reason = result.error;
     console.error(`now-updates: ${result.error}`);
   }
+  // The plugin loader shows a context plugin's top-level message, not its metadata
+  const message = result?.error ? `now.md not updated: ${result.error}` : undefined;
 
   if (newUpdate) {
     updates.unshift({ timestamp: now, content: newUpdate });
@@ -306,7 +308,7 @@ async function main() {
     }
   }
 
-  console.log(JSON.stringify({ context, metadata }));
+  console.log(JSON.stringify({ context, metadata, message }));
 }
 
 main().catch(err => {
