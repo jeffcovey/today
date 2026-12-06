@@ -18,6 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
+import { describeUpdateFailure } from '../../src/now-updates-utils.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -31,6 +32,9 @@ const updateInstructions = (config.instructions || '').trim();
 const userAiInstructions = (config.ai_instructions || '').trim();
 // Model for each update's session; empty uses [ai] interactive_model / the CLI default
 const updateModel = (config.model || '').trim();
+
+// How long one update may run before it is abandoned
+const UPDATE_TIMEOUT_MS = 180000;
 
 // Divider pattern between updates
 const DIVIDER = '\n\n---\n\n';
@@ -169,19 +173,6 @@ function shellQuote(value) {
 }
 
 /**
- * Summarize why a bin/today run failed: the last non-empty stderr line, or
- * the exit status. Kept short because it lands in the plugin's metadata.
- */
-function describeFailure(error) {
-  const stderrLines = String(error.stderr || '').split('\n').map(l => l.trim()).filter(Boolean);
-  let detail = stderrLines.length > 0
-    ? stderrLines[stderrLines.length - 1]
-    : (error.signal ? `killed by ${error.signal}` : `exit status ${error.status ?? 'unknown'}`);
-  if (detail.length > 200) detail = detail.slice(0, 197) + '...';
-  return detail;
-}
-
-/**
  * Generate a new update by calling bin/today with instructions.
  * Returns { content } on success, { error } when bin/today failed or printed
  * nothing, or null when no instructions are configured.
@@ -205,7 +196,7 @@ function generateUpdate(now) {
       {
         cwd: projectRoot,
         encoding: 'utf8',
-        timeout: 180000,
+        timeout: UPDATE_TIMEOUT_MS,
         env: { ...process.env, SKIP_UPDATE_CHECK: '1', SKIP_DEP_CHECK: '1', NOW_UPDATES_GENERATING: '1' }
       }
     );
@@ -215,7 +206,7 @@ function generateUpdate(now) {
 
     return { content: `## Update: ${timestamp}\n\n${cleanOutput}` };
   } catch (error) {
-    return { error: `update failed${updateModel ? ` (model ${updateModel})` : ''}: ${describeFailure(error)}` };
+    return { error: `update failed${updateModel ? ` (model ${updateModel})` : ''}: ${describeUpdateFailure(error, UPDATE_TIMEOUT_MS)}` };
   }
 }
 

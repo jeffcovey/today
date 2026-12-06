@@ -574,6 +574,11 @@ ${contextSection}`;
             console.log(result.stdout.toString());
           }
           if (result.status !== 0) {
+            // In quiet mode claude's stderr was captured; pass it on so the
+            // caller (e.g. the now-updates plugin) can tell why it failed
+            if (quiet && result.stderr) {
+              process.stderr.write(result.stderr);
+            }
             process.exit(result.status || 1);
           }
         } finally {

@@ -136,8 +136,10 @@ process.exit(result.status ?? 1);
  * Run bin/today against a fake `claude` CLI that records its arguments and
  * whether TODAY_MODEL reached it. The config sets interactive_model to
  * "config-model" so a test can tell the override from the default.
+ * `claudeBody` is the fake CLI's code after it records; the default prints a
+ * reply and exits 0.
  */
-function withFakeClaude(callback) {
+function withFakeClaude(callback, claudeBody = "console.log('fake reply');") {
   const dir = mkdtempSync(path.join(tmpdir(), 'today-fake-claude-'));
   const binDir = path.join(dir, 'bin');
   mkdirSync(binDir);
@@ -157,7 +159,7 @@ require('fs').writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({
   args: process.argv.slice(2),
   todayModel: process.env.TODAY_MODEL ?? null,
 }));
-console.log('fake reply');
+${claudeBody}
 `);
   chmodSync(fakeClaude, 0o755);
 
@@ -259,6 +261,17 @@ describe('bin/today CLI', () => {
         expect(result.exitCode).toBe(0);
         expect(modelArg(readRecord())).toBe('opus');
       });
+    });
+  });
+
+  describe('--non-interactive --quiet', () => {
+    test('passes on the claude CLI error when it fails', () => {
+      withFakeClaude(({ env }) => {
+        const result = runToday('--skip-update-check --non-interactive --no-sync --quiet "hello"', { env });
+
+        expect(result.exitCode).toBe(3);
+        expect(result.stderr).toContain('model example-typo not found');
+      }, "console.error('API Error: model example-typo not found');\nprocess.exit(3);");
     });
   });
 
