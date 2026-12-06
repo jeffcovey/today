@@ -14,12 +14,14 @@ Claude reviews and fixes pull requests on a schedule. The owner merges.
 1. Open it as ready for review. Drafts are left alone.
 2. The next pass reviews it and posts `Claude review: <base>..<head> — …`.
 3. A separate agent fixes or answers the findings, failed checks, conflicts, and
-   threads, and another round reviews those fixes.
+   threads, and another round reviews those fixes. That follow-up round counts
+   only confirmed findings, so the rounds settle.
 4. When it is green, up to date, and fully reviewed, it gets the
    `ready-to-merge` label. `bin/pr-ready` is the authority; the label is as old
    as the last pass.
 5. The owner merges. If the pass needs a decision first, it comments
-   `Claude needs Jeff at <sha>:` and waits for a reply or a push.
+   `Claude needs Jeff at <sha>:` and waits for a reply or a push. A handoff
+   that only asks whether to review again does not count.
 
 Label a PR `hands-off` to keep the pass away from it. Only PRs by the owner, and
 Dependabot's, are worked on.
