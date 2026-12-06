@@ -42,11 +42,30 @@ describe('now-updates describeFailure', () => {
     expect(describeFailure({ status: 1, stderr: 'one\ntwo\n' }, timeoutMs)).toBe('two');
   });
 
-  test('uses an error-looking stdout line only when stderr is empty', () => {
+  test('uses a stdout error line when stderr is empty', () => {
     const stdout = 'Some update text\nAPI Error: rate limited\n';
     expect(describeFailure({ status: 1, stderr: '', stdout }, timeoutMs)).toBe('API Error: rate limited');
     expect(describeFailure({ status: 1, stderr: '', stdout: 'Some update text\n' }, timeoutMs))
       .toBe('bin/today exited with status 1');
+  });
+
+  test('prefers a stdout error line to a stderr line with no error in it', () => {
+    const err = { status: 1, stderr: 'Warning: email plugin is slow\n', stdout: 'Update text\nAPI Error: rate limited\n' };
+    expect(describeFailure(err, timeoutMs)).toBe('API Error: rate limited');
+  });
+
+  test('still prefers a stderr error line to a stdout error line', () => {
+    const err = { status: 1, stderr: 'ERROR: Unknown context profile "now"\n', stdout: 'Error: rate limited\n' };
+    expect(describeFailure(err, timeoutMs)).toBe('ERROR: Unknown context profile "now"');
+  });
+
+  test('counts a stdout line only when it starts like an error report', () => {
+    const stdout = 'The build failed twice today\nNo errors in the inbox\n';
+    expect(describeFailure({ status: 1, stderr: 'Warning: email plugin is slow\n', stdout }, timeoutMs))
+      .toBe('Warning: email plugin is slow');
+    expect(describeFailure({ status: 1, stderr: '', stdout }, timeoutMs)).toBe('bin/today exited with status 1');
+    expect(describeFailure({ status: 1, stderr: '', stdout: 'ERROR [E42]: quota exceeded\n' }, timeoutMs))
+      .toBe('ERROR [E42]: quota exceeded');
   });
 
   test('says how bin/today ended when it printed nothing', () => {

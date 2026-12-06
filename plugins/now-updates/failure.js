@@ -5,7 +5,10 @@
  * In order: a timeout (whatever was printed before it); else the last
  * error-looking stderr line, skipping stack frames, so a stack or Node's
  * closing "Node.js v22..." line doesn't stand in for the error; else the last
- * stderr line; else an error-looking stdout line; else how bin/today ended.
+ * stdout line that starts like an error report ("Error:", "API Error:" or
+ * "ERROR:", optionally with a "[CODE]" before the colon), since a stray
+ * stderr warning must not hide the claude CLI's reason; else the last stderr
+ * line; else how bin/today ended.
  * Never err.message, which repeats the whole command line, instructions
  * included.
  *
@@ -21,12 +24,13 @@ export function describeFailure(err, timeoutMs) {
     .split('\n')
     .map(line => line.trim())
     .filter(line => line && !/^at\s/.test(line));
-  const lastErrorLine = lines => lines.findLast(line => /error|failed/i.test(line));
   const lines = usableLines(err?.stderr);
   // bin/today passes the claude CLI's stdout on, and the CLI may print its
-  // error there; only an error-looking stdout line counts, not update text
-  const stdoutErrorLine = lines.length ? undefined : lastErrorLine(usableLines(err?.stdout));
-  let detail = lastErrorLine(lines) || lines.at(-1) || stdoutErrorLine;
+  // error there; only a line that starts like an error report counts, not
+  // update text that happens to mention an error
+  const stdoutErrorLine = usableLines(err?.stdout)
+    .findLast(line => /^(?:API Error|Error|ERROR)(?: \[[^\]]+\])?:/.test(line));
+  let detail = lines.findLast(line => /error|failed/i.test(line)) || stdoutErrorLine || lines.at(-1);
   if (!detail) {
     if (err?.signal) return `bin/today was stopped (${err.signal})`;
     if (typeof err?.status === 'number') return `bin/today exited with status ${err.status}`;
