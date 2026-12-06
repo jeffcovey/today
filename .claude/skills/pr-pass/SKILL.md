@@ -132,9 +132,10 @@ branch, and the exact reasons and finding links:
 > else is working on it, so stop and report, with no push and no comment.
 > Otherwise `git push origin HEAD:<branch>` in the foreground with no pipe,
 > never forced: `[agent-proxy]` lines appear only after a foreground command
-> fails. The pre-push hook runs the full test suite, so give the push the
-> longest foreground timeout (600000 ms), and report a push stopped by that
-> timeout as a timeout. If GitHub rejects the
+> fails. The pre-push hook runs the full test suite on every push, so give
+> each push (this one, the fallback push below, and a `main` fix's new branch)
+> the longest foreground timeout (600000 ms), and report a push stopped by
+> that timeout as a timeout. If GitHub rejects the
 > push as non-fast-forward, the head moved after your check: stop and report,
 > with no other push, no merge or rebase, and no comment.
 > If the pre-push hook fails only on tests that also fail on `main`,
