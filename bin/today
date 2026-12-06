@@ -388,7 +388,7 @@ async function main() {
     }
   }
 
-  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false) {
+  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, modelOverride = null) {
     const log = quiet ? () => {} : console.log.bind(console);
     const timezone = getTimezone();
 
@@ -523,8 +523,10 @@ ${contextSection}`;
     }
 
     const interactiveProvider = getInteractiveProviderName();
-    // --model (TODAY_MODEL) wins over [ai] interactive_model for this session
-    const model = process.env.TODAY_MODEL || getInteractiveModel();
+    // --model wins over [ai] interactive_model for this session. It is passed
+    // as an argument, not through the environment, so child processes (plugin
+    // sync, the claude CLI and any bin/today it runs) keep their own default.
+    const model = modelOverride || getInteractiveModel();
 
     // Check if this provider requires a binary and if it's installed
     const { available, requirement, binaryPath } = checkProviderBinarySync(interactiveProvider, spawnSync);
@@ -657,7 +659,7 @@ ${contextSection}`;
   }
 
   async function runSession(request, options) {
-    const { sync, nonInteractive, quiet, date: targetDate, refreshContext } = options;
+    const { sync, nonInteractive, quiet, date: targetDate, refreshContext, model } = options;
     const log = quiet ? () => {} : console.log.bind(console);
 
     if (request) {
@@ -679,7 +681,7 @@ ${contextSection}`;
       log('⚠️  Skipping sync (--no-sync flag provided)');
     }
 
-    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext);
+    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, model);
   }
 
   // Helper to merge parent (global) options with command-specific options
@@ -747,7 +749,6 @@ ${contextSection}`;
     .argument('[request...]', 'Optional request for focused session')
     .action(async (requestParts, options) => {
       if (options.quiet) process.env.TODAY_QUIET = '1';
-      if (options.model) process.env.TODAY_MODEL = options.model;
       await ensureConfigAndDatabase();
 
       // Handle --focus option
@@ -813,6 +814,7 @@ ${contextSection}`;
     .description('Quick "what should I do right now?" session')
     .option('--no-sync', 'Skip sync step')
     .option('--non-interactive', 'Run in non-interactive mode')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
     .action(async (options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase();

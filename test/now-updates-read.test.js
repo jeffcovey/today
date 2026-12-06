@@ -1,0 +1,90 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, '..');
+const readScript = path.join(repoRoot, 'plugins', 'now-updates', 'read.js');
+
+describe('now-updates read.js', () => {
+  let tempRoot;
+  let argsFile;
+
+  // A stand-in bin/today: records its arguments, then runs the given body
+  function writeFakeToday(body) {
+    const binDir = path.join(tempRoot, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const script = path.join(binDir, 'today');
+    fs.writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\n${body}\n`);
+    fs.chmodSync(script, 0o755);
+  }
+
+  function runRead(pluginConfig = {}) {
+    const result = spawnSync('node', [readScript], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PROJECT_ROOT: tempRoot,
+        CONFIG_PATH: path.join(tempRoot, 'config.toml'),
+        CONTEXT_ONLY: 'false',
+        NOW_UPDATES_GENERATING: '',
+        PLUGIN_CONFIG: JSON.stringify({ instructions: 'Say what to do now.', ...pluginConfig }),
+      },
+    });
+    return { ...result, json: JSON.parse(result.stdout.trim().split('\n').pop()) };
+  }
+
+  beforeEach(() => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'now-updates-read-'));
+    argsFile = path.join(tempRoot, 'args.txt');
+    // Waking hours all day, so an update is always due on an empty file
+    fs.writeFileSync(path.join(tempRoot, 'config.toml'), [
+      'timezone = "UTC"',
+      'vault_path = "vault"',
+      'wake_time = "01:00"',
+      'bed_time = "24:00"',
+      '',
+    ].join('\n'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  test('passes the model setting to bin/today and writes the update', () => {
+    writeFakeToday("echo 'Fake update body'");
+
+    const { status, json } = runRead({ model: 'example-model' });
+
+    expect(status).toBe(0);
+    expect(json.metadata.updateGenerated).toBe(true);
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    expect(args[args.indexOf('--model') + 1]).toBe('example-model');
+    expect(fs.readFileSync(path.join(tempRoot, 'vault', 'now.md'), 'utf8')).toContain('Fake update body');
+  });
+
+  test('records why the update failed instead of dropping the error', () => {
+    writeFakeToday("echo 'Error: unknown model example-typo' >&2\nexit 1");
+
+    const { status, json, stderr } = runRead({ model: 'example-typo' });
+
+    expect(status).toBe(0);
+    expect(json.metadata.updateGenerated).toBe(false);
+    expect(json.metadata.reason).toContain('update failed');
+    expect(json.metadata.reason).toContain('unknown model example-typo');
+    expect(stderr).toContain('unknown model example-typo');
+    expect(fs.existsSync(path.join(tempRoot, 'vault', 'now.md'))).toBe(false);
+  });
+
+  test('records when bin/today printed nothing', () => {
+    writeFakeToday('exit 0');
+
+    const { json } = runRead();
+
+    expect(json.metadata.updateGenerated).toBe(false);
+    expect(json.metadata.reason).toBe('update produced no output');
+  });
+});

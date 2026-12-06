@@ -169,7 +169,22 @@ function shellQuote(value) {
 }
 
 /**
- * Generate a new update by calling bin/today with instructions
+ * Summarize why a bin/today run failed: the last non-empty stderr line, or
+ * the exit status. Kept short because it lands in the plugin's metadata.
+ */
+function describeFailure(error) {
+  const stderrLines = String(error.stderr || '').split('\n').map(l => l.trim()).filter(Boolean);
+  let detail = stderrLines.length > 0
+    ? stderrLines[stderrLines.length - 1]
+    : (error.signal ? `killed by ${error.signal}` : `exit status ${error.status ?? 'unknown'}`);
+  if (detail.length > 200) detail = detail.slice(0, 197) + '...';
+  return detail;
+}
+
+/**
+ * Generate a new update by calling bin/today with instructions.
+ * Returns { content } on success, { error } when bin/today failed or printed
+ * nothing, or null when no instructions are configured.
  */
 function generateUpdate(now) {
   if (!updateInstructions) return null;
@@ -196,11 +211,11 @@ function generateUpdate(now) {
     );
 
     const cleanOutput = output.trim();
-    if (!cleanOutput) return null;
+    if (!cleanOutput) return { error: 'update produced no output' };
 
-    return `## Update: ${timestamp}\n\n${cleanOutput}`;
-  } catch {
-    return null;
+    return { content: `## Update: ${timestamp}\n\n${cleanOutput}` };
+  } catch (error) {
+    return { error: `update failed${updateModel ? ` (model ${updateModel})` : ''}: ${describeFailure(error)}` };
   }
 }
 
@@ -274,7 +289,13 @@ async function main() {
   }
 
   // Generate new update
-  const newUpdate = generateUpdate(now);
+  const result = generateUpdate(now);
+  const newUpdate = result?.content || null;
+  if (result?.error) {
+    // Say why now.md was not updated instead of failing silently
+    metadata.reason = result.error;
+    console.error(`now-updates: ${result.error}`);
+  }
 
   if (newUpdate) {
     updates.unshift({ timestamp: now, content: newUpdate });

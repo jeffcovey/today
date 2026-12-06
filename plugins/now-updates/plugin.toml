@@ -25,7 +25,7 @@ read = "./read.js"
 file_path = { type = "string", default = "now.md", description = "Filename within the vault directory" }
 update_interval_hours = { type = "number", default = 2, description = "Hours between updates" }
 retention_hours = { type = "number", default = 24, description = "How long to keep updates" }
-model = { type = "string", default = "", description = "Model for each update (e.g. sonnet); empty uses [ai] interactive_model or the Claude CLI default" }
+model = { type = "string", default = "", description = "Model for each update (e.g. sonnet). It must be a model the [ai] interactive_provider accepts; if it is not, updates fail and the reason is recorded in the sync metadata. Empty uses [ai] interactive_model" }
 instructions = { type = "string", default = """
 Report on what's happened today, suggest what should be done now,
 and give a summary of the plan for the rest of the day.
