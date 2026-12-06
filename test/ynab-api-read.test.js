@@ -542,6 +542,24 @@ describe('ynab-api read plugin', () => {
       expect(transactionUrls()[0]).toMatch(/since_date=/);
     });
 
+    test('losing only scheduled rows is reported as lost rows, not transactions', () => {
+      writeState({ server_knowledge: 5, last_full_refresh: new Date().toISOString(), cached_rows: 3 });
+      createDbWithRows([
+        { id: rowId('a'), source: 'ynab-api/test' },
+        { id: rowId('b'), source: 'ynab-api/test' }
+      ]);
+
+      const run = runReadPlugin(tempRoot, createFetchMock(tempRoot, {
+        budgets: [CURRENT],
+        transactionsByBudgetId: { [CURRENT.id]: [tx('a'), tx('b')] }
+      }));
+
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout).metadata.budgets[0]).toMatchObject({ cache_lost: true });
+      expect(run.stderr).toContain('the cache holds 2 row(s) but the last sync left 3');
+      expect(run.stderr).not.toMatch(/transaction\(s\) but the last sync/);
+    });
+
     test('state from before cached_rows was recorded refreshes only an empty cache', () => {
       writeState({ server_knowledge: 5, last_full_refresh: new Date().toISOString() });
       createDbWithRows([{ id: `ynab-finance/test:${CURRENT.id}:csv`, source: 'ynab-finance/test' }]);

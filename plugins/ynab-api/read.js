@@ -487,7 +487,7 @@ async function main() {
     const cacheWasLost = cacheLost(budgetState, cachedBefore);
     if (cacheWasLost) {
       console.error(
-        `"${budget.name}": the cache holds ${cachedBefore} transaction(s) but the last sync left ` +
+        `"${budget.name}": the cache holds ${cachedBefore} row(s) but the last sync left ` +
         `${budgetState.cached_rows ?? 'some'}; running a full refresh to restore them`
       );
     }
