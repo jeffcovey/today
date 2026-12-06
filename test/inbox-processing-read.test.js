@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import { parse as parseToml } from 'smol-toml';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -317,6 +318,35 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(remainingMarkers()).toHaveLength(0);
   });
 
+  test('a late copy of a logged session does not lend its Stop to a Start inside it', () => {
+    const meetingStart = isoAgo(7200);
+    const meetingEnd = isoAgo(3600);
+    writeLog([`${meetingStart}|${meetingEnd}|Meeting`]);
+    marker('Start', isoAgo(6600), 'Notes'); // late-synced
+    marker('Start', isoAgo(7155), 'Meeting'); // second device, 45s late
+    marker('Stop', isoAgo(3555), '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(0);
+    expect(readLogLines()).toEqual([`${meetingStart}|${meetingEnd}|Meeting`]);
+    expect(remainingMarkers()).toHaveLength(1); // Notes waits for its own Stop
+  });
+
+  test('a logged session\'s leftover Stop does not end a Start inside that session', () => {
+    const meetingStart = isoAgo(7200);
+    const meetingEnd = isoAgo(3600);
+    writeLog([`${meetingStart}|${meetingEnd}|Meeting`]);
+    marker('Start', isoAgo(6600), 'Notes');
+    marker('Stop', meetingEnd, ''); // left behind by an interrupted run
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(0);
+    expect(readLogLines()).toEqual([`${meetingStart}|${meetingEnd}|Meeting`]);
+    expect(remainingMarkers()).toHaveLength(1);
+  });
+
   test('an unpaired Start inside a logged session of another activity waits for a Stop', () => {
     writeLog([`${isoAgo(7200)}|${isoAgo(3600)}|Meeting`]);
     marker('Start', isoAgo(6000), 'Notes');
@@ -367,7 +397,12 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(readLogLines()).toEqual([`${first}|${second}|Bug #12`, `${second}|${stop}|Bug #13`]);
   });
 
-  test('writes the log in the configured vault', () => {
+  test('writes the log where markdown-time-tracking reads it by default', () => {
+    // markdown-time-tracking syncs this log into the database; its default
+    // directory is relative to the project root, whatever the vault path is.
+    const manifest = parseToml(fs.readFileSync(
+      path.join(repoRoot, 'plugins', 'markdown-time-tracking', 'plugin.toml'), 'utf-8'));
+    const readerDir = path.join(tempRoot, manifest.settings.directory.default);
     const notesVault = path.join(tempRoot, 'notes');
     fs.mkdirSync(path.join(notesVault, 'inbox'), { recursive: true });
     const start = '2026-03-10T10:00:00Z';
@@ -378,9 +413,21 @@ describe('inbox-processing time-tracking marker cleanup', () => {
 
     runReadPlugin(tempRoot, { inbox_directory: 'notes/inbox' }, { env: { VAULT_PATH: notesVault } });
 
-    expect(fs.readFileSync(path.join(notesVault, 'logs', 'time-tracking', '2026-03.md'), 'utf-8'))
+    expect(fs.readFileSync(path.join(readerDir, '2026-03.md'), 'utf-8'))
       .toBe(`${start}|${stop}|Reading\n`);
-    expect(fs.existsSync(path.join(tempRoot, 'vault', 'logs'))).toBe(false);
+  });
+
+  test('an invalid configured time zone falls back to UTC instead of failing the run', () => {
+    const start = '2026-03-10T10:00:00Z';
+    const stop = '2026-03-10T10:30:00Z';
+    marker('Start', start, 'Reading');
+    marker('Stop', stop, '');
+
+    const result = runReadPlugin(tempRoot, {}, { timezone: 'US/Eastern Standard' });
+
+    expect(result.timeTrackingSessions).toBe(1);
+    expect(fs.readFileSync(path.join(logDir(), '2026-03.md'), 'utf-8')).toBe(`${start}|${stop}|Reading\n`);
+    expect(remainingMarkers()).toHaveLength(0);
   });
 
   test('files a session under its month in the configured time zone', () => {

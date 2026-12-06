@@ -44,10 +44,26 @@ const inboxDir = path.join(PROJECT_ROOT, inboxDirectory);
 const diaryDir = path.join(PROJECT_ROOT, diaryDirectory);
 const tasksPath = path.join(PROJECT_ROOT, tasksFile);
 const trashDir = path.join(inboxDir, '.trash');
-// The time-tracking log lives in the configured vault, one file per month of
-// the configured time zone.
-const timeLogDir = path.resolve(PROJECT_ROOT, process.env.VAULT_PATH || 'vault', 'logs', 'time-tracking');
-const timezone = getConfiguredTimezone();
+// The time-tracking log, one file per month of the configured time zone. It
+// stays where the markdown-time-tracking plugin reads it by default (its
+// `directory` setting, relative to the project root), so the sessions logged
+// here reach the database; move both together or neither.
+const timeLogDir = path.join(PROJECT_ROOT, 'vault', 'logs', 'time-tracking');
+const timezone = validTimezone(getConfiguredTimezone());
+
+/**
+ * The configured time zone, or UTC (with a warning) if it isn't one, so a
+ * typo in the config doesn't stop the whole inbox from being processed.
+ */
+function validTimezone(tz) {
+  try {
+    if (!isNaN(new TZDate(Date.now(), tz).getTime())) return tz;
+  } catch {
+    // Fall through to UTC.
+  }
+  console.error(`Warning: Invalid timezone "${tz}", falling back to UTC`);
+  return 'UTC';
+}
 
 /**
  * The monthly time-tracking log that holds a session starting at `date`.
@@ -649,15 +665,24 @@ function processTimeTrackingMarkers(files) {
   // activity: drop it. A Start of a different activity is kept.
   for (const marker of collapsedMarkers) {
     if (marker.action !== 'Start') continue;
-    const superseded = loggedSessions.some(session =>
+    const session = loggedSessions.find(session =>
       sameActivity(marker.description, session.description) && (
         Math.abs(marker.parsedTime - session.start) / 1000 <= dedupWindowSeconds ||
         (marker.parsedTime >= session.start && marker.parsedTime < session.end)
       )
     );
-    if (superseded) {
-      usedMarkers.add(marker.filePath);
-    }
+    if (!session) continue;
+    usedMarkers.add(marker.filePath);
+
+    // The copy's own Stop, as late as its Start (give or take the dedup
+    // window), goes with it, so it can't end another activity.
+    const toleranceMs = Math.abs(marker.parsedTime - session.start) + dedupWindowSeconds * 1000;
+    const copyStop = collapsedMarkers
+      .filter(stop => stop.action === 'Stop' && !usedMarkers.has(stop.filePath) &&
+        stop.parsedTime > marker.parsedTime &&
+        Math.abs(stop.parsedTime - session.end) <= toleranceMs)
+      .sort((x, y) => Math.abs(x.parsedTime - session.end) - Math.abs(y.parsedTime - session.end))[0];
+    if (copyStop) usedMarkers.add(copyStop.filePath);
   }
 
   // Pair markers chronologically, one timer at a time. A Stop ends the open
@@ -669,7 +694,7 @@ function processTimeTrackingMarkers(files) {
 
   // Repeat Starts of the open activity (see isRepeatStart), kept until the
   // open Start is settled: if it is too long ago for an implicit ending, the
-  // latest repeat that fits stands in for it.
+  // earliest repeat that fits stands in for it.
   let repeats = [];
 
   // End the open Start at `until` (a marker time, or Infinity when no later
@@ -731,6 +756,16 @@ function processTimeTrackingMarkers(files) {
       if (open) closeOpen(marker.parsedTime, marker.timestamp);
       open = marker;
     } else if (marker.action === 'Stop' && open) {
+      // A Stop at the end of a logged session that the open Start falls
+      // inside is that session's own Stop, left by an earlier run: it is
+      // already logged and doesn't end the open Start.
+      const loggedStop = loggedSessions.some(session =>
+        open.parsedTime >= session.start && open.parsedTime < session.end &&
+        Math.abs(marker.parsedTime - session.end) / 1000 <= dedupWindowSeconds);
+      if (loggedStop) {
+        usedMarkers.add(marker.filePath);
+        continue;
+      }
       sessions.push({
         startTime: open.timestamp,
         endTime: marker.timestamp,
