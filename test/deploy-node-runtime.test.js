@@ -8,7 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { NODE_MAJOR, nodeInstallScript, npmInstallScript } from '../src/deploy/node-runtime.js';
+import { NODE_MAJOR, nodeInstallScript, npmInstallScript, installDependencies } from '../src/deploy/node-runtime.js';
 import { GenericVpsProvider } from '../src/deploy/providers/generic-vps.js';
 import { DigitalOceanProvider } from '../src/deploy/providers/digitalocean.js';
 import { HetznerProvider } from '../src/deploy/providers/hetzner.js';
@@ -199,6 +199,38 @@ describe('npmInstallScript', () => {
     const r = run();
     expect(r.status).not.toBe(0);
     expect(fs.existsSync(path.join(app, 'node_modules', '.today-node-abi'))).toBe(false);
+  });
+
+  test('deploy sends the script over ssh without the local shell expanding it', () => {
+    // A stand-in ssh that runs the remote command with bash, as sshd would
+    // through the login shell. The real sshCmd quoting and local shell run
+    // first, so any $(...) or $abi left unprotected expands on this machine.
+    for (const tool of ['base64']) {
+      const p = [`/bin/${tool}`, `/usr/bin/${tool}`].find(f => fs.existsSync(f));
+      fs.symlinkSync(p, path.join(bin, tool));
+    }
+    fs.symlinkSync(BASH, path.join(bin, 'bash'));
+    writeStub(bin, 'ssh', 'for last; do :; done; exec bash -c "$last"');
+    writeStub(bin, 'node', 'echo 127');
+    fs.writeFileSync(path.join(app, 'node_modules', '.today-node-abi'), '115\n');
+
+    const server = new GenericVpsProvider({
+      name: 'test', provider: 'generic-vps', ip: '192.0.2.1', sshKeyPath: '/nonexistent/key',
+    });
+    // Only the environment changes; run() still executes sshCmd's string
+    // with a local shell.
+    const realRun = server.run.bind(server);
+    server.run = (cmd, opts) => realRun(cmd, { ...opts, env: { PATH: bin, LOG: log } });
+    const exit = jest.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code})`);
+    });
+    try {
+      installDependencies(server, app);
+    } finally {
+      exit.mockRestore();
+    }
+    expect(fs.readFileSync(log, 'utf8')).toBe('npm install --production\nnpm rebuild\n');
+    expect(fs.readFileSync(path.join(app, 'node_modules', '.today-node-abi'), 'utf8')).toBe('127\n');
   });
 });
 

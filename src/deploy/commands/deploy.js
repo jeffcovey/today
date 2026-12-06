@@ -6,7 +6,7 @@
 
 import { printStatus, printInfo, printWarning, printError } from '../remote-server.js';
 import { configKeyToSystemdName } from '../services.js';
-import { npmInstallScript } from '../node-runtime.js';
+import { installDependencies } from '../node-runtime.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -118,7 +118,7 @@ export async function deployCommand(server, args = []) {
 
   // Install dependencies
   printInfo('Installing dependencies...');
-  server.sshCmd(npmInstallScript(deployPath));
+  installDependencies(server, deployPath);
 
   // Run migrations
   printInfo('Running database migrations...');

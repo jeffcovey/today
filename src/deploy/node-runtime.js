@@ -105,3 +105,13 @@ export function npmInstallScript(deployPath) {
     'echo "Rebuilding native modules for Node ABI $abi..." && npm rebuild && ' +
     `echo "$abi" > ${marker}; fi`;
 }
+
+/**
+ * Install production dependencies on the server, rebuilding native addons
+ * when the Node ABI changed. The script goes through sshScript, which
+ * base64-encodes it: sshCmd puts the command in double quotes for the local
+ * shell, which would expand its $(...) and $abi before ssh sends it.
+ */
+export function installDependencies(server, deployPath) {
+  return server.sshScript(npmInstallScript(deployPath));
+}
