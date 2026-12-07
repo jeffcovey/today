@@ -353,7 +353,7 @@ export function habitsForDate(db, { date, source }) {
     };
     // A limit habit is "completed" while it stays under its limit.
     if (h.goal_type === 'limit') {
-      out.meaning = h.status === 'skipped' ? 'over the limit' : (h.status === 'completed' || h.status === 'partial' ? 'under the limit' : null);
+      out.meaning = (h.status === 'missed' || h.status === 'skipped') ? 'over the limit' : (h.status === 'completed' || h.status === 'partial' ? 'under the limit' : null);
     }
     return out;
   });
@@ -364,7 +364,7 @@ const habitsToday = {
   name: 'habits_today',
   kind: 'read',
   pluginType: 'habits',
-  description: 'List the day\'s habits and routine steps with their status (completed, pending, skipped, partial), progress such as "0/12" steps or time spent, and streaks (like bin/habits today). For a limit habit, completed means it stayed under its limit.',
+  description: 'List the day\'s habits and routine steps with their status (completed, pending, partial, missed, skipped), progress such as "0/12" steps or time spent, and streaks (like bin/habits today). For a limit habit, completed means it stayed under its limit.',
   inputSchema: { type: 'object', properties: { date: DATE_PROP, source: SOURCE_PROP } },
   handler: async (args = {}, ctx = {}) => {
     const tz = getConfiguredTimezone();

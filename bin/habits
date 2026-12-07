@@ -12,6 +12,7 @@ const STATUS_EMOJI = {
   completed: '✅',
   pending: '⏳',
   skipped: '⏭️',
+  missed: '❌',
   partial: '🔶'
 };
 
@@ -106,7 +107,7 @@ program
             const val = Number(h.value).toFixed(1).replace(/\.0$/, '');
             suffix = colors.gray(` (${val}/${h.target_value})`);
           }
-        } else if (h.status === 'skipped') {
+        } else if (h.status === 'missed' || h.status === 'skipped') {
           emoji = '❌'; // Exceeded limit
         }
       } else {
@@ -177,7 +178,7 @@ program
   .description('List habits from database')
   .option('-d, --date <date>', 'Show habits for specific date (YYYY-MM-DD)')
   .option('-c, --category <category>', 'Filter by category')
-  .option('--status <status>', 'Filter by status (completed, pending, skipped)')
+  .option('--status <status>', 'Filter by status (completed, pending, partial, missed, skipped)')
   .option('--source <source>', 'Filter by plugin source')
   .action(async (options) => {
     const db = getDatabase();

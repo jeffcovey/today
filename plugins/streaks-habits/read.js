@@ -156,13 +156,15 @@ function getStatus(logType) {
     case 2:
       return 'completed';
     case 4:
-      return 'skipped';
+      return 'skipped'; // a skip, a paused day, or a day the habit isn't scheduled
     case 7:
     case 11:
     case 15:
       return 'partial';
+    case 5:
+      return 'missed';
     default:
-      return 'skipped'; // 5 = missed, others unknown
+      return 'skipped'; // unknown types: never count them as a miss
   }
 }
 
@@ -239,17 +241,18 @@ for (const task of data.tasks || []) {
   for (const entry of logEntries) {
     const dateKey = entry.d;
     if (!byDate[dateKey]) {
-      byDate[dateKey] = { totalValue: 0, status: 'skipped', entries: [] };
+      byDate[dateKey] = { totalValue: 0, status: null, entries: [] };
     }
     byDate[dateKey].entries.push(entry);
     byDate[dateKey].totalValue += entry.p || 0;
 
     // Take the "best" status for the day
     const entryStatus = getStatus(entry.t);
-    if (entryStatus === 'completed') {
-      byDate[dateKey].status = 'completed';
-    } else if (entryStatus === 'partial' && byDate[dateKey].status !== 'completed') {
-      byDate[dateKey].status = 'partial';
+    // Rank: completed > partial > missed > skipped
+    const rank = { skipped: 0, missed: 1, partial: 2, completed: 3 };
+    const current = byDate[dateKey].status;
+    if (current === null || rank[entryStatus] > rank[current]) {
+      byDate[dateKey].status = entryStatus;
     }
   }
 
@@ -278,9 +281,10 @@ for (const task of data.tasks || []) {
     });
   }
 
-  // If today has no entries, add a pending entry
+  // If today has no entries, add a pending entry, unless the habit is
+  // paused: a paused habit isn't due, so it shouldn't show as pending.
   const todayStr = formatDate(todayInt);
-  if (!byDate[todayInt]) {
+  if (!byDate[todayInt] && !isPaused) {
     const sourceId = `streaks-habits/default:${habitId}:${todayStr}`;
     entries.push({
       id: sourceId,
