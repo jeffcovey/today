@@ -91,6 +91,51 @@ const DEFAULT_JOBS = {
 };
 
 /**
+ * The deploy path a deployment gets when config.toml sets no deploy_path.
+ * A local deployment runs from the current checkout (see LocalProvider), so
+ * it has no fixed default and this returns null. Remote deployments default
+ * to /opt/today.
+ */
+export function defaultDeployPath(provider) {
+  return provider === 'local' ? null : '/opt/today';
+}
+
+/**
+ * Human-readable deploy path for listings and the configure UI.
+ */
+export function describeDeployPath(provider, deployPath) {
+  return deployPath || defaultDeployPath(provider) || '(this checkout)';
+}
+
+/**
+ * Settings written for a deployment newly created in the configure UI.
+ */
+export function newDeploymentConfig(provider) {
+  const config = { enabled: true };
+  const deployPath = defaultDeployPath(provider);
+  if (deployPath) config.deploy_path = deployPath;
+  return config;
+}
+
+/**
+ * The vault path on a Unison target, as seen from that target's machine.
+ * Throws a clear error for a local deployment: unison-sync reaches its
+ * target over SSH, and a local deployment has no address (its IP is always
+ * localhost), so it cannot be another device's target.
+ */
+export function unisonTargetVaultPath(deployment) {
+  const id = `${deployment.provider}/${deployment.name}`;
+  if (deployment.provider === 'local') {
+    throw new Error(`Unison target "${id}" is a local deployment. unison-sync reaches its target ` +
+      'over SSH, and a local deployment has no address. Set unison.target to a remote deployment.');
+  }
+  if (!deployment.deployPath) {
+    throw new Error(`Unison target "${id}" has no deploy_path.`);
+  }
+  return join(deployment.deployPath, deployment.remoteVaultPath);
+}
+
+/**
  * Parse deployment configuration from config.toml
  *
  * Config format:
@@ -147,7 +192,7 @@ export function getDeployments() {
         ip,
         enabled: deploymentConfig.enabled !== false,
         domain: deploymentConfig.domain || null,
-        deployPath: deploymentConfig.deploy_path || '/opt/today',
+        deployPath: deploymentConfig.deploy_path || defaultDeployPath(provider),
         remoteVaultPath: deploymentConfig.remote_vault_path || 'vault',
         sshUser: deploymentConfig.ssh_user || 'root',
         sshPort: deploymentConfig.ssh_port || 22,
@@ -232,7 +277,7 @@ export function listDeployments() {
     console.log(`${statusColor}${status}${reset} ${d.provider}/${d.name}`);
     console.log(`    Domain: ${d.domain || '(none)'}`);
     console.log(`    Server: ${d.ip || '(not configured)'}`);
-    console.log(`    Path: ${d.deployPath}`);
+    console.log(`    Path: ${describeDeployPath(d.provider, d.deployPath)}`);
     if (!d.enabled) {
       console.log(`    Status: disabled`);
     } else if (!d.ip) {
