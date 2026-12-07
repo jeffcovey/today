@@ -3,14 +3,17 @@
  * Claude Code writes, so the AI panel can link to it.
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeSessionsDir, findRemoteSessionUrl, pageSessionName } from '../src/claude-page-session.js';
+import {
+  claudeConfigEnvArgs, claudeSessionsDir, findRemoteSessionUrl, pageSessionName, recordProcessRunning
+} from '../src/claude-page-session.js';
 
 let dir;
 const alive = new Set();
-const isAlive = (pid) => alive.has(pid);
+const isAlive = (record) => alive.has(record.pid);
 
 function record(pid, fields) {
   fs.writeFileSync(path.join(dir, `${pid}.json`), JSON.stringify({ pid, ...fields }));
@@ -40,6 +43,75 @@ describe('claudeSessionsDir', () => {
     expect(claudeSessionsDir({ CLAUDE_CONFIG_DIR: '/x/claude' })).toBe(path.join('/x/claude', 'sessions'));
   });
 });
+
+describe('claudeConfigEnvArgs', () => {
+  const resolvedIn = (childEnv, args) => execFileSync('env', [...args, process.execPath, '--input-type=module', '-e',
+    `import { claudeSessionsDir } from ${JSON.stringify(new URL('../src/claude-page-session.js', import.meta.url).href)};
+     process.stdout.write(claudeSessionsDir());`], { env: childEnv, encoding: 'utf8' });
+
+  test('gives a session started elsewhere the folder this server reads', () => {
+    // The tmux server's environment may name another folder, or none.
+    const other = { PATH: process.env.PATH, HOME: '/elsewhere', CLAUDE_CONFIG_DIR: '/elsewhere/claude' };
+    const set = { CLAUDE_CONFIG_DIR: '/x/claude' };
+    expect(resolvedIn(other, claudeConfigEnvArgs(set))).toBe(claudeSessionsDir(set));
+    expect(resolvedIn(other, claudeConfigEnvArgs({}))).toBe(claudeSessionsDir({}));
+  });
+
+  test('the launch passes them to the page session', () => {
+    const source = fs.readFileSync(new URL('../src/web-server.js', import.meta.url), 'utf8');
+    const route = source.slice(source.indexOf("app.post('/api/claude-session/launch'"), source.indexOf("app.get('/api/claude-session/remote'"));
+    expect(route).toMatch(/const envArgs = claudeConfigEnvArgs\(\)/);
+    expect(route).toMatch(/todayCommand = `env \$\{envArgs\} bin\/today/);
+  });
+});
+
+describe('recordProcessRunning', () => {
+  const gone = () => { throw Object.assign(new Error('no such process'), { code: 'ESRCH' }); };
+  const notOurs = () => { throw Object.assign(new Error('not permitted'), { code: 'EPERM' }); };
+  const ok = () => {};
+  const noPs = () => null;
+
+  test('an exited process is not running', () => {
+    expect(recordProcessRunning({ pid: 5, procStart: '51' }, { kill: gone, procStart: () => '51', startTime: noPs })).toBe(false);
+  });
+
+  test("another user's process with that pid is not running", () => {
+    expect(recordProcessRunning({ pid: 5, procStart: '51' }, { kill: notOurs, procStart: () => '51', startTime: noPs })).toBe(false);
+  });
+
+  test('a later process given the same pid does not count (with /proc)', () => {
+    expect(recordProcessRunning({ pid: 5, procStart: '51' }, { kill: ok, procStart: () => '9000', startTime: noPs })).toBe(false);
+    expect(recordProcessRunning({ pid: 5 }, { kill: ok, procStart: () => '51', startTime: noPs })).toBe(false);
+    expect(recordProcessRunning({ pid: 5, procStart: '51' }, { kill: ok, procStart: () => '51', startTime: noPs })).toBe(true);
+  });
+
+  test('a later process given the same pid does not count (without /proc)', () => {
+    const none = () => null;
+    const startedAt = Date.parse('2026-12-01T10:00:00Z');
+    const at = (iso) => () => Date.parse(iso);
+    expect(recordProcessRunning({ pid: 5, startedAt }, { kill: ok, procStart: none, startTime: at('2026-12-01T10:00:00Z') })).toBe(true);
+    expect(recordProcessRunning({ pid: 5, startedAt }, { kill: ok, procStart: none, startTime: at('2026-12-01T11:00:00Z') })).toBe(false);
+    expect(recordProcessRunning({ pid: 5, startedAt }, { kill: ok, procStart: none, startTime: noPs })).toBe(false);
+    expect(recordProcessRunning({ pid: 5 }, { kill: ok, procStart: none, startTime: at('2026-12-01T10:00:00Z') })).toBe(false);
+  });
+
+  test('this test process, recorded as Claude records itself, is running', () => {
+    expect(recordProcessRunning(liveRecord())).toBe(true);
+    expect(recordProcessRunning({ ...liveRecord(), procStart: '1', startedAt: 0 })).toBe(false);
+  });
+});
+
+// A record for this process with the fields Claude Code writes about itself.
+function liveRecord() {
+  let procStart;
+  try {
+    const stat = fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8');
+    procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+  } catch {
+    // No /proc: startedAt decides.
+  }
+  return { pid: process.pid, procStart, startedAt: Date.now() };
+}
 
 describe('findRemoteSessionUrl', () => {
   const tmux = 'page-plans-2026_Q4_12_W50-be973779';

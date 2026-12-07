@@ -330,8 +330,17 @@ describe('with [console] enabled', () => {
 
   beforeAll(async () => {
     fs.mkdirSync(path.join(claudeConfigDir, 'sessions'));
+    let procStart;
+    try {
+      const stat = fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8');
+      procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    } catch {
+      // No /proc: startedAt decides.
+    }
     fs.writeFileSync(path.join(claudeConfigDir, 'sessions', `${process.pid}.json`), JSON.stringify({
       pid: process.pid,
+      procStart,
+      startedAt: Date.now(),
       tmux: `${pageSessionName('plans/remote.md')}:@1.%1`,
       bridgeSessionId: 'session_0123TestRemote'
     }));

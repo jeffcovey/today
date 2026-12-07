@@ -43,7 +43,7 @@ import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-
 import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
 import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
 import { createAiCommitMessageHandler } from './git-ai-commit-message-route.js';
-import { findRemoteSessionUrl, pageSessionName } from './claude-page-session.js';
+import { claudeConfigEnvArgs, findRemoteSessionUrl, pageSessionName } from './claude-page-session.js';
 import { runTrackCommand } from './track-command.js';
 import {
   getDateComponents as getPlanDateComponents,
@@ -6357,7 +6357,9 @@ app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res
 
   // Each page gets its own tmux session so its current-window selection is never
   // shared with another page's terminal.
-  const todayCommand = `bin/today --no-sync ${shellQuote(`I'm looking at the page /${urlPath.replace(/^\/+/, '')}`)}`;
+  // Claude gets this server's config folder, so the remote link route finds its records.
+  const envArgs = claudeConfigEnvArgs().map(shellQuote).join(' ');
+  const todayCommand = `env ${envArgs} bin/today --no-sync ${shellQuote(`I'm looking at the page /${urlPath.replace(/^\/+/, '')}`)}`;
   const command = `if tmux has-session -t ${sessQ} 2>/dev/null; then tmux attach-session -t ${sessQ}; else tmux new-session -d -s ${sessQ} -n ${sessQ} ${shellQuote(todayCommand)} && tmux attach-session -t ${sessQ}; fi`;
 
   res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
