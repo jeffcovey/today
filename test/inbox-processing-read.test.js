@@ -384,13 +384,13 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(remainingMarkers()).toHaveLength(0);
   });
 
-  test('a repeat Start inside a logged session does not take the Stop of an activity started after it ended', () => {
+  test('a copy Start does not take the Stop of an activity started after the session ended', () => {
     const meetingStart = isoAgo(7200);
     const meetingEnd = isoAgo(3600);
-    const notesStart = isoAgo(3000);
-    const stop = isoAgo(1810); // near the session's end shifted by the repeat's lateness
+    const notesStart = isoAgo(3580);
+    const stop = isoAgo(3540); // on the session's end shifted by the copy's lateness
     writeLog([`${meetingStart}|${meetingEnd}|Meeting`]);
-    marker('Start', isoAgo(5400), 'Meeting'); // repeat tap, mid-session
+    marker('Start', isoAgo(7140), 'Meeting'); // copy, 60s late
     marker('Start', notesStart, 'Notes');
     marker('Stop', stop, '');
 
@@ -401,14 +401,14 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(remainingMarkers()).toHaveLength(0);
   });
 
-  test('a repeat Start inside a logged session does not take the Stop of an activity started before it', () => {
+  test('a copy Start does not take a Stop off the session\'s end from an activity started before it', () => {
     const meetingStart = isoAgo(7200);
     const meetingEnd = isoAgo(3600);
-    const notesStart = isoAgo(6600);
-    const stop = isoAgo(2700);
+    const notesStart = isoAgo(7180);
+    const stop = isoAgo(3680); // within the copy's tolerance, but not on the session's end
     writeLog([`${meetingStart}|${meetingEnd}|Meeting`]);
     marker('Start', notesStart, 'Notes'); // late-synced
-    marker('Start', isoAgo(5400), 'Meeting'); // repeat tap, mid-session
+    marker('Start', isoAgo(7140), 'Meeting'); // copy, 60s late
     marker('Stop', stop, '');
 
     const result = runReadPlugin(tempRoot);
