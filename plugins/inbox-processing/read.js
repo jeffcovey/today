@@ -38,6 +38,10 @@ const maxUnpairedStartAgeHours = Number(config.max_unpaired_start_age_hours ?? 4
 // Starting a new activity ends the one before it, as long as that makes a
 // session no longer than this. 0 turns implicit endings off.
 const maxImplicitSessionHours = Number(config.max_implicit_session_hours ?? 4);
+// A second device's copy of a Start syncs within a minute or so of the
+// original. A Start of a logged activity later than this into its session is
+// a repeat tap, not a copy, and never takes a Stop.
+const maxCopyLatenessMs = 2 * 60 * 1000;
 
 // Resolve paths relative to project root
 const inboxDir = path.join(PROJECT_ROOT, inboxDirectory);
@@ -678,7 +682,9 @@ function processTimeTrackingMarkers(files) {
   }
 
   // The copy's own Stop, as late as its Start (give or take the dedup
-  // window), goes with it, so it can't end another activity. Any other
+  // window), goes with it, so it can't end another activity. Only a Start
+  // within maxCopyLatenessMs of the session's start is a copy; a later one
+  // is a repeat tap, which has no Stop of its own and takes none. Any other
   // unused Start since the session began, before or after the copy, may own
   // a Stop instead:
   // - one that began after the session ended is a new activity, and the
@@ -688,6 +694,7 @@ function processTimeTrackingMarkers(files) {
   //   shifted by as much as the copy's Start was late.
   for (const { marker, session } of droppedCopies) {
     const lateMs = marker.parsedTime - session.start;
+    if (Math.abs(lateMs) > maxCopyLatenessMs) continue;
     const windowMs = dedupWindowSeconds * 1000;
     const toleranceMs = Math.abs(lateMs) + windowMs;
     const otherStartsBefore = stop => collapsedMarkers.filter(other =>
