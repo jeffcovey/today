@@ -989,6 +989,24 @@ html[data-theme="dark"] .editor-toolbar {
   flex-direction: column;
 }
 
+.claude-remote-link {
+  display: block;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.85rem;
+  color: var(--today-link);
+  text-decoration: none;
+  border-bottom: 1px solid var(--today-border);
+}
+
+.claude-remote-link:hover,
+.claude-remote-link:focus-visible {
+  text-decoration: underline;
+}
+
+.claude-remote-link.d-none {
+  display: none !important;
+}
+
 .claude-session-loading {
   flex: 1;
   display: flex;

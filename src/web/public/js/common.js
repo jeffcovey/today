@@ -457,6 +457,8 @@ function initClaudeSessionToggle() {
   const wrapper = document.getElementById('aiAssistantWrapper');
   if (!wrapper || !wrapper.dataset.urlPath) return;
   if (!document.getElementById('claudeSessionToggleBtn')) return;
+  _refreshClaudeRemoteLink();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) _refreshClaudeRemoteLink(); });
   if (localStorage.getItem('claudeSessionMode_' + wrapper.dataset.urlPath) === 'true') {
     _claudeSessionActive = true;
     _applyClaudeSessionMode(true);
@@ -478,7 +480,9 @@ function _applyClaudeSessionMode(active) {
       btn.title = 'Switch back to AI chat';
     }
     _ensureClaudeSession();
+    _setClaudeRemotePolling(true);
   } else {
+    _setClaudeRemotePolling(false);
     chatContainer.classList.remove('d-none');
     sessionContainer.classList.add('d-none');
     if (btn) {
@@ -487,6 +491,37 @@ function _applyClaudeSessionMode(active) {
       btn.title = 'Talk about this page with a Claude Code session';
     }
   }
+}
+
+// The "Open session in Claude Code" link: shown while this page's session is
+// running with Remote Control on. Checked on load, and every 20 seconds while
+// the session is showing, since Remote Control can be switched on at any time.
+const CLAUDE_REMOTE_POLL_MS = 20000;
+let _claudeRemoteTimer = null;
+
+async function _refreshClaudeRemoteLink() {
+  const wrapper = document.getElementById('aiAssistantWrapper');
+  const link = document.getElementById('claudeRemoteLink');
+  if (!wrapper || !wrapper.dataset.urlPath || !link) return;
+  if (document.hidden) return;
+  try {
+    const resp = await fetch('/api/claude-session/remote?urlPath=' + encodeURIComponent(wrapper.dataset.urlPath));
+    if (!resp.ok) return;
+    const { url } = await resp.json();
+    if (url) {
+      link.href = url;
+      link.classList.remove('d-none');
+    } else {
+      link.classList.add('d-none');
+    }
+  } catch {
+    // Leave the link as it was; the next check will settle it.
+  }
+}
+
+function _setClaudeRemotePolling(on) {
+  clearInterval(_claudeRemoteTimer);
+  _claudeRemoteTimer = on ? setInterval(_refreshClaudeRemoteLink, CLAUDE_REMOTE_POLL_MS) : null;
 }
 
 function toggleClaudeSessionMode() {
@@ -523,6 +558,8 @@ async function _ensureClaudeSession() {
     if (!resp.ok) throw new Error(data.error || resp.statusText);
     iframe.src = data.url;
     iframe.dataset.launched = '1';
+    // A new session takes a few seconds to register with Remote Control.
+    setTimeout(_refreshClaudeRemoteLink, 5000);
     iframe.classList.remove('d-none');
     if (loading) loading.classList.add('d-none');
   } catch (err) {

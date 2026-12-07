@@ -43,6 +43,7 @@ import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-
 import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
 import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
 import { createAiCommitMessageHandler } from './git-ai-commit-message-route.js';
+import { findRemoteSessionUrl, pageSessionName } from './claude-page-session.js';
 import { runTrackCommand } from './track-command.js';
 import {
   getDateComponents as getPlanDateComponents,
@@ -720,7 +721,10 @@ function getAIAssistantPanel(placeholderText = 'Ask me anything...', urlPath = '
         <button class="toggle-btn desktop-only ms-auto" onclick="toggleAIAssistant()" title="Collapse">
           <i class="fas fa-chevron-right" id="toggleIcon"></i>
         </button>
-      </div>
+      </div>${sessionToggleBtn ? `
+      <a class="claude-remote-link d-none" id="claudeRemoteLink" href="#" target="_blank" rel="noopener" title="Open this page's Claude session in Claude Code">
+        <i class="fas fa-up-right-from-square me-1"></i>Open session in Claude Code
+      </a>` : ''}
       <div class="chat-container" id="chatContainer">
         <div class="chat-messages" id="chatMessages">
           <div class="text-center text-muted p-3">
@@ -6348,17 +6352,7 @@ app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res
   const { urlPath } = req.body || {};
   if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
 
-  // Stable session name: human-readable prefix + 8-char hash avoids collisions between
-  // paths that share their first N characters or differ only in directory depth.
-  const hash = crypto.createHash('sha256').update(urlPath).digest('hex').slice(0, 8);
-  const baseName = urlPath
-    .replace(/^\/+/, '')
-    .replace(/\.[^./]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 20);
-  const sessionName = `page-${baseName || 'doc'}-${hash}`;
+  const sessionName = pageSessionName(urlPath);
   const sessQ = shellQuote(sessionName);
 
   // Each page gets its own tmux session so its current-window selection is never
@@ -6367,6 +6361,16 @@ app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res
   const command = `if tmux has-session -t ${sessQ} 2>/dev/null; then tmux attach-session -t ${sessQ}; else tmux new-session -d -s ${sessQ} -n ${sessQ} ${shellQuote(todayCommand)} && tmux attach-session -t ${sessQ}; fi`;
 
   res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
+});
+
+// The claude.ai link to a page's Claude Code session, while that session is
+// running with Remote Control on; url is null otherwise. The panel polls this.
+app.get('/api/claude-session/remote', authMiddleware, (req, res) => {
+  if (!claudeSessionEnabled()) return res.status(404).json({ error: 'Claude Code sessions are switched off.' });
+  const { urlPath } = req.query;
+  if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
+  res.set('Cache-Control', 'no-store');
+  res.json({ url: findRemoteSessionUrl(pageSessionName(urlPath)) });
 });
 
 app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
