@@ -63,7 +63,7 @@ describe('streaks-habits statuses', () => {
     });
   });
 
-  test('the best entry of the day wins: completed over partial over missed over skipped', () => {
+  test('the best entry of the day wins: completed over partial over a miss or skip', () => {
     const [d3, d2, d1] = [dayInt(-3), dayInt(-2), dayInt(-1)];
     const entries = run([{
       id: 'h1', t: 'Sit', st: 'N', cat: [],
@@ -77,6 +77,19 @@ describe('streaks-habits statuses', () => {
       [dateStr(d3)]: 'missed',
       [dateStr(d2)]: 'partial',
       [dateStr(d1)]: 'completed',
+    });
+  });
+
+  test('between a miss and a skip on one day, the later log entry wins', () => {
+    const [d2, d1] = [dayInt(-2), dayInt(-1)];
+    const entries = run([{
+      id: 'h1', t: 'Stretch', st: 'N', cat: [],
+      // d2: auto-logged miss, then marked skipped. d1: skipped, then marked missed.
+      log: [{ d: d2, t: 5 }, { d: d2, t: 4 }, { d: d1, t: 4 }, { d: d1, t: 5 }],
+    }]);
+    expect(statusByDate(entries, 'Stretch')).toMatchObject({
+      [dateStr(d2)]: 'skipped',
+      [dateStr(d1)]: 'missed',
     });
   });
 

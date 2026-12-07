@@ -246,12 +246,13 @@ for (const task of data.tasks || []) {
     byDate[dateKey].entries.push(entry);
     byDate[dateKey].totalValue += entry.p || 0;
 
-    // Take the "best" status for the day
+    // Take the "best" status for the day: completed > partial > the rest.
+    // Between a miss and a skip, the later log entry wins, so a day marked
+    // skipped after Streaks auto-logged a miss counts as skipped.
     const entryStatus = getStatus(entry.t);
-    // Rank: completed > partial > missed > skipped
-    const rank = { skipped: 0, missed: 1, partial: 2, completed: 3 };
+    const rank = { skipped: 0, missed: 0, partial: 1, completed: 2 };
     const current = byDate[dateKey].status;
-    if (current === null || rank[entryStatus] > rank[current]) {
+    if (current === null || rank[entryStatus] >= rank[current]) {
       byDate[dateKey].status = entryStatus;
     }
   }

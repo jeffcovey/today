@@ -5,6 +5,7 @@ import { ensureSyncForType, getSyncStatusMessage } from '../src/plugin-loader.js
 import { getTodayDate } from '../src/date-utils.js';
 import { program } from 'commander';
 import { colors } from '../src/cli-utils.js';
+import { limitMeaning } from '../src/mcp-tools/day-reads.js';
 import { execSync } from 'child_process';
 
 // Status emoji map
@@ -101,13 +102,15 @@ program
 
       if (h.goal_type === 'limit') {
         // Limit habits: show value vs target
-        if (h.status === 'completed' || h.status === 'partial') {
+        // A skipped day wasn't due, so it keeps ⏭️ rather than ❌.
+        const meaning = limitMeaning(h.status);
+        if (meaning === 'under the limit') {
           emoji = '✅'; // Under the limit = success
           if (h.value != null && h.target_value) {
             const val = Number(h.value).toFixed(1).replace(/\.0$/, '');
             suffix = colors.gray(` (${val}/${h.target_value})`);
           }
-        } else if (h.status === 'missed' || h.status === 'skipped') {
+        } else if (meaning === 'over the limit') {
           emoji = '❌'; // Exceeded limit
         }
       } else {
