@@ -93,6 +93,32 @@ describe('streaks-habits statuses', () => {
     });
   });
 
+  test('a HealthKit sync or unknown entry never replaces a miss or a skip', () => {
+    const [d3, d2, d1] = [dayInt(-3), dayInt(-2), dayInt(-1)];
+    const entries = run([{
+      id: 'h1', t: 'Snacks', st: 'N', n: true, cat: [],
+      log: [
+        { d: d3, t: 5 }, { d: d3, t: 9 },
+        { d: d2, t: 5 }, { d: d2, t: 99 },
+        { d: d1, t: 4 }, { d: d1, t: 9 },
+      ],
+    }]);
+    expect(statusByDate(entries, 'Snacks')).toMatchObject({
+      [dateStr(d3)]: 'missed',
+      [dateStr(d2)]: 'missed',
+      [dateStr(d1)]: 'skipped',
+    });
+  });
+
+  test('a day with only a HealthKit sync entry is "skipped", not a miss', () => {
+    const d1 = dayInt(-1);
+    const entries = run([{ id: 'h1', t: 'Steps', st: 'N', cat: [], log: [{ d: d1, t: 9 }] }]);
+    expect(statusByDate(entries, 'Steps')).toEqual({
+      [dateStr(d1)]: 'skipped',
+      [dateStr(dayInt(0))]: 'pending',
+    });
+  });
+
   test('a paused habit has its paused days as "skipped" and no pending row today', () => {
     const d1 = dayInt(-1);
     const entries = run([

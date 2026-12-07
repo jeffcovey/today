@@ -140,7 +140,8 @@ function calculateStreak(log, todayInt, isLimitHabit = false) {
   return streak;
 }
 
-// Determine status from log entry type
+// Determine status from log entry type, or null for an entry that says
+// nothing about the day (a HealthKit sync event or an unknown type)
 function getStatus(logType) {
   // Status types from Streaks (via CSV export):
   // 1 = completed_manually
@@ -164,7 +165,7 @@ function getStatus(logType) {
     case 5:
       return 'missed';
     default:
-      return 'skipped'; // unknown types: never count them as a miss
+      return null; // type 9 and unknown types: ignore them
   }
 }
 
@@ -249,10 +250,11 @@ for (const task of data.tasks || []) {
     // Take the "best" status for the day: completed > partial > the rest.
     // Between a miss and a skip, the later log entry wins, so a day marked
     // skipped after Streaks auto-logged a miss counts as skipped.
+    // Entries with no status (type 9, unknown types) take no part in this.
     const entryStatus = getStatus(entry.t);
     const rank = { skipped: 0, missed: 0, partial: 1, completed: 2 };
     const current = byDate[dateKey].status;
-    if (current === null || rank[entryStatus] >= rank[current]) {
+    if (entryStatus !== null && (current === null || rank[entryStatus] >= rank[current])) {
       byDate[dateKey].status = entryStatus;
     }
   }
@@ -267,7 +269,8 @@ for (const task of data.tasks || []) {
       habit_id: habitId,
       title: title,
       date: dateStr,
-      status: dayData.status,
+      // A day with only ignored entries reads as not due, never as a miss.
+      status: dayData.status ?? 'skipped',
       goal_type: goalType,
       value: dayData.totalValue > 0 ? dayData.totalValue : null,
       category: categoryName,

@@ -308,7 +308,6 @@ const listTimeEntriesTool = {
 // habits_today
 // ---------------------------------------------------------------------------
 
-/** A habit's progress as bin/habits today shows it, or null. */
 // What a limit habit's status means. It is "completed" (or "partial") while
 // it stays under its limit and "missed" when it went over. "skipped" is a day
 // it wasn't due (skipped, paused, or not scheduled), not a broken limit.
@@ -319,6 +318,7 @@ export function limitMeaning(status) {
   return null;
 }
 
+/** A habit's progress as bin/habits today shows it, or null. */
 function habitProgress(h) {
   if (h.goal_type === 'limit') {
     if (h.value !== null && h.value !== undefined && h.target_value) {
