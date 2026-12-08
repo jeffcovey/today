@@ -38,25 +38,32 @@ function collect(value, previous) {
   return previous.concat([value]);
 }
 
-// Whether a send that did not go out needs no warning. Never throws: the
-// report is already written, and a config problem must not fail it.
 // bin/today and the scheduler run under `dotenvx run`, which puts the
 // TODAY_PUSHOVER_* keys in the environment. Run any other way (by hand, or from
 // a shell not started through bin/today), read them from the encrypted .env,
 // as src/inbox-api.js does, so a set-up user is not taken for one who never
-// set Pushover up. Only absent keys are read; nothing in the environment is
-// overridden, and an empty key counts as set.
+// set Pushover up. Only the two Pushover keys are taken, and only when neither
+// is in the environment (an empty one counts as set): .env is read into a
+// separate object, so nothing else in it (VAULT_PATH, TODAY_CONFIG…) changes
+// this run.
 async function loadPushoverKeys() {
   const envPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.env');
   const absent = !('TODAY_PUSHOVER_USER_KEY' in process.env) && !('TODAY_PUSHOVER_API_TOKEN' in process.env);
   if (!absent || !fs.existsSync(envPath)) return;
   try {
     const dotenvx = await import('@dotenvx/dotenvx');
-    dotenvx.default.config({ path: envPath, quiet: true });
+    const fromFile = {};
+    dotenvx.default.config({ path: envPath, quiet: true, processEnv: fromFile });
+    for (const key of ['TODAY_PUSHOVER_USER_KEY', 'TODAY_PUSHOVER_API_TOKEN']) {
+      if (fromFile[key]) process.env[key] = fromFile[key];
+    }
   } catch {
     // Unreadable .env: the send goes ahead with what the environment holds.
   }
 }
+
+// Whether a send that did not go out needs no warning. Never throws: the
+// report is already written, and a config problem must not fail it.
 
 function quietlyUnconfigured() {
   try {

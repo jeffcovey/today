@@ -101,7 +101,8 @@ It is the one role exempt from dispatch.
    summaries is now wrong, amend it in place with `--date <day> --amend
    <HH:MM>` rather than leaving it to mislead. The exception: when the user
    now needs to look (`needs-attention` or `blocked`) where that summary said
-   `ok`, write a new summary, since an amend never notifies.
+   `ok`, write a new summary, since an amend never notifies, and leave the
+   earlier one as the record of that run.
 
    Before relaying a role's item, make sure the user hasn't already
    answered it: if it looks familiar, run `plugins/roles/history.js <role>
