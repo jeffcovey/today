@@ -16,8 +16,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { format } from 'date-fns';
+import { TZDate } from '@date-fns/tz';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { hasNumberedSiblings, planSortedInsert } from '../../src/task-files.js';
+import { getConfiguredTimezone } from '../../src/date-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,12 +35,46 @@ const trashRetentionDays = parseInt(config.trash_retention_days || '7', 10);
 // (use ?? so an explicit 0 is honored — 0 disables the respective behavior).
 const dedupWindowSeconds = Number(config.dedup_window_seconds ?? 30);
 const maxUnpairedStartAgeHours = Number(config.max_unpaired_start_age_hours ?? 48);
+// Starting a new activity ends the one before it, as long as that makes a
+// session no longer than this. 0 turns implicit endings off.
+const maxImplicitSessionHours = Number(config.max_implicit_session_hours ?? 4);
+// A second device's copy of a Start syncs within a minute or so of the
+// original. A Start of a logged activity later than this into its session is
+// a repeat tap, not a copy, and never takes a Stop.
+const maxCopyLatenessMs = 2 * 60 * 1000;
 
 // Resolve paths relative to project root
 const inboxDir = path.join(PROJECT_ROOT, inboxDirectory);
 const diaryDir = path.join(PROJECT_ROOT, diaryDirectory);
 const tasksPath = path.join(PROJECT_ROOT, tasksFile);
 const trashDir = path.join(inboxDir, '.trash');
+// The time-tracking log, one file per month of the configured time zone. It
+// stays where the markdown-time-tracking plugin reads it by default (its
+// `directory` setting, relative to the project root), so the sessions logged
+// here reach the database; move both together or neither.
+const timeLogDir = path.join(PROJECT_ROOT, 'vault', 'logs', 'time-tracking');
+const timezone = validTimezone(getConfiguredTimezone());
+
+/**
+ * The configured time zone, or UTC (with a warning) if it isn't one, so a
+ * typo in the config doesn't stop the whole inbox from being processed.
+ */
+function validTimezone(tz) {
+  try {
+    if (!isNaN(new TZDate(Date.now(), tz).getTime())) return tz;
+  } catch {
+    // Fall through to UTC.
+  }
+  console.error(`Warning: Invalid timezone "${tz}", falling back to UTC`);
+  return 'UTC';
+}
+
+/**
+ * The monthly time-tracking log that holds a session starting at `date`.
+ */
+function timeLogFileFor(date) {
+  return path.join(timeLogDir, `${format(new TZDate(date, timezone), 'yyyy-MM')}.md`);
+}
 
 /**
  * Get today's date in YYYY-MM-DD format
@@ -436,11 +472,7 @@ function processTaskOnlyFile(filePath, content, basename) {
  */
 function addSessionsToTimeLog(sessions) {
   for (const session of sessions) {
-    const date = new Date(session.startTime);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-
-    const logFile = path.join(PROJECT_ROOT, `vault/logs/time-tracking/${year}-${month}.md`);
+    const logFile = timeLogFileFor(new Date(session.startTime));
 
     // Ensure directory exists
     const logDir = path.dirname(logFile);
@@ -492,6 +524,45 @@ function addSessionsToTimeLog(sessions) {
     }
   }
   return { conflict: false };
+}
+
+/**
+ * Compare activity names, ignoring #tags (added to the log after the fact)
+ * and surrounding whitespace. A tag starts with a letter, so "Bug #12" and
+ * "Bug #13" stay different activities.
+ */
+function sameActivity(a, b) {
+  const normalize = text => (text || '').replace(/#[A-Za-z][\w/-]*/g, '').replace(/\s+/g, ' ').trim();
+  return normalize(a) === normalize(b);
+}
+
+/**
+ * Read logged sessions from the monthly logs covering the given times (and
+ * the current month), sorted by start. The months a day either side are read
+ * too, so a session filed under a neighbouring month is still seen.
+ */
+function readLoggedSessions(times) {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const logFiles = new Set();
+  for (const time of [...times, new Date()]) {
+    for (const offset of [-dayMs, 0, dayMs]) {
+      logFiles.add(timeLogFileFor(new Date(time.getTime() + offset)));
+    }
+  }
+
+  const sessions = [];
+  for (const logFile of logFiles) {
+    if (!fs.existsSync(logFile)) continue;
+    for (const line of fs.readFileSync(logFile, 'utf-8').split('\n')) {
+      if (!line.trim()) continue;
+      const [startTimestamp, endTimestamp, description] = line.split('|');
+      const start = new Date(startTimestamp);
+      const end = new Date(endTimestamp);
+      if (isNaN(start.getTime()) || isNaN(end.getTime())) continue;
+      sessions.push({ start, end, startTimestamp, description: description || '' });
+    }
+  }
+  return sessions.sort((x, y) => x.start - y.start);
 }
 
 /**
@@ -582,72 +653,171 @@ function processTimeTrackingMarkers(files) {
   // Sort collapsed markers by timestamp
   collapsedMarkers.sort((a, b) => a.parsedTime - b.parsedTime);
 
-  // Pair starts and stops chronologically
-  const sessions = [];
-  const startStack = [];
-  const usedMarkers = new Set(); // Track which markers were used in sessions
+  const usedMarkers = new Set(); // Markers to trash at the end of this run
 
   // Collapsed-away duplicate copies are redundant; trash them with the rest.
   for (const filePath of duplicateMarkerFiles) {
     usedMarkers.add(filePath);
   }
 
+  // Sessions already in the log: earlier runs paired them, and their marker
+  // files are gone. They bound how long an unpaired Start can have run.
+  const loggedSessions = readLoggedSessions(collapsedMarkers.map(m => m.parsedTime));
+
+  // A Start that repeats a logged session's start (a late copy from another
+  // device), or falls inside one, of the same activity can't be a new
+  // activity: drop it. A Start of a different activity is kept.
+  const droppedCopies = [];
   for (const marker of collapsedMarkers) {
-    if (marker.action === 'Start') {
-      startStack.push(marker);
-    } else if (marker.action === 'Stop' && startStack.length > 0) {
-      const startMarker = startStack.pop();
+    if (marker.action !== 'Start') continue;
+    const session = loggedSessions.find(session =>
+      sameActivity(marker.description, session.description) && (
+        Math.abs(marker.parsedTime - session.start) / 1000 <= dedupWindowSeconds ||
+        (marker.parsedTime >= session.start && marker.parsedTime < session.end)
+      )
+    );
+    if (!session) continue;
+    usedMarkers.add(marker.filePath);
+    droppedCopies.push({ marker, session });
+  }
 
+  // The copy's own Stop, as late as its Start (give or take the dedup
+  // window), goes with it, so it can't end another activity. Only a Start
+  // within maxCopyLatenessMs of the session's start is a copy; a later one
+  // is a repeat tap, which has no Stop of its own and takes none. Any other
+  // unused Start since the session began, before or after the copy, may own
+  // a Stop instead:
+  // - one that began after the session ended is a new activity, and the
+  //   Stops after it are left for the pairing below;
+  // - one inside the session lets the copy take a Stop only if it repeats
+  //   the session's end: within the dedup window of that end, or of that end
+  //   shifted by as much as the copy's Start was late.
+  for (const { marker, session } of droppedCopies) {
+    const lateMs = marker.parsedTime - session.start;
+    if (Math.abs(lateMs) > maxCopyLatenessMs) continue;
+    const windowMs = dedupWindowSeconds * 1000;
+    const toleranceMs = Math.abs(lateMs) + windowMs;
+    const otherStartsBefore = stop => collapsedMarkers.filter(other =>
+      other !== marker && other.action === 'Start' && !usedMarkers.has(other.filePath) &&
+      other.parsedTime >= session.start && other.parsedTime < stop.parsedTime);
+    const repeatsEnd = stop =>
+      Math.abs(stop.parsedTime - session.end) <= windowMs ||
+      Math.abs(stop.parsedTime - (session.end.getTime() + lateMs)) <= windowMs;
+    const ownStop = stop => {
+      const others = otherStartsBefore(stop);
+      if (others.length === 0) return true;
+      return others.every(other => other.parsedTime < session.end) && repeatsEnd(stop);
+    };
+    const copyStop = collapsedMarkers
+      .filter(stop => stop.action === 'Stop' && !usedMarkers.has(stop.filePath) &&
+        stop.parsedTime > marker.parsedTime &&
+        Math.abs(stop.parsedTime - session.end) <= toleranceMs &&
+        ownStop(stop))
+      .sort((x, y) => Math.abs(x.parsedTime - session.end) - Math.abs(y.parsedTime - session.end))[0];
+    if (copyStop) usedMarkers.add(copyStop.filePath);
+  }
+
+  // Pair markers chronologically, one timer at a time. A Stop ends the open
+  // Start. A Start for a different activity also ends it: switching timers in
+  // the Shortcut sends no Stop for the one being left, so without this the
+  // earlier Start never pairs and its time is lost.
+  const sessions = [];
+  let open = null;
+
+  // Repeat Starts of the open activity (see isRepeatStart), kept until the
+  // open Start is settled: if it is too long ago for an implicit ending, the
+  // earliest repeat that fits stands in for it.
+  let repeats = [];
+
+  // End the open Start at `until` (a marker time, or Infinity when no later
+  // marker exists), or earlier if a logged session began first.
+  function closeOpen(until, untilTimestamp) {
+    const nextLogged = loggedSessions.find(session => session.start > open.parsedTime);
+    let end = until;
+    let endTimestamp = untilTimestamp;
+    if (nextLogged && nextLogged.start < until) {
+      end = nextLogged.start;
+      endTimestamp = nextLogged.startTimestamp;
+    }
+    if (end === Infinity) return; // Still running: wait for a Stop or a switch.
+
+    // A Start inside a logged session of another activity is ambiguous (a
+    // late sync, or an overlap): only an explicit Stop ends it.
+    const insideLogged = loggedSessions.some(session =>
+      open.parsedTime >= session.start && open.parsedTime < session.end);
+
+    const candidates = [open, ...repeats];
+    const start = maxImplicitSessionHours > 0 && !insideLogged && candidates.find(candidate =>
+      end - candidate.parsedTime <= maxImplicitSessionHours * 60 * 60 * 1000);
+    if (start) {
       sessions.push({
-        startTime: startMarker.timestamp,
-        endTime: marker.timestamp,
-        description: startMarker.description
+        startTime: start.timestamp,
+        endTime: endTimestamp,
+        description: start.description
       });
+      // The Starts before it are the same activity, now ended by this
+      // session; the ones after it repeat it.
+      for (const candidate of candidates) usedMarkers.add(candidate.filePath);
+    }
+    // Too long to trust (or implicit endings are off): leave the Starts for
+    // the unpaired-Start aging below.
+    open = null;
+    repeats = [];
+  }
 
-      // Mark both markers as used
-      usedMarkers.add(startMarker.filePath);
+  // A later Start of the open activity only repeats it if nothing else ran
+  // in between and the open one could still be running.
+  function isRepeatStart(earlier, later) {
+    return maxImplicitSessionHours > 0 &&
+      sameActivity(earlier.description, later.description) &&
+      later.parsedTime - earlier.parsedTime <= maxImplicitSessionHours * 60 * 60 * 1000 &&
+      !loggedSessions.some(session =>
+        session.start > earlier.parsedTime && session.start < later.parsedTime);
+  }
+
+  for (const marker of collapsedMarkers) {
+    if (usedMarkers.has(marker.filePath)) continue;
+
+    if (marker.action === 'Start') {
+      if (open && isRepeatStart(open, marker)) {
+        // The same activity started again (often a second device, past the
+        // dedup window): the earlier Start stands, if it can be paired.
+        repeats.push(marker);
+        continue;
+      }
+      if (open) closeOpen(marker.parsedTime, marker.timestamp);
+      open = marker;
+    } else if (marker.action === 'Stop' && open) {
+      // A Stop at the end of a logged session that the open Start falls
+      // inside is that session's own Stop, left by an earlier run: it is
+      // already logged and doesn't end the open Start.
+      const loggedStop = loggedSessions.some(session =>
+        open.parsedTime >= session.start && open.parsedTime < session.end &&
+        Math.abs(marker.parsedTime - session.end) / 1000 <= dedupWindowSeconds);
+      if (loggedStop) {
+        usedMarkers.add(marker.filePath);
+        continue;
+      }
+      sessions.push({
+        startTime: open.timestamp,
+        endTime: marker.timestamp,
+        description: open.description
+      });
+      usedMarkers.add(open.filePath);
+      for (const repeat of repeats) usedMarkers.add(repeat.filePath);
       usedMarkers.add(marker.filePath);
+      open = null;
+      repeats = [];
     }
   }
+  // The last Start may already be bounded by a session logged in an earlier run.
+  if (open) closeOpen(Infinity, null);
 
   // Add sessions to time tracking log
   if (sessions.length > 0) {
     const { conflict } = addSessionsToTimeLog(sessions);
     if (conflict) {
       return { processed: 0, sessions: 0, conflict: true };
-    }
-  }
-
-  // Check for Start markers that match existing sessions in the log
-  const currentDate = new Date();
-  const year = currentDate.getFullYear();
-  const month = String(currentDate.getMonth() + 1).padStart(2, '0');
-  const logFile = path.join(PROJECT_ROOT, `vault/logs/time-tracking/${year}-${month}.md`);
-
-  let existingSessions = [];
-  if (fs.existsSync(logFile)) {
-    const logContent = fs.readFileSync(logFile, 'utf-8');
-    existingSessions = logContent.trim().split('\n')
-      .filter(line => line.trim())
-      .map(line => {
-        const [startTime, endTime, description] = line.split('|');
-        return { startTime: new Date(startTime), endTime: new Date(endTime) };
-      });
-  }
-
-  // Mark duplicate Start markers (Start markers that match existing logged sessions)
-  for (const marker of collapsedMarkers) {
-    if (marker.action === 'Start' && !usedMarkers.has(marker.filePath)) {
-      // Check if this Start marker matches an existing session (same window we
-      // use to collapse multi-device duplicates).
-      const matchesExisting = existingSessions.some(session => {
-        const timeDiff = Math.abs(marker.parsedTime - session.startTime) / 1000;
-        return timeDiff <= dedupWindowSeconds;
-      });
-
-      if (matchesExisting) {
-        usedMarkers.add(marker.filePath); // Mark for deletion as duplicate
-      }
     }
   }
 

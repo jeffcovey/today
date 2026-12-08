@@ -2037,16 +2037,19 @@ function getHabitStatsForWeek(startDate, endDate) {
   const startStr = formatDateStr(startDate);
   const endStr = formatDateStr(endDate);
 
-  // Query habit stats grouped by category
+  // Query habit stats grouped by category. A 'skipped' day wasn't due —
+  // skipped on purpose, paused, or not scheduled — so it counts in neither
+  // the total nor the completions, and a habit paused all week drops out.
   const categoryQuery = `
     SELECT
       category,
       COUNT(*) as total,
       SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed,
-      SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) as skipped,
+      SUM(CASE WHEN status = 'missed' THEN 1 ELSE 0 END) as missed,
       SUM(CASE WHEN status = 'partial' THEN 1 ELSE 0 END) as partial
     FROM habits
     WHERE date >= '${startStr}' AND date <= '${endStr}'
+      AND status != 'skipped'
     GROUP BY category
     ORDER BY category
   `;
@@ -2060,6 +2063,7 @@ function getHabitStatsForWeek(startDate, endDate) {
       SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed
     FROM habits
     WHERE date >= '${startStr}' AND date <= '${endStr}'
+      AND status != 'skipped'
     GROUP BY title, category
     ORDER BY category, title
   `;
@@ -2076,21 +2080,21 @@ function getHabitStatsForWeek(startDate, endDate) {
     // Aggregate totals
     let total = 0;
     let completed = 0;
-    let skipped = 0;
+    let missed = 0;
     let partial = 0;
     const byCategory = {};
 
     for (const row of categoryRows) {
       total += row.total;
       completed += row.completed;
-      skipped += row.skipped;
+      missed += row.missed;
       partial += row.partial;
 
       const cat = row.category || 'Uncategorized';
       byCategory[cat] = {
         total: row.total,
         completed: row.completed,
-        skipped: row.skipped,
+        missed: row.missed,
         partial: row.partial,
         rate: row.total > 0 ? Math.round((row.completed / row.total) * 100) : 0,
       };
@@ -2112,7 +2116,7 @@ function getHabitStatsForWeek(startDate, endDate) {
     return {
       total,
       completed,
-      skipped,
+      missed,
       partial,
       rate: total > 0 ? Math.round((completed / total) * 100) : 0,
       byCategory,

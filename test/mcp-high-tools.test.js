@@ -255,17 +255,20 @@ describe('habits_today', () => {
     const d = '2026-11-01';
     insert.run('1', 'markdown-routines/default', 'r1', 'Morning routine', d, 'pending', 'achieve', 3, 'routines', JSON.stringify({ target_type: 'steps', target_value: 12, current_streak: 4 }));
     insert.run('2', 'streaks-habits/default', 'h1', 'Meditate', d, 'completed', 'achieve', 600, 'health', JSON.stringify({ target_type: 'timer' }));
-    insert.run('3', 'streaks-habits/default', 'h2', 'Sugar', d, 'skipped', 'limit', 3, 'health', JSON.stringify({ target_value: 2 }));
+    insert.run('3', 'streaks-habits/default', 'h2', 'Sugar', d, 'missed', 'limit', 3, 'health', JSON.stringify({ target_value: 2 }));
+    insert.run('6', 'streaks-habits/default', 'h4', 'Soda', d, 'skipped', 'limit', null, 'health', JSON.stringify({ target_value: 1 }));
     insert.run('4', 'streaks-habits/default', 'h3', 'Weekly review', d, 'pending', 'achieve', null, null, JSON.stringify({ recurrence: 'weekly' }));
     insert.run('5', 'streaks-habits/default', 'h1', 'Meditate', '2026-10-31', 'completed', 'achieve', 600, 'health', '{}');
 
     const result = await tool('habits_today').handler({ date: d }, { db });
     const value = json(result);
-    expect(result.content[0].text).toBe('3 habits for 2026-11-01: 1 skipped, 1 pending, 1 completed.');
+    expect(result.content[0].text).toBe('4 habits for 2026-11-01: 1 skipped, 1 pending, 1 missed, 1 completed.');
     const byTitle = Object.fromEntries(value.habits.map(h => [h.title, h]));
     expect(byTitle['Morning routine']).toMatchObject({ status: 'pending', progress: '3/12', streak: 4 });
     expect(byTitle.Meditate).toMatchObject({ status: 'completed', progress: '10m' });
     expect(byTitle.Sugar).toMatchObject({ progress: '3/2', meaning: 'over the limit' });
+    // A skipped limit habit wasn't due that day; it did not go over.
+    expect(byTitle.Soda).toMatchObject({ status: 'skipped', meaning: 'not due' });
     expect(byTitle['Weekly review']).toBeUndefined();
 
     const filtered = json(await tool('habits_today').handler({ date: d, source: 'routines' }, { db }));

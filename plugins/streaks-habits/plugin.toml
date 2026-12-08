@@ -24,7 +24,7 @@ The plugin reads the latest `.streaks` file and imports:
 - Current streak counts for each habit
 - Pending entries for today when a habit has no completion yet
 
-Archived habits are skipped. Each database row represents one habit on one day.
+Archived habits are left out. Paused habits get no pending entry for today. Each database row represents one habit on one day.
 """
 
 aiInstructions = """
@@ -34,7 +34,8 @@ Streaks habit data is stored in the `habits` table with source LIKE
 Key fields:
 - title: habit name
 - date: day for this entry (YYYY-MM-DD)
-- status: completed, pending, skipped, or partial
+- status: completed, pending, partial, missed (due but not done), or skipped
+  (not due: skipped in Streaks, paused, or not scheduled that day)
 - goal_type: achieve or limit
 - value: numeric progress such as timer seconds
 - category: habit category/group

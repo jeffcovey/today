@@ -478,7 +478,7 @@ export const tools = [
     name: 'habit_history',
     kind: 'read',
     pluginType: 'habits',
-    description: 'One habit\'s day-by-day status (like bin/habits history <habit>): completed, pending, skipped or partial, with values, plus counts and the current streak.',
+    description: 'One habit\'s day-by-day status (like bin/habits history <habit>): completed, pending, partial, missed or skipped, with values, plus counts and the current streak.',
     inputSchema: {
       type: 'object',
       properties: {
