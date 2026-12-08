@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import { marked } from 'marked';
+import * as cheerio from 'cheerio';
 import { getAbsoluteVaultPath, getFullConfig, getPublicBaseUrl } from '../../src/config.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { getPushoverSettings, sendPushover } from '../../src/pushover.js';
@@ -61,44 +62,17 @@ export function shouldNotify(role, status, config = getFullConfig()) {
 
 // Block tokens that hold no headline text: rules, HTML (comments included),
 // code, tables, link definitions, blank space.
-const SKIPPED_BLOCKS = new Set(['space', 'hr', 'html', 'code', 'table', 'def']);
+const SKIPPED_BLOCKS = new Set(['space', 'hr', 'html', 'code', 'table', 'def', 'checkbox']);
 
-// The text a reader sees in inline tokens: comments and checkboxes go, code
-// spans, links and emphasis keep their text.
+// The text a reader sees in inline tokens: render them with marked, as the
+// page does, and read the HTML as a browser would (cheerio), so entities,
+// <br> in any form, comments and tags come out exactly as the page shows
+// them. Line breaks are kept as newlines.
 function inlineText(tokens = []) {
-  return tokens.map((token) => {
-    if (token.type === 'br') return '\n';
-    // <br> in any spelling breaks the line, as on the page; other tags and
-    // comments show nothing.
-    if (token.type === 'html') return /^<\/?br\b[^>]*>$/i.test(token.text.trim()) ? '\n' : '';
-    if (token.type === 'checkbox') return '';
-    if (token.tokens) return inlineText(token.tokens);
-    // Code spans are literal; plain text shows its entities decoded.
-    return token.type === 'text' ? decodeEntities(token.text || '') : token.text || '';
-  }).join('');
-}
-
-const NAMED_ENTITIES = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0',
-  mdash: '\u2014', ndash: '\u2013', hellip: '\u2026', copy: '\u00a9',
-  lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201c', rdquo: '\u201d'
-};
-
-// The entities a report is likely to hold, as the browser shows them. marked
-// already decodes numeric ones; an unknown name is left as written.
-function decodeEntities(text) {
-  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name) => {
-    if (name[0] === '#') {
-      const code = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
-      try {
-        return String.fromCodePoint(code);
-      } catch {
-        return whole;
-      }
-    }
-    // Entity names are case-sensitive: &Lt; is not &lt;.
-    return Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : whole;
-  });
+  const html = marked.Parser.parseInline(tokens);
+  const $ = cheerio.load(`<div>${html}</div>`, null, false);
+  $('br').replaceWith('\n');
+  return $('div').first().text();
 }
 
 // Obsidian syntax marked does not know: a callout's "[!type]-" title marker,

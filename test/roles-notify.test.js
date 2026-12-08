@@ -133,7 +133,10 @@ describe('reportHeadline', () => {
     expect(reportHeadline('a<br class="x">b')).toBe('a');
     expect(reportHeadline('0. Check in')).toBe('0. Check in');
     expect(reportHeadline('R&amp;D &lt;now&gt; `a&amp;b`')).toBe('R&D <now> a&amp;b');
-    expect(reportHeadline('Wait &mdash; &Lt;no&gt;')).toBe('Wait \u2014 &Lt;no>');
+    expect(reportHeadline('Wait &mdash; &Lt;no&gt; &frac12; &Foo;')).toBe('Wait \u2014 \u226Ano> \u00bd &Foo;');
+    expect(reportHeadline('R&AMP;D &LT;x&GT;')).toBe('R&D <x>');
+    expect(reportHeadline('a<br-x>b')).toBe('ab');
+    expect(reportHeadline('c<br title="x>y">d')).toBe('c');
   });
 
   it('ignores fenced code and treats <!--> as a whole comment', () => {
