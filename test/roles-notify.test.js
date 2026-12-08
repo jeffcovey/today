@@ -9,6 +9,7 @@ import {
   pushoverUnconfigured,
   notifyStatusesProblem,
   HEADLINE_LIMIT,
+  loadPushoverKeys,
   planUrl,
   notifyRoleReport,
   DEFAULT_NOTIFY_STATUSES
@@ -205,6 +206,49 @@ describe('reportHeadline', () => {
     const headline = reportHeadline('a'.repeat(999) + '😀😀');
     expect(headline).toBe('a'.repeat(999) + '…');
     expect(Array.from(headline)).toHaveLength(1000);
+  });
+});
+
+describe('loadPushoverKeys', () => {
+  let root;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-keys-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function envFile(lines) {
+    const file = path.join(root, '.env');
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    return file;
+  }
+
+  it('takes only the two Pushover keys from the file', async () => {
+    const envPath = envFile(['TODAY_PUSHOVER_USER_KEY=u1', 'TODAY_PUSHOVER_API_TOKEN=t1', 'VAULT_PATH=elsewhere']);
+    const env = {};
+    expect(await loadPushoverKeys({ envPath, env })).toBeNull();
+    expect(env).toEqual({ TODAY_PUSHOVER_USER_KEY: 'u1', TODAY_PUSHOVER_API_TOKEN: 't1' });
+  });
+
+  it('leaves the environment alone when either key is already there, even empty', async () => {
+    const envPath = envFile(['TODAY_PUSHOVER_USER_KEY=u1', 'TODAY_PUSHOVER_API_TOKEN=t1']);
+    const env = { TODAY_PUSHOVER_USER_KEY: '' };
+    expect(await loadPushoverKeys({ envPath, env })).toBeNull();
+    expect(env).toEqual({ TODAY_PUSHOVER_USER_KEY: '' });
+  });
+
+  it('never copies a key it cannot decrypt, and says so', async () => {
+    const envPath = envFile(['TODAY_PUSHOVER_USER_KEY="encrypted:BAbc"', 'TODAY_PUSHOVER_API_TOKEN="encrypted:BDef"']);
+    const env = {};
+    expect(await loadPushoverKeys({ envPath, env })).toMatch(/could not be decrypted/);
+    expect(env).toEqual({});
+  });
+
+  it('does nothing without a .env', async () => {
+    const env = {};
+    expect(await loadPushoverKeys({ envPath: path.join(root, 'missing.env'), env })).toBeNull();
+    expect(env).toEqual({});
   });
 });
 

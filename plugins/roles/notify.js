@@ -11,6 +11,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { marked } from 'marked';
 import * as cheerio from 'cheerio';
 import { getAbsoluteVaultPath, getFullConfig, getPublicBaseUrl } from '../../src/config.js';
@@ -200,6 +201,45 @@ function cutHeadline(line) {
     length += size;
   }
   return `${kept.trimEnd()}…`;
+}
+
+const PUSHOVER_KEYS = ['TODAY_PUSHOVER_USER_KEY', 'TODAY_PUSHOVER_API_TOKEN'];
+const ENV_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.env');
+
+/**
+ * bin/today and the scheduler run under `dotenvx run`, which puts the
+ * TODAY_PUSHOVER_* keys in the environment. Run any other way (by hand, or
+ * from a shell not started through bin/today), this reads them from the
+ * encrypted .env, as src/inbox-api.js does, so a set-up user is not taken for
+ * one who never set Pushover up. Only the two Pushover keys are taken, and
+ * only when neither is in the environment (an empty one counts as set): .env
+ * is read into a separate object, so nothing else in it (VAULT_PATH,
+ * TODAY_CONFIG…) changes this run. A key that cannot be decrypted (no
+ * .env.keys or DOTENV_PRIVATE_KEY here) is left out. Returns a problem to
+ * warn about, or null.
+ */
+export async function loadPushoverKeys({ envPath = ENV_PATH, env = process.env } = {}) {
+  if (PUSHOVER_KEYS.some((key) => key in env) || !fs.existsSync(envPath)) return null;
+  const fromFile = {};
+  try {
+    const dotenvx = await import('@dotenvx/dotenvx');
+    dotenvx.default.config({
+      path: envPath, quiet: true, processEnv: fromFile,
+      ignore: ['MISSING_PRIVATE_KEY', 'DECRYPTION_FAILED']
+    });
+  } catch {
+    return `could not read the Pushover keys from ${path.basename(envPath)}`;
+  }
+  let undecrypted = false;
+  for (const key of PUSHOVER_KEYS) {
+    const value = fromFile[key];
+    if (!value) continue;
+    if (value.startsWith('encrypted:')) undecrypted = true;
+    else env[key] = value;
+  }
+  return undecrypted
+    ? `the Pushover keys in ${path.basename(envPath)} could not be decrypted here (no .env.keys or DOTENV_PRIVATE_KEY); run through bin/today`
+    : null;
 }
 
 /**

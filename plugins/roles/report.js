@@ -17,14 +17,13 @@
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { program } from 'commander';
 import { getAbsoluteVaultPath } from '../../src/config.js';
 import { colors } from '../../src/cli-utils.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { appendRoleReport, amendRoleEntry, setRoleCheckboxState, rolesPluginEnabled, ROLE_STATUSES, MAX_REPORT_LENGTH } from './block-writer.js';
 import { minimalDailyPlan, rolePlanFile, todayDateString } from './plan-file.js';
-import { chiefRoleName, notifyRoleReport, notifyStatusesProblem, pushoverUnconfigured } from './notify.js';
+import { chiefRoleName, loadPushoverKeys, notifyRoleReport, notifyStatusesProblem, pushoverUnconfigured } from './notify.js';
 
 async function readStdin() {
   let data = '';
@@ -36,30 +35,6 @@ async function readStdin() {
 
 function collect(value, previous) {
   return previous.concat([value]);
-}
-
-// bin/today and the scheduler run under `dotenvx run`, which puts the
-// TODAY_PUSHOVER_* keys in the environment. Run any other way (by hand, or from
-// a shell not started through bin/today), read them from the encrypted .env,
-// as src/inbox-api.js does, so a set-up user is not taken for one who never
-// set Pushover up. Only the two Pushover keys are taken, and only when neither
-// is in the environment (an empty one counts as set): .env is read into a
-// separate object, so nothing else in it (VAULT_PATH, TODAY_CONFIG…) changes
-// this run.
-async function loadPushoverKeys() {
-  const envPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.env');
-  const absent = !('TODAY_PUSHOVER_USER_KEY' in process.env) && !('TODAY_PUSHOVER_API_TOKEN' in process.env);
-  if (!absent || !fs.existsSync(envPath)) return;
-  try {
-    const dotenvx = await import('@dotenvx/dotenvx');
-    const fromFile = {};
-    dotenvx.default.config({ path: envPath, quiet: true, processEnv: fromFile });
-    for (const key of ['TODAY_PUSHOVER_USER_KEY', 'TODAY_PUSHOVER_API_TOKEN']) {
-      if (fromFile[key]) process.env[key] = fromFile[key];
-    }
-  } catch {
-    // Unreadable .env: the send goes ahead with what the environment holds.
-  }
 }
 
 // Whether a send that did not go out needs no warning. Never throws: the
@@ -162,7 +137,10 @@ program
     // Only the chief's needs-attention and blocked reports notify (see
     // notify.js). The report is already written, so a failure here is a note,
     // not an error.
-    if (role === chiefRoleName()) await loadPushoverKeys();
+    if (role === chiefRoleName()) {
+      const keysProblem = await loadPushoverKeys();
+      if (keysProblem) console.error(colors.yellow('!') + ` ${keysProblem}`);
+    }
     const settingProblem = role === chiefRoleName() ? notifyStatusesProblem() : null;
     if (settingProblem) console.error(colors.yellow('!') + ` ${settingProblem}`);
     const notified = await notifyRoleReport({ role, status: options.status, text, date });
