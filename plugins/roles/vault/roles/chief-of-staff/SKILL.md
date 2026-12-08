@@ -84,6 +84,8 @@ It is the one role exempt from dispatch.
    its work, and `--status ok` otherwise. The first two send the user a
    Pushover notification with your headline (the roles plugin's
    `notify_statuses` setting), so use them only when the user should look now.
+   An `--amend` never notifies: to escalate an earlier `ok` entry, write a new
+   entry with the new status instead of amending the old one.
    Your summary is what the user reads first:
    - a bold headline: the one thing that matters most;
    - up to five numbered one-line items, most important first, each naming

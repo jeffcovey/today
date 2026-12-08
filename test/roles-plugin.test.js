@@ -311,9 +311,9 @@ describe('roles plugin report.js notifications', () => {
     ].join('\n'));
     const env = cleanEnv({ TODAY_CONFIG: configPath });
     delete env.VAULT_PATH;
-    delete env.TODAY_PUSHOVER_USER_KEY;
-    delete env.TODAY_PUSHOVER_API_TOKEN;
-    if (keys === 'half') env.TODAY_PUSHOVER_USER_KEY = 'u-test';
+    // Set (if empty), so report.js never reads the repository's own .env.
+    env.TODAY_PUSHOVER_USER_KEY = keys === 'half' ? 'u-test' : '';
+    env.TODAY_PUSHOVER_API_TOKEN = '';
     return spawnSync(process.execPath, [REPORT_JS, ...args, '--date', '2026-10-09'], { env, encoding: 'utf8' });
   }
 

@@ -247,10 +247,12 @@ its own chief SKILL.md, since installing vault files never overwrites one: copy
 that `--status` paragraph from
 `plugins/roles/vault/roles/chief-of-staff/SKILL.md` into it, or the chief
 reports without a status and nothing is sent. It uses the
-`[notifications.pushover]` setup and the `TODAY_PUSHOVER_*` keys in
-`.env`, and leaves the link out on a deployment with no public domain, or
-wherever the web view would refuse the plan's path. Other
-roles, `ok` and `quiet` entries, and `--amend` never notify. The roles
+`[notifications.pushover]` setup and the `TODAY_PUSHOVER_*` keys, from the
+environment or, when neither is there, from the encrypted `.env`. The link to
+the plan appears only when the report is written on a deployment with a
+configured public domain, and never where the web view would refuse the
+plan's path. Other roles, `ok` and `quiet` entries, and `--amend` never
+notify; the chief escalates with a new entry, not an amend. The roles
 plugin's `notify_statuses` setting changes which statuses notify; `[]` turns
 notifications off. A failed send, or a half setup (only one of the two keys),
 is reported as a warning and never fails the report, which is already written.

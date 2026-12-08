@@ -17,6 +17,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { program } from 'commander';
 import { getAbsoluteVaultPath } from '../../src/config.js';
 import { colors } from '../../src/cli-utils.js';
@@ -39,6 +40,24 @@ function collect(value, previous) {
 
 // Whether a send that did not go out needs no warning. Never throws: the
 // report is already written, and a config problem must not fail it.
+// bin/today and the scheduler run under `dotenvx run`, which puts the
+// TODAY_PUSHOVER_* keys in the environment. Run any other way (by hand, or from
+// a shell not started through bin/today), read them from the encrypted .env,
+// as src/inbox-api.js does, so a set-up user is not taken for one who never
+// set Pushover up. Only absent keys are read; nothing in the environment is
+// overridden, and an empty key counts as set.
+async function loadPushoverKeys() {
+  const envPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.env');
+  const absent = !('TODAY_PUSHOVER_USER_KEY' in process.env) && !('TODAY_PUSHOVER_API_TOKEN' in process.env);
+  if (!absent || !fs.existsSync(envPath)) return;
+  try {
+    const dotenvx = await import('@dotenvx/dotenvx');
+    dotenvx.default.config({ path: envPath, quiet: true });
+  } catch {
+    // Unreadable .env: the send goes ahead with what the environment holds.
+  }
+}
+
 function quietlyUnconfigured() {
   try {
     return pushoverUnconfigured();
@@ -136,6 +155,7 @@ program
     // Only the chief's needs-attention and blocked reports notify (see
     // notify.js). The report is already written, so a failure here is a note,
     // not an error.
+    if (role === chiefRoleName()) await loadPushoverKeys();
     const settingProblem = role === chiefRoleName() ? notifyStatusesProblem() : null;
     if (settingProblem) console.error(colors.yellow('!') + ` ${settingProblem}`);
     const notified = await notifyRoleReport({ role, status: options.status, text, date });
