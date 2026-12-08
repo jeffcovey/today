@@ -165,6 +165,20 @@ describe('reportHeadline', () => {
     expect(reportHeadline('[!] Pay the water bill')).toBe('[!] Pay the water bill');
     expect(reportHeadline('[!note] literal text')).toBe('[!note] literal text');
     expect(reportHeadline('> [!note]- Title\n> body')).toBe('Title');
+    // A callout with no title shows its type; a collapsed one hides its body.
+    expect(reportHeadline('> [!warning]-\n>\n> secret body')).toBe('Warning');
+    // An unknown type is not a callout, so the page shows it as written.
+    expect(reportHeadline('> [!nope] text')).toBe('[!nope] text');
+  });
+
+  it('shows tags as the page does', () => {
+    expect(reportHeadline('Mow the lawn #topic/foo')).toBe('Mow the lawn');
+    expect(reportHeadline('Mow #topic/lawn today')).toBe('Mow 🌾 today');
+  });
+
+  it('never splits an emoji when cutting', () => {
+    const family = '👨‍👩‍👧';
+    expect(reportHeadline('a'.repeat(999) + family + 'b')).toBe('a'.repeat(999) + family);
   });
 
   it('keeps the text of wikilinks', () => {
@@ -222,22 +236,35 @@ describe('planUrl', () => {
     expect(planUrl('2026-12-08', { base: null, vaultPath: '/vault', config })).toBeNull();
   });
 
-  it('gives no link where the web view refuses the path, as for a "..plans" folder', () => {
-    expect(planUrl('2026-12-08', { ...urlOptions, config: makeConfig({}, '/vault/..plans') })).toBeNull();
-  });
-
-  it('gives no link when the plans directory is outside the vault', () => {
-    expect(planUrl('2026-12-08', { ...urlOptions, config: makeConfig({}, '/elsewhere/plans') })).toBeNull();
-  });
 });
 
-describe('planUrl with symlinks', () => {
+describe('planUrl on real directories', () => {
   let root;
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-notify-'));
   });
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('gives no link where the web view refuses the path, as for a "..plans" folder', () => {
+    fs.mkdirSync(path.join(root, 'vault', '..plans'), { recursive: true });
+    const options = { base: 'https://today.example.com', vaultPath: path.join(root, 'vault') };
+    expect(planUrl('2026-12-08', { ...options, config: makeConfig({}, path.join(root, 'vault', '..plans')) })).toBeNull();
+  });
+
+  it('gives no link when the plans directory is outside the vault', () => {
+    fs.mkdirSync(path.join(root, 'vault'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'elsewhere', 'plans'), { recursive: true });
+    const options = { base: 'https://today.example.com', vaultPath: path.join(root, 'vault') };
+    expect(planUrl('2026-12-08', { ...options, config: makeConfig({}, path.join(root, 'elsewhere', 'plans')) })).toBeNull();
+  });
+
+  it('links a plans directory inside a real vault', () => {
+    fs.mkdirSync(path.join(root, 'vault', 'plans'), { recursive: true });
+    const options = { base: 'https://today.example.com', vaultPath: path.join(root, 'vault') };
+    expect(planUrl('2026-12-08', { ...options, config: makeConfig({}, path.join(root, 'vault', 'plans')) }))
+      .toBe('https://today.example.com/plans/2026_Q4_12_W50_08.md');
   });
 
   it('links when the vault is a symlink and plans_directory is the real path', () => {

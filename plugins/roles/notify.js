@@ -16,6 +16,7 @@ import * as cheerio from 'cheerio';
 import { getAbsoluteVaultPath, getFullConfig, getPublicBaseUrl } from '../../src/config.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { getPushoverSettings, sendPushover } from '../../src/pushover.js';
+import { replaceTagsWithEmojis } from '../../src/tag-emoji-mappings.js';
 import { rolePlanDirectory } from './plan-file.js';
 import { ROLE_STATUSES } from './block-writer.js';
 
@@ -104,8 +105,6 @@ function htmlText(html) {
   return $.root().text();
 }
 
-// Obsidian syntax marked does not know: a callout's "[!type]-" title marker,
-// and wikilinks, which keep their alias or page name.
 // Wikilinks and embeds as the web view's convertWikiLinks turns them into
 // markdown before rendering: an embed becomes an image (no text), and a link
 // shows its alias, or else the last part of its path without the #section.
@@ -115,10 +114,20 @@ function convertWikiLinks(markdown) {
     .replace(/\[\[([^\]|#]+)(#[^\]|]+)?(?:\|([^\]]+))?\]\]/g, (match, link, section, text) => `[${text || link.split('/').pop()}](#)`);
 }
 
-// A callout's "[!type]-" title marker, which the page turns into the
-// callout's heading only on a blockquote's first line.
-function stripCalloutMarker(line) {
-  return line.replace(/^\[![^\]]*\][-+]?\s*/, '');
+// The callout types the web view turns into a titled callout. Only these, and
+// only on a blockquote's first line; any other "[!x]" shows as written.
+const CALLOUT = /^\[!(note|info|todo|abstract|summary|tldr|success|check|done|tip|hint|important|question|help|faq|warning|caution|attention|failure|fail|missing|danger|error|bug|example|quote|cite)\]([-+]?)\s*(.*)$/i;
+
+// A callout's heading as the page shows it: the rest of its first paragraph
+// (the title, or lines the paragraph runs on to), or else its type
+// ("Warning"). The heading comes first, and the body of a collapsed one is
+// hidden, so the heading is what the reader sees first.
+function calloutHeading(lines) {
+  const match = lines[0].trim().match(CALLOUT);
+  if (!match) return null;
+  const type = match[1].toLowerCase();
+  return [match[3], ...lines.slice(1)].map((l) => l.trim()).find(Boolean)
+    || type.charAt(0).toUpperCase() + type.slice(1);
 }
 
 // The first line of text in these block tokens, in reading order, or ''.
@@ -143,7 +152,8 @@ function firstTextLine(tokens = [], { inCallout = false } = {}) {
     // Paragraphs, headings and list-item text.
     const text = token.tokens ? inlineText(token.tokens) : token.text || '';
     const lines = text.split('\n');
-    if (inCallout && index === 0) lines[0] = stripCalloutMarker(lines[0]);
+    const heading = inCallout && index === 0 ? calloutHeading(lines) : null;
+    if (heading) return heading;
     const line = lines.map((l) => l.trim()).find(Boolean);
     if (line) return line;
   }
@@ -155,8 +165,8 @@ function firstTextLine(tokens = [], { inCallout = false } = {}) {
  * entry. REPORTING.md puts the bold headline, the single most important
  * thing, first. The report is parsed with marked, the parser the web view
  * renders plans with, and only text is kept: Pushover shows markdown
- * literally. Code, rules and callout titles are read as the page reads them.
- * Raw HTML blocks, including a line that starts with a comment, are skipped
+ * literally. Tags, wikilinks and callout headings are read as the page shows
+ * them; code blocks, tables and rules never supply the headline. Raw HTML blocks, including a line that starts with a comment, are skipped
  * even where the page shows their text: reports are markdown, and rendering
  * raw HTML faithfully is out of scope.
  */
@@ -164,12 +174,14 @@ export function reportHeadline(text) {
   let line = '';
   try {
     // Trimmed, as formatRoleEntry stores it, so the page and this read the same text.
-    line = firstTextLine(marked.lexer(convertWikiLinks(text.trim())));
+    // Tags, then wikilinks, in the web view's order before it renders.
+    line = firstTextLine(marked.lexer(convertWikiLinks(replaceTagsWithEmojis(text.trim()))));
   } catch {
     line = text.split('\n').map((l) => l.trim()).find(Boolean) || '';
   }
-  // Cut by code point, not UTF-16 unit, so an emoji is never split in half.
-  return Array.from(line).slice(0, 1000).join('');
+  // Cut by grapheme, so no emoji (a flag, a skin tone, a family) is split.
+  const graphemes = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(line), (g) => g.segment);
+  return graphemes.slice(0, 1000).join('');
 }
 
 /**
