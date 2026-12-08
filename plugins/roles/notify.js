@@ -132,9 +132,11 @@ function firstTextLine(tokens = []) {
  * The notification text: the first line of text the plan shows for this
  * entry. REPORTING.md puts the bold headline, the single most important
  * thing, first. The report is parsed with marked, the parser the web view
- * renders plans with, so comments, code, rules and callout titles are read
- * exactly as the page reads them, and only their text is kept: Pushover shows
- * markdown literally.
+ * renders plans with, and only text is kept: Pushover shows markdown
+ * literally. Code, rules and callout titles are read as the page reads them.
+ * Raw HTML blocks, including a line that starts with a comment, are skipped
+ * even where the page shows their text: reports are markdown, and rendering
+ * raw HTML faithfully is out of scope.
  */
 export function reportHeadline(text) {
   let line = '';
@@ -203,7 +205,8 @@ export async function notifyRoleReport({ role, status, text, date }, options = {
   if (!shouldNotify(role, status, config)) return { sent: false, reason: 'not a notifying report' };
 
   try {
-    // A report the page shows no text for (all comments, say) still notifies:
+    // A report with no headline line (no text, or text only in raw HTML
+    // blocks, which are skipped) still notifies:
     // a needs-attention report must never be dropped for want of a headline.
     const message = reportHeadline(text) || 'New report: open the plan to read it.';
     const url = planUrl(date, { config, ...urlOptions });
