@@ -87,8 +87,12 @@ function plainLine(raw) {
  */
 export function reportHeadline(text) {
   // HTML comments go first, across lines, so neither a comment nor the lines
-  // it spans can become the message; an unclosed one runs to the end.
-  const uncommented = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  // it spans can become the message. An unclosed "<!--" is a comment only at
+  // the start of a line (an HTML block, as CommonMark reads it), where it runs
+  // to the end; anywhere else it is text, as Obsidian shows it.
+  const uncommented = text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^[ \t]*<!--[\s\S]*$/m, '');
   const plain = uncommented.split('\n').map(plainLine).find(Boolean) || '';
   // Cut by code point, not UTF-16 unit, so an emoji is never split in half.
   return Array.from(plain).slice(0, 1000).join('');

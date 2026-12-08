@@ -100,6 +100,13 @@ describe('reportHeadline', () => {
     expect(reportHeadline('<!--\nnote\n-->\n**Head**')).toBe('Head');
     expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('Pay the bill');
     expect(reportHeadline('<!-- c --> **Head**')).toBe('Head');
+    expect(reportHeadline('**Head**\n<!-- unclosed\nnote')).toBe('Head');
+  });
+
+  it('keeps an unclosed comment marker that does not start a line as text', () => {
+    expect(reportHeadline('Escalate: R-0000 <!-- see below\nPay the bill')).toBe('Escalate: R-0000 <!-- see below');
+    expect(reportHeadline('Fix the `<!--` parser today\nmore')).toBe('Fix the <!-- parser today');
+    expect(reportHeadline('`<!--` is bad')).toBe('<!-- is bad');
     expect(reportHeadline('  - [ ] indented ask')).toBe('indented ask');
   });
 
