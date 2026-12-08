@@ -35,3 +35,4 @@ read = "./read.js"
 run_times = { type = "array", default = ["08:00", "13:00", "17:00"], description = "Times of day (HH:MM, in your configured time zone) to run the chief of staff" }
 roles_directory = { type = "string", default = "roles", description = "Directory within the vault that holds the role files" }
 chief_role = { type = "string", default = "chief-of-staff", description = "The role that orchestrates the others; its SKILL.md is what each run follows" }
+notify_statuses = { type = "array", default = ["needs-attention", "blocked"], description = "Statuses of the chief of staff's reports that send a Pushover notification linking to the day's plan (needs [notifications.pushover] and the TODAY_PUSHOVER_* keys in .env); [] turns them off" }

@@ -1,0 +1,195 @@
+import { jest } from '@jest/globals';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {
+  shouldNotify,
+  reportHeadline,
+  roleDisplayName,
+  planUrl,
+  notifyRoleReport,
+  DEFAULT_NOTIFY_STATUSES
+} from '../plugins/roles/notify.js';
+
+// plans_directory is absolute so that rolePlanDirectory never falls back to
+// VAULT_PATH from the environment: these tests must pass however it is set.
+function makeConfig(roles = {}, plansDirectory = '/vault/plans') {
+  return {
+    plugins: {
+      roles: { default: { enabled: true, ...roles } },
+      'markdown-plans': { default: { enabled: true, plans_directory: plansDirectory } }
+    }
+  };
+}
+
+const config = makeConfig();
+const urlOptions = { base: 'https://today.example.com', vaultPath: '/vault' };
+
+describe('shouldNotify', () => {
+  it('notifies for the chief when it needs attention or is blocked', () => {
+    expect(DEFAULT_NOTIFY_STATUSES).toEqual(['needs-attention', 'blocked']);
+    expect(shouldNotify('chief-of-staff', 'needs-attention', config)).toBe(true);
+    expect(shouldNotify('chief-of-staff', 'blocked', config)).toBe(true);
+  });
+
+  it('stays quiet for OK, quiet and unstated statuses', () => {
+    expect(shouldNotify('chief-of-staff', 'ok', config)).toBe(false);
+    expect(shouldNotify('chief-of-staff', 'quiet', config)).toBe(false);
+    expect(shouldNotify('chief-of-staff', undefined, config)).toBe(false);
+  });
+
+  it('never notifies for other roles', () => {
+    expect(shouldNotify('innkeeper', 'needs-attention', config)).toBe(false);
+  });
+
+  it('follows the configured chief and statuses', () => {
+    const custom = makeConfig({ chief_role: 'boss', notify_statuses: ['ok'] });
+    expect(shouldNotify('boss', 'ok', custom)).toBe(true);
+    expect(shouldNotify('boss', 'needs-attention', custom)).toBe(false);
+    expect(shouldNotify('chief-of-staff', 'ok', custom)).toBe(false);
+  });
+
+  it('can be turned off with an empty list', () => {
+    expect(shouldNotify('chief-of-staff', 'needs-attention', makeConfig({ notify_statuses: [] }))).toBe(false);
+  });
+
+  it('reads settings from the enabled source, not one without enabled = true', () => {
+    const twoSources = {
+      plugins: {
+        roles: {
+          stale: { notify_statuses: ['needs-attention'] },
+          default: { enabled: true, notify_statuses: [] }
+        }
+      }
+    };
+    expect(shouldNotify('chief-of-staff', 'needs-attention', twoSources)).toBe(false);
+  });
+});
+
+describe('reportHeadline', () => {
+  it('uses the bold headline without its markdown', () => {
+    const text = '**Reply to [Sam](https://example.com/booking) and cancel `R-0000`.**\n\n1. Reply to Sam\n\n> [!info]- Details';
+    expect(reportHeadline(text)).toBe('Reply to Sam and cancel R-0000.');
+  });
+
+  it('falls back to the first line when there is no bold headline', () => {
+    expect(reportHeadline('\nPlain first line\nsecond')).toBe('Plain first line');
+  });
+
+  it('strips line prefixes and single emphasis from a fallback line', () => {
+    expect(reportHeadline('> [!warning]- Pay the *water* bill')).toBe('Pay the water bill');
+    expect(reportHeadline('## Heading line')).toBe('Heading line');
+    expect(reportHeadline('- [ ] Water the _ferns_')).toBe('Water the ferns');
+    expect(reportHeadline('1. First item')).toBe('First item');
+    expect(reportHeadline('2026. A year in review')).toBe('2026. A year in review');
+  });
+
+  it('never splits an emoji when cutting a long headline', () => {
+    const headline = reportHeadline('a'.repeat(999) + '😀😀');
+    expect(Array.from(headline)).toHaveLength(1000);
+    expect(headline.endsWith('😀')).toBe(true);
+  });
+});
+
+describe('roleDisplayName', () => {
+  it('title-cases the role name, keeping small words lower case', () => {
+    expect(roleDisplayName('chief-of-staff')).toBe('Chief of Staff');
+    expect(roleDisplayName('boss')).toBe('Boss');
+  });
+});
+
+describe('planUrl', () => {
+  it('links to the day plan under the vault plans directory', () => {
+    expect(planUrl('2026-12-08', { ...urlOptions, config })).toBe('https://today.example.com/plans/2026_Q4_12_W50_08.md');
+  });
+
+  it('gives no link without a public base URL', () => {
+    expect(planUrl('2026-12-08', { base: null, vaultPath: '/vault', config })).toBeNull();
+  });
+
+  it('gives no link where the web view refuses the path, as for a "..plans" folder', () => {
+    expect(planUrl('2026-12-08', { ...urlOptions, config: makeConfig({}, '/vault/..plans') })).toBeNull();
+  });
+
+  it('gives no link when the plans directory is outside the vault', () => {
+    expect(planUrl('2026-12-08', { ...urlOptions, config: makeConfig({}, '/elsewhere/plans') })).toBeNull();
+  });
+});
+
+describe('planUrl with symlinks', () => {
+  let root;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-notify-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('links when the vault is a symlink and plans_directory is the real path', () => {
+    fs.mkdirSync(path.join(root, 'real', 'plans'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'real'), path.join(root, 'vault'));
+    const url = planUrl('2026-12-08', {
+      base: 'https://today.example.com',
+      vaultPath: path.join(root, 'vault'),
+      config: makeConfig({}, path.join(root, 'real', 'plans'))
+    });
+    expect(url).toBe('https://today.example.com/plans/2026_Q4_12_W50_08.md');
+  });
+
+  it('links when the plans directory is a symlink inside the vault', () => {
+    fs.mkdirSync(path.join(root, 'vault'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'elsewhere'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'elsewhere'), path.join(root, 'vault', 'plans'));
+    const url = planUrl('2026-12-08', {
+      base: 'https://today.example.com',
+      vaultPath: path.join(root, 'vault'),
+      config: makeConfig({}, path.join(root, 'vault', 'plans'))
+    });
+    expect(url).toBe('https://today.example.com/plans/2026_Q4_12_W50_08.md');
+  });
+});
+
+describe('notifyRoleReport', () => {
+  it('sends the headline with a link to the plan', async () => {
+    const send = jest.fn(() => Promise.resolve({ sent: true }));
+    const result = await notifyRoleReport(
+      { role: 'chief-of-staff', status: 'needs-attention', text: '**Reply to Sam.**\n\n1. Reply', date: '2026-12-08' },
+      { config, send, urlOptions }
+    );
+    expect(result.sent).toBe(true);
+    expect(send).toHaveBeenCalledWith({
+      title: 'Chief of Staff: Needs attention',
+      message: 'Reply to Sam.',
+      url: 'https://today.example.com/plans/2026_Q4_12_W50_08.md',
+      urlTitle: 'Open the plan for 2026-12-08'
+    });
+  });
+
+  it('titles the notification after the configured chief', async () => {
+    const send = jest.fn(() => Promise.resolve({ sent: true }));
+    await notifyRoleReport(
+      { role: 'boss', status: 'blocked', text: '**Stuck.**', date: '2026-12-08' },
+      { config: makeConfig({ chief_role: 'boss' }), send, urlOptions }
+    );
+    expect(send.mock.calls[0][0].title).toBe('Boss: Blocked');
+  });
+
+  it('sends nothing for an OK report', async () => {
+    const send = jest.fn();
+    const result = await notifyRoleReport(
+      { role: 'chief-of-staff', status: 'ok', text: '**All quiet.**', date: '2026-12-08' },
+      { config, send, urlOptions }
+    );
+    expect(result.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('never throws when sending fails', async () => {
+    const send = jest.fn(() => Promise.reject(new Error('boom')));
+    const result = await notifyRoleReport(
+      { role: 'chief-of-staff', status: 'blocked', text: '**Stuck.**', date: '2026-12-08' },
+      { config, send, urlOptions }
+    );
+    expect(result).toEqual({ sent: false, reason: 'boom' });
+  });
+});

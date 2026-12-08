@@ -236,6 +236,17 @@ day), and writes atomically with compare-and-swap retries. Statuses: `ok`, `bloc
 role's own block, and `--amend <HH:MM>` rewrites one of the role's own
 entries in place (see **Snapshots and checkboxes**).
 
+When the chief of staff appends an entry with status `needs-attention` or
+`blocked`, the writer also sends a Pushover notification. Its message is the
+entry's bold headline, and it links to that day's plan in the web view. It
+uses the `[notifications.pushover]` setup and the `TODAY_PUSHOVER_*` keys in
+`.env`, and leaves the link out on a deployment with no public domain, or
+wherever the web view would refuse the plan's path. Other
+roles, `ok` and `quiet` entries, and `--amend` never notify. The roles
+plugin's `notify_statuses` setting changes which statuses notify; `[]` turns
+notifications off. A failed send is reported as a warning and never fails the
+report, which is already written.
+
 ## Reading the past: plugins/roles/history.js
 
 ```bash
@@ -273,8 +284,9 @@ identified by its process start time, so a reused process ID is not mistaken for
 it; where that cannot be read (macOS outside a container, or a read that fails
 while the run is still alive), a run counts as going for at most an hour. A run that hangs holds up later ones until it is stopped. When the plugin is first enabled, it waits
 for the next run time rather than starting a run at once. Settings:
-`run_times`, `roles_directory` (default `roles`), and `chief_role` (default
-`chief-of-staff`).
+`run_times`, `roles_directory` (default `roles`), `chief_role` (default
+`chief-of-staff`), and `notify_statuses` (default `["needs-attention",
+"blocked"]`; see **Writing reports**).
 
 Only the chief of staff is started by the plugin; every other role runs as a
 subagent of its session.

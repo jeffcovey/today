@@ -23,6 +23,7 @@ import { colors } from '../../src/cli-utils.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { appendRoleReport, amendRoleEntry, setRoleCheckboxState, rolesPluginEnabled, ROLE_STATUSES, MAX_REPORT_LENGTH } from './block-writer.js';
 import { minimalDailyPlan, rolePlanFile, todayDateString } from './plan-file.js';
+import { notifyRoleReport } from './notify.js';
 
 async function readStdin() {
   let data = '';
@@ -121,6 +122,17 @@ program
     ].filter(Boolean);
     const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
     console.log(colors.green('✓') + ` Added ${role} report to ${filePath}${suffix}`);
+
+    // Only the chief's needs-attention and blocked reports notify (see
+    // notify.js). The report is already written, so a failure here is a note,
+    // not an error.
+    const notified = await notifyRoleReport({ role, status: options.status, text, date });
+    if (notified.sent) {
+      console.log(colors.green('✓') + ' Sent a Pushover notification');
+    } else if (notified.reason !== 'not a notifying report' && !/not set|disabled/.test(notified.reason || '')) {
+      const detail = notified.detail ? ` (${notified.detail})` : '';
+      console.error(colors.yellow('!') + ` Pushover notification failed: ${notified.reason}${detail}`);
+    }
   });
 
 program.parse();

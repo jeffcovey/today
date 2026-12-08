@@ -78,8 +78,13 @@ It is the one role exempt from dispatch.
    ("Dispatch: nothing due") is the whole run, and the record that it ran.
 4. After subagents finish, write your summary with
    `plugins/roles/report.js chief-of-staff` following `roles/REPORTING.md` in the
-   vault, only if something changed since your last summary today. Your
-   summary is what the user reads first:
+   vault, only if something changed since your last summary today. Pass
+   `--status needs-attention` when the user has something to do or decide,
+   `--status blocked` when a role or tool failed and the run could not finish
+   its work, and `--status ok` otherwise. The first two send the user a
+   Pushover notification with your headline (the roles plugin's
+   `notify_statuses` setting), so use them only when the user should look now.
+   Your summary is what the user reads first:
    - a bold headline: the one thing that matters most;
    - up to five numbered one-line items, most important first, each naming
      the role that owns it. These are plain prose, never checkboxes: the
