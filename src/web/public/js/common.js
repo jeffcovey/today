@@ -457,6 +457,8 @@ function initClaudeSessionToggle() {
   const wrapper = document.getElementById('aiAssistantWrapper');
   if (!wrapper || !wrapper.dataset.urlPath) return;
   if (!document.getElementById('claudeSessionToggleBtn')) return;
+  _refreshClaudeRemoteLink();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) _refreshClaudeRemoteLink(); });
   if (localStorage.getItem('claudeSessionMode_' + wrapper.dataset.urlPath) === 'true') {
     _claudeSessionActive = true;
     _applyClaudeSessionMode(true);
@@ -487,6 +489,73 @@ function _applyClaudeSessionMode(active) {
       btn.title = 'Talk about this page with a Claude Code session';
     }
   }
+  _syncClaudeRemotePolling();
+}
+
+// The "Open session in Claude Code" link: shown while this page's session is
+// running with Remote Control on. Checked on load, and every 20 seconds while
+// the session is showing or the link is (in either mode), since Remote Control
+// can be switched on, and the session can end, at any time.
+const CLAUDE_REMOTE_POLL_MS = 20000;
+// After a launch, Claude takes a while to start and register with Remote
+// Control, so check sooner, backing off, until the link appears.
+const CLAUDE_REMOTE_LAUNCH_CHECKS_MS = [3000, 6000, 12000, 24000];
+let _claudeRemoteTimer = null;
+let _claudeRemoteLaunchTimer = null;
+// Only the newest check's answer is applied, so a slow, older one can never
+// undo a newer one.
+let _claudeRemoteRequest = 0;
+
+function _claudeRemoteLinkShown() {
+  const link = document.getElementById('claudeRemoteLink');
+  return !!link && !link.classList.contains('d-none');
+}
+
+async function _refreshClaudeRemoteLink() {
+  const wrapper = document.getElementById('aiAssistantWrapper');
+  const link = document.getElementById('claudeRemoteLink');
+  if (!wrapper || !wrapper.dataset.urlPath || !link) return;
+  if (document.hidden) return;
+  const request = ++_claudeRemoteRequest;
+  try {
+    const resp = await fetch('/api/claude-session/remote?urlPath=' + encodeURIComponent(wrapper.dataset.urlPath));
+    if (!resp.ok) return;
+    const { url } = await resp.json();
+    if (request !== _claudeRemoteRequest) return;
+    if (url) {
+      link.href = url;
+      link.classList.remove('d-none');
+    } else {
+      link.classList.add('d-none');
+    }
+  } catch {
+    // Leave the link as it was; the next check will settle it.
+  } finally {
+    if (request === _claudeRemoteRequest) _syncClaudeRemotePolling();
+  }
+}
+
+// Poll while the session is showing or the link is, and not otherwise.
+function _syncClaudeRemotePolling() {
+  const on = _claudeSessionActive || _claudeRemoteLinkShown();
+  if (on && !_claudeRemoteTimer) {
+    _claudeRemoteTimer = setInterval(_refreshClaudeRemoteLink, CLAUDE_REMOTE_POLL_MS);
+  } else if (!on && _claudeRemoteTimer) {
+    clearInterval(_claudeRemoteTimer);
+    _claudeRemoteTimer = null;
+  }
+}
+
+function _checkClaudeRemoteAfterLaunch(attempt = 0) {
+  clearTimeout(_claudeRemoteLaunchTimer);
+  _claudeRemoteLaunchTimer = null;
+  if (attempt >= CLAUDE_REMOTE_LAUNCH_CHECKS_MS.length) return;
+  _claudeRemoteLaunchTimer = setTimeout(async () => {
+    _claudeRemoteLaunchTimer = null;
+    if (!_claudeSessionActive) return;
+    await _refreshClaudeRemoteLink();
+    if (!_claudeRemoteLinkShown()) _checkClaudeRemoteAfterLaunch(attempt + 1);
+  }, CLAUDE_REMOTE_LAUNCH_CHECKS_MS[attempt]);
 }
 
 function toggleClaudeSessionMode() {
@@ -523,6 +592,7 @@ async function _ensureClaudeSession() {
     if (!resp.ok) throw new Error(data.error || resp.statusText);
     iframe.src = data.url;
     iframe.dataset.launched = '1';
+    _checkClaudeRemoteAfterLaunch();
     iframe.classList.remove('d-none');
     if (loading) loading.classList.add('d-none');
   } catch (err) {

@@ -16,6 +16,7 @@ import {
   attachConsole, consumeConsoleLaunch, createConsoleLaunch, getConsoleConfig, shellEnvironment,
   DEFAULT_IDLE_MINUTES, CLOSE_IDLE, CLOSE_SHELL_EXITED
 } from '../src/web-console.js';
+import { pageSessionName } from '../src/claude-page-session.js';
 
 jest.setTimeout(180_000);
 
@@ -322,8 +323,28 @@ describe('PTY output backpressure', () => {
 
 describe('with [console] enabled', () => {
   let server;
+  // A Claude config directory holding one live session record (this test
+  // process stands in for Claude Code) with Remote Control on.
+  const claudeConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-config-'));
+  const savedClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
 
   beforeAll(async () => {
+    fs.mkdirSync(path.join(claudeConfigDir, 'sessions'));
+    let procStart;
+    try {
+      const stat = fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8');
+      procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    } catch {
+      // No /proc: startedAt decides.
+    }
+    fs.writeFileSync(path.join(claudeConfigDir, 'sessions', `${process.pid}.json`), JSON.stringify({
+      pid: process.pid,
+      procStart,
+      startedAt: Date.now(),
+      tmux: `${pageSessionName('plans/remote.md')}:@1.%1`,
+      bridgeSessionId: 'session_0123TestRemote'
+    }));
+    process.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
     // Three seconds idle, so the timeout can be watched.
     server = await startServer({ configLines: [
       '[console]', 'enabled = true', 'idle_minutes = 0.05',
@@ -333,6 +354,38 @@ describe('with [console] enabled', () => {
 
   afterAll(async () => {
     await server?.stop();
+    if (savedClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = savedClaudeConfigDir;
+    fs.rmSync(claudeConfigDir, { recursive: true, force: true });
+  });
+
+  const remote = (urlPath) => fetch(
+    `${server.baseUrl}/api/claude-session/remote${urlPath === undefined ? '' : `?urlPath=${encodeURIComponent(urlPath)}`}`,
+    { headers: authHeaders }
+  );
+
+  test("a page's session with Remote Control on gets its claude.ai link", async () => {
+    const res = await remote('plans/remote.md');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: 'https://claude.ai/code/session_0123TestRemote' });
+  });
+
+  test('a page without a remote session gets no link', async () => {
+    expect(await (await remote('plans/other.md')).json()).toEqual({ url: null });
+  });
+
+  test('a page\'s AI panel has the link, hidden until a session has Remote Control on', async () => {
+    const html = await (await fetch(`${server.baseUrl}/diary/2026-01-15.md`, { headers: authHeaders })).text();
+    expect(html).toMatch(/<a class="claude-remote-link d-none" id="claudeRemoteLink"[^>]*target="_blank" rel="noopener"/);
+  });
+
+  test('the remote link needs a page', async () => {
+    expect((await remote()).status).toBe(400);
+  });
+
+  test('the remote link needs a login', async () => {
+    const res = await fetch(`${server.baseUrl}/api/claude-session/remote?urlPath=plans%2Fremote.md`, { redirect: 'manual' });
+    expect(res.status).not.toBe(200);
   });
 
   test('the page is served to a logged-in request, with the terminal and its assets', async () => {
@@ -542,6 +595,11 @@ describe('without a [console] section', () => {
     const git = await fetch(`${server.baseUrl}/_git`, { headers: authHeaders });
     expect(git.status).toBe(200);
     expect(await git.text()).not.toContain('href="/_console"');
+  });
+
+  test('the remote session link is a 404', async () => {
+    const res = await fetch(`${server.baseUrl}/api/claude-session/remote?urlPath=plans%2Fremote.md`, { headers: authHeaders });
+    expect(res.status).toBe(404);
   });
 
   test('markdown cache reflects console toggles between requests', async () => {
