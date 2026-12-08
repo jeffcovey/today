@@ -37,6 +37,16 @@ function collect(value, previous) {
   return previous.concat([value]);
 }
 
+// Whether a send that did not go out needs no warning. Never throws: the
+// report is already written, and a config problem must not fail it.
+function quietlyUnconfigured() {
+  try {
+    return pushoverUnconfigured();
+  } catch {
+    return false;
+  }
+}
+
 program
   .name('plugins/roles/report.js')
   .description(`Append a role-agent report to the day's plan file (max ${MAX_REPORT_LENGTH} chars). Reads the report from the argument or stdin.`)
@@ -129,7 +139,7 @@ program
     const notified = await notifyRoleReport({ role, status: options.status, text, date });
     if (notified.sent) {
       console.log(colors.green('✓') + ' Sent a Pushover notification');
-    } else if (notified.reason !== 'not a notifying report' && !pushoverUnconfigured()) {
+    } else if (notified.reason !== 'not a notifying report' && !quietlyUnconfigured()) {
       const detail = notified.detail ? ` (${notified.detail})` : '';
       console.error(colors.yellow('!') + ` Pushover notification failed: ${notified.reason}${detail}`);
     }

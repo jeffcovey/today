@@ -93,6 +93,13 @@ describe('reportHeadline', () => {
     expect(reportHeadline('> [!warning]-\n> Pay the bill today')).toBe('Pay the bill today');
   });
 
+  it('skips rules and comments before the headline, and trims indented lines', () => {
+    expect(reportHeadline('---\n**Head**')).toBe('Head');
+    expect(reportHeadline('* * *\n**Head**')).toBe('Head');
+    expect(reportHeadline('<!-- c -->\n**Head**')).toBe('Head');
+    expect(reportHeadline('  - [ ] indented ask')).toBe('indented ask');
+  });
+
   it('keeps the text of wikilinks', () => {
     expect(reportHeadline('**Prep [[Guest Room|the guest room]] and [[Garden]] today.**'))
       .toBe('Prep the guest room and Garden today.');

@@ -58,7 +58,10 @@ export function shouldNotify(role, status, config = getFullConfig()) {
   return notifyStatuses(config).includes(status);
 }
 
-function plainLine(line) {
+function plainLine(raw) {
+  const line = raw.trim();
+  // Lines that are only markup: thematic breaks and HTML comments.
+  if (/^([-*_])(\s*\1){2,}$/.test(line) || /^<!--.*-->$/.test(line)) return '';
   return line
     // Line prefixes: quote and callout markers, headings, list items, checkboxes.
     .replace(/^(>\s*)+/, '')
