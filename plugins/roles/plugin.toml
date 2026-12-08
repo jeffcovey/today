@@ -6,6 +6,8 @@ longDescription = """
 A staff of AI helpers (a bookkeeper, an innkeeper, a fitness coach…) that each
 look after one part of your life and report into the day's plan file. You read
 their reports and reply inline; they pick up your replies on their next run.
+When the chief of staff's summary needs you (or a run is blocked), it can also
+send a Pushover notification linking to the day's plan.
 
 Each role is a SKILL.md file under vault/roles/<name>/. Installing the plugin's
 vault files adds:
@@ -35,4 +37,4 @@ read = "./read.js"
 run_times = { type = "array", default = ["08:00", "13:00", "17:00"], description = "Times of day (HH:MM, in your configured time zone) to run the chief of staff" }
 roles_directory = { type = "string", default = "roles", description = "Directory within the vault that holds the role files" }
 chief_role = { type = "string", default = "chief-of-staff", description = "The role that orchestrates the others; its SKILL.md is what each run follows" }
-notify_statuses = { type = "array", default = ["needs-attention", "blocked"], description = "Statuses of the chief of staff's reports that send a Pushover notification linking to the day's plan (needs [notifications.pushover] and the TODAY_PUSHOVER_* keys in .env); [] turns them off" }
+notify_statuses = { type = "array", default = ["needs-attention", "blocked"], description = "Statuses of the chief of staff's reports that send a Pushover notification linking to the day's plan (needs the TODAY_PUSHOVER_* keys; [notifications.pushover] is optional, and enabled = false there turns all pushes off); [] turns them off" }

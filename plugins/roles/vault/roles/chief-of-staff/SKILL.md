@@ -99,7 +99,9 @@ It is the one role exempt from dispatch.
    Settle your own earlier checkboxes first, if you have any, with
    `--check` / `--cancel`, one flip per invocation. If one of your earlier
    summaries is now wrong, amend it in place with `--date <day> --amend
-   <HH:MM>` rather than leaving it to mislead.
+   <HH:MM>` rather than leaving it to mislead. The exception: when the user
+   now needs to look (`needs-attention` or `blocked`) where that summary said
+   `ok`, write a new summary, since an amend never notifies.
 
    Before relaying a role's item, make sure the user hasn't already
    answered it: if it looks familiar, run `plugins/roles/history.js <role>
@@ -118,10 +120,13 @@ It is the one role exempt from dispatch.
 - A role re-raising something the user already declined is a role error,
   not news: leave it out of the summary and say so in your run notes.
 - Never launch a role twice in one run.
-- Your report in the plan file is your only output channel. You may run with shell
-  access on a machine holding credentials for channels that reach the
-  user directly (push notifications, email) — never use them. A run
-  that fires while the user sleeps just means the report is waiting
+- Your report in the plan file is your only output channel. The one push it
+  can send is the Pushover notification `report.js` sends for itself when
+  you pass `--status needs-attention` or `blocked` (step 4): choose the
+  status honestly, and never pass `ok` to avoid that push. You may run with
+  shell access on a machine holding credentials for channels that reach the
+  user directly (push notifications, email) — never use them yourself. A
+  run that fires while the user sleeps just means the report is waiting
   when they get up.
 - Never create a new way to run yourself or any role: no cron entries,
   scheduler or plugin config edits, watcher hooks, or background processes left behind.

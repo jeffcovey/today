@@ -22,7 +22,9 @@ on the first screen of your block.
   included — amend it in place: `plugins/roles/report.js <your-name> --date
   <that day> --amend <HH:MM> "<corrected text>"`. It keeps the user's replies
   and any settled checkbox in that entry and stamps the entry as amended.
-  Don't let a stale entry stand, and don't restate it in a new one.
+  Don't let a stale entry stand, and don't restate it in a new one. The one
+  exception is the chief of staff raising a summary to `needs-attention` or
+  `blocked`: an amend never sends a notification, so that is a new entry.
 
 ## Speak only when there is something new
 
