@@ -465,7 +465,7 @@ SQL: SELECT title, date, status, value FROM habits WHERE date = date('now') ORDE
         sqlType: 'TEXT NOT NULL',
         jsType: 'string',
         required: true,
-        description: 'Status for this day: completed, pending, skipped, partial'
+        description: 'Status for this day: completed, pending, partial, missed (due but not done), skipped (not due: skipped, paused, or not scheduled)'
       },
       goal_type: {
         sqlType: 'TEXT',

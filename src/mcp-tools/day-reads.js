@@ -308,6 +308,16 @@ const listTimeEntriesTool = {
 // habits_today
 // ---------------------------------------------------------------------------
 
+// What a limit habit's status means. It is "completed" (or "partial") while
+// it stays under its limit and "missed" when it went over. "skipped" is a day
+// it wasn't due (skipped, paused, or not scheduled), not a broken limit.
+export function limitMeaning(status) {
+  if (status === 'completed' || status === 'partial') return 'under the limit';
+  if (status === 'missed') return 'over the limit';
+  if (status === 'skipped') return 'not due';
+  return null;
+}
+
 /** A habit's progress as bin/habits today shows it, or null. */
 function habitProgress(h) {
   if (h.goal_type === 'limit') {
@@ -351,10 +361,7 @@ export function habitsForDate(db, { date, source }) {
       streak: h.streak ?? null,
       source: h.source,
     };
-    // A limit habit is "completed" while it stays under its limit.
-    if (h.goal_type === 'limit') {
-      out.meaning = h.status === 'skipped' ? 'over the limit' : (h.status === 'completed' || h.status === 'partial' ? 'under the limit' : null);
-    }
+    if (h.goal_type === 'limit') out.meaning = limitMeaning(h.status);
     return out;
   });
   return { counts, habits };
@@ -364,7 +371,7 @@ const habitsToday = {
   name: 'habits_today',
   kind: 'read',
   pluginType: 'habits',
-  description: 'List the day\'s habits and routine steps with their status (completed, pending, skipped, partial), progress such as "0/12" steps or time spent, and streaks (like bin/habits today). For a limit habit, completed means it stayed under its limit.',
+  description: 'List the day\'s habits and routine steps with their status (completed, pending, partial, missed, skipped), progress such as "0/12" steps or time spent, and streaks (like bin/habits today). For a limit habit, completed means it stayed under its limit, missed that it went over, and skipped that it was not due.',
   inputSchema: { type: 'object', properties: { date: DATE_PROP, source: SOURCE_PROP } },
   handler: async (args = {}, ctx = {}) => {
     const tz = getConfiguredTimezone();
