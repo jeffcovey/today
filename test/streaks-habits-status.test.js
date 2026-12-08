@@ -110,13 +110,26 @@ describe('streaks-habits statuses', () => {
     });
   });
 
-  test('a day with only a HealthKit sync entry is "skipped", not a miss', () => {
-    const d1 = dayInt(-1);
-    const entries = run([{ id: 'h1', t: 'Steps', st: 'N', cat: [], log: [{ d: d1, t: 9 }] }]);
-    expect(statusByDate(entries, 'Steps')).toEqual({
-      [dateStr(d1)]: 'skipped',
-      [dateStr(dayInt(0))]: 'pending',
-    });
+  test('a past day with only HealthKit sync or unknown entries gets no row, like a day with none', () => {
+    const [d2, d1] = [dayInt(-2), dayInt(-1)];
+    const entries = run([{
+      id: 'h1', t: 'Steps', st: 'N', cat: [],
+      log: [{ d: d2, t: 9, p: 4000 }, { d: d1, t: 99 }],
+    }]);
+    expect(statusByDate(entries, 'Steps')).toEqual({ [dateStr(dayInt(0))]: 'pending' });
+  });
+
+  test('today with only a HealthKit sync or unknown entry is "pending" for an active habit', () => {
+    const d0 = dayInt(0);
+    const entries = run([
+      { id: 'a', t: 'Steps', st: 'N', cat: [], log: [{ d: d0, t: 9, p: 4000 }] },
+      { id: 'b', t: 'Water', st: 'N', cat: [], log: [{ d: d0, t: 99 }] },
+      { id: 'p', t: 'Languages', st: 'P', cat: [], log: [{ d: d0, t: 9, p: 4000 }] },
+    ]);
+    expect(statusByDate(entries, 'Steps')).toEqual({ [dateStr(d0)]: 'pending' });
+    expect(entries.find(e => e.title === 'Steps').value).toBeNull();
+    expect(statusByDate(entries, 'Water')).toEqual({ [dateStr(d0)]: 'pending' });
+    expect(statusByDate(entries, 'Languages')).toEqual({});
   });
 
   test('a paused habit has its paused days as "skipped" and no pending row today', () => {

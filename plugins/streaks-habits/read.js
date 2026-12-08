@@ -259,6 +259,12 @@ for (const task of data.tasks || []) {
     }
   }
 
+  // A day whose entries are all ignored (type 9, unknown types) counts as a
+  // day with no entries: no row for a past day, and pending for today.
+  for (const [dateKey, dayData] of Object.entries(byDate)) {
+    if (dayData.status === null) delete byDate[dateKey];
+  }
+
   // Create an entry for each date
   for (const [dateInt, dayData] of Object.entries(byDate)) {
     const dateStr = formatDate(parseInt(dateInt));
@@ -269,8 +275,7 @@ for (const task of data.tasks || []) {
       habit_id: habitId,
       title: title,
       date: dateStr,
-      // A day with only ignored entries reads as not due, never as a miss.
-      status: dayData.status ?? 'skipped',
+      status: dayData.status,
       goal_type: goalType,
       value: dayData.totalValue > 0 ? dayData.totalValue : null,
       category: categoryName,
