@@ -125,7 +125,12 @@ describe('reportHeadline', () => {
     // The first block ends at its "-->" line, so "b" starts a paragraph, as on the page.
     expect(reportHeadline('<!--\na\n--> <!--\nb\n-->\n**Head**')).toBe('b');
     expect(reportHeadline('**Head** <!-- note\nspans -->\nmore')).toBe('Head');
-    expect(reportHeadline('    ```\n\n**Head**')).toBe('Head');
+    // The plan stores the entry trimmed: this is an unclosed fence there, so the page shows no text.
+    expect(reportHeadline('    ```\n\n**Head**')).toBe('');
+    expect(reportHeadline('    Pay the bill\nmore')).toBe('Pay the bill');
+    expect(reportHeadline('Pay the bill<br>today')).toBe('Pay the bill');
+    expect(reportHeadline('0. Check in')).toBe('0. Check in');
+    expect(reportHeadline('R&amp;D &lt;now&gt; `a&amp;b`')).toBe('R&D <now> a&amp;b');
   });
 
   it('ignores fenced code and treats <!--> as a whole comment', () => {

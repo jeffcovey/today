@@ -67,11 +67,33 @@ const SKIPPED_BLOCKS = new Set(['space', 'hr', 'html', 'code', 'table', 'def']);
 // spans, links and emphasis keep their text.
 function inlineText(tokens = []) {
   return tokens.map((token) => {
-    if (token.type === 'html' || token.type === 'checkbox') return '';
     if (token.type === 'br') return '\n';
+    // <br> in any spelling breaks the line, as on the page; other tags and
+    // comments show nothing.
+    if (token.type === 'html') return /^<br\s*\/?>$/i.test(token.text.trim()) ? '\n' : '';
+    if (token.type === 'checkbox') return '';
     if (token.tokens) return inlineText(token.tokens);
-    return token.text || '';
+    // Code spans are literal; plain text shows its entities decoded.
+    return token.type === 'text' ? decodeEntities(token.text || '') : token.text || '';
   }).join('');
+}
+
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+
+// The entities a report is likely to hold, as the browser shows them. marked
+// already decodes numeric ones; an unknown name is left as written.
+function decodeEntities(text) {
+  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name) => {
+    if (name[0] === '#') {
+      const code = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return whole;
+      }
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
+  });
 }
 
 // Obsidian syntax marked does not know: a callout's "[!type]-" title marker,
@@ -93,7 +115,8 @@ function firstTextLine(tokens = []) {
         const line = firstTextLine(item.tokens);
         if (!line) continue;
         // An ordered list's number is part of what the reader sees ("2026.").
-        return token.ordered ? `${Number(token.start || 1) + i}. ${line}` : line;
+        const start = token.start === '' || token.start == null ? 1 : Number(token.start);
+        return token.ordered ? `${start + i}. ${line}` : line;
       }
       continue;
     }
@@ -121,7 +144,8 @@ function firstTextLine(tokens = []) {
 export function reportHeadline(text) {
   let line = '';
   try {
-    line = firstTextLine(marked.lexer(text));
+    // Trimmed, as formatRoleEntry stores it, so the page and this read the same text.
+    line = firstTextLine(marked.lexer(text.trim()));
   } catch {
     line = text.split('\n').map((l) => l.trim()).find(Boolean) || '';
   }
