@@ -11,6 +11,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { marked } from 'marked';
 import { getAbsoluteVaultPath, getFullConfig, getPublicBaseUrl } from '../../src/config.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { getPushoverSettings, sendPushover } from '../../src/pushover.js';
@@ -58,89 +59,74 @@ export function shouldNotify(role, status, config = getFullConfig()) {
   return notifyStatuses(config).includes(status);
 }
 
-function plainLine(raw) {
-  const line = raw.trim();
-  // A line that is only a thematic break is markup, not text.
-  if (/^([-*_])(\s*\1){2,}$/.test(line)) return '';
+// Block tokens that hold no headline text: rules, HTML (comments included),
+// code, tables, link definitions, blank space.
+const SKIPPED_BLOCKS = new Set(['space', 'hr', 'html', 'code', 'table', 'def']);
+
+// The text a reader sees in inline tokens: comments and checkboxes go, code
+// spans, links and emphasis keep their text.
+function inlineText(tokens = []) {
+  return tokens.map((token) => {
+    if (token.type === 'html' || token.type === 'checkbox') return '';
+    if (token.type === 'br') return '\n';
+    if (token.tokens) return inlineText(token.tokens);
+    return token.text || '';
+  }).join('');
+}
+
+// Obsidian syntax marked does not know: a callout's "[!type]-" title marker,
+// and wikilinks, which keep their alias or page name.
+function obsidianPlain(line) {
   return line
-    // Line prefixes: quote and callout markers, headings, list items, checkboxes.
-    .replace(/^(>\s*)+/, '')
     .replace(/^\[![^\]]*\][-+]?\s*/, '')
-    .replace(/^#{1,6}\s+/, '')
-    .replace(/^(?:[-*+]|\d{1,3}[.)])\s+/, '')
-    .replace(/^\[[ xX-]\]\s+/, '')
-    // Links keep their text: [text](url), [[Page|Alias]], [[Page]].
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\[\[[^\]|]*\|([^\]]+)\]\]/g, '$1')
     .replace(/\[\[([^\]]+)\]\]/g, '$1')
-    // Emphasis and code marks go.
-    .replace(/\*\*|__|`/g, '')
-    .replace(/(^|[^\w*])[*_](?=\S)([^*_]+?)[*_](?=$|[^\w*])/g, '$1$2')
     .trim();
 }
 
-// A whole or empty HTML comment: <!-- ... --> or CommonMark's <!-->.
-const CLOSED_COMMENT = /<!--(?:>|[\s\S]*?-->)/g;
-
-// Remove closed comments from one line, outside inline code spans: a marker
-// inside backticks is text.
-function stripInlineComments(line) {
-  return line
-    .split(/(`[^`]*`)/)
-    .map((part) => (part.startsWith('`') && part.endsWith('`') && part.length > 1 ? part : part.replace(CLOSED_COMMENT, '')))
-    .join('');
-}
-
-/**
- * The report's lines with HTML comments taken out, read line by line the way
- * CommonMark does: a comment that starts a line and does not close on it is
- * an HTML block, and its lines are skipped up to the one with "-->"; a
- * comment within a line is removed only when it closes on that line; and
- * nothing inside a code span or fenced code block counts.
- */
-function linesWithoutComments(text) {
-  const out = [];
-  let inComment = false;
-  let fence = null;
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (inComment) {
-      const close = line.indexOf('-->');
-      if (close === -1) continue;
-      inComment = false;
-      out.push(stripInlineComments(line.slice(close + 3)));
+// The first line of text in these block tokens, in reading order, or ''.
+function firstTextLine(tokens = []) {
+  for (const token of tokens) {
+    if (SKIPPED_BLOCKS.has(token.type)) continue;
+    if (token.type === 'list') {
+      for (const [i, item] of token.items.entries()) {
+        const line = firstTextLine(item.tokens);
+        if (!line) continue;
+        // An ordered list's number is part of what the reader sees ("2026.").
+        return token.ordered ? `${Number(token.start || 1) + i}. ${line}` : line;
+      }
       continue;
     }
-    const fenceMark = line.match(/^(`{3,}|~{3,})/);
-    if (fence) {
-      if (fenceMark && fenceMark[1][0] === fence[0] && fenceMark[1].length >= fence.length) fence = null;
+    if (token.type === 'blockquote') {
+      const line = firstTextLine(token.tokens);
+      if (line) return line;
       continue;
     }
-    if (fenceMark) {
-      fence = fenceMark[1];
-      continue;
-    }
-    const stripped = stripInlineComments(line);
-    if (/^<!--/.test(stripped)) {
-      inComment = true;
-      continue;
-    }
-    out.push(stripped);
+    // Paragraphs, headings and list-item text.
+    const text = token.tokens ? inlineText(token.tokens) : token.text || '';
+    const line = text.split('\n').map(obsidianPlain).find(Boolean);
+    if (line) return line;
   }
-  return out;
+  return '';
 }
 
 /**
- * The notification text: the entry's first line that still has text once its
- * markdown is stripped. REPORTING.md puts the bold headline, the single most
- * important thing, first; a line of nothing but markup (a bare callout title,
- * a rule, a comment) is skipped. Markdown is stripped, since Pushover shows
- * it literally.
+ * The notification text: the first line of text the plan shows for this
+ * entry. REPORTING.md puts the bold headline, the single most important
+ * thing, first. The report is parsed with marked, the parser the web view
+ * renders plans with, so comments, code, rules and callout titles are read
+ * exactly as the page reads them, and only their text is kept: Pushover shows
+ * markdown literally.
  */
 export function reportHeadline(text) {
-  const plain = linesWithoutComments(text).map(plainLine).find(Boolean) || '';
+  let line = '';
+  try {
+    line = firstTextLine(marked.lexer(text));
+  } catch {
+    line = text.split('\n').map((l) => l.trim()).find(Boolean) || '';
+  }
   // Cut by code point, not UTF-16 unit, so an emoji is never split in half.
-  return Array.from(plain).slice(0, 1000).join('');
+  return Array.from(line).slice(0, 1000).join('');
 }
 
 /**
@@ -198,8 +184,9 @@ export async function notifyRoleReport({ role, status, text, date }, options = {
   if (!shouldNotify(role, status, config)) return { sent: false, reason: 'not a notifying report' };
 
   try {
-    const message = reportHeadline(text);
-    if (!message) return { sent: false, reason: 'no message' };
+    // A report the page shows no text for (all comments, say) still notifies:
+    // a needs-attention report must never be dropped for want of a headline.
+    const message = reportHeadline(text) || 'New report: open the plan to read it.';
     const url = planUrl(date, { config, ...urlOptions });
     return await send({
       title: `${roleDisplayName(role)}: ${STATUS_TITLES[status] || status}`,

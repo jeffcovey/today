@@ -81,7 +81,7 @@ describe('reportHeadline', () => {
     expect(reportHeadline('> [!warning]- Pay the *water* bill')).toBe('Pay the water bill');
     expect(reportHeadline('## Heading line')).toBe('Heading line');
     expect(reportHeadline('- [ ] Water the _ferns_')).toBe('Water the ferns');
-    expect(reportHeadline('1. First item')).toBe('First item');
+    expect(reportHeadline('1. First item')).toBe('1. First item');
     expect(reportHeadline('2026. A year in review')).toBe('2026. A year in review');
   });
 
@@ -98,8 +98,11 @@ describe('reportHeadline', () => {
     expect(reportHeadline('* * *\n**Head**')).toBe('Head');
     expect(reportHeadline('<!-- c -->\n**Head**')).toBe('Head');
     expect(reportHeadline('<!--\nnote\n-->\n**Head**')).toBe('Head');
-    expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('Pay the bill');
-    expect(reportHeadline('<!-- c --> **Head**')).toBe('Head');
+    // A line that starts with <!-- is an HTML block, which the page does not show.
+    expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('second');
+    expect(reportHeadline('Head <!-- a --> Pay the bill <!-- b -->')).toBe('Head  Pay the bill');
+    // The whole line is an HTML block: the page shows nothing from it.
+    expect(reportHeadline('<!-- c --> **Head**')).toBe('');
     expect(reportHeadline('**Head**\n<!-- unclosed\nnote')).toBe('Head');
   });
 
@@ -115,6 +118,14 @@ describe('reportHeadline', () => {
     expect(reportHeadline('`<!--` is bad\n<!-- x -->')).toBe('<!-- is bad');
     expect(reportHeadline('**Fix the `<!--` parser before guests arrive.**\n\n1. Strip `-->` too'))
       .toBe('Fix the <!-- parser before guests arrive.');
+  });
+
+  it('reads comments, code spans and fences as the page does', () => {
+    expect(reportHeadline('<!-- status: `ok` -->\n**Head**\n1. item')).toBe('Head');
+    // The first block ends at its "-->" line, so "b" starts a paragraph, as on the page.
+    expect(reportHeadline('<!--\na\n--> <!--\nb\n-->\n**Head**')).toBe('b');
+    expect(reportHeadline('**Head** <!-- note\nspans -->\nmore')).toBe('Head');
+    expect(reportHeadline('    ```\n\n**Head**')).toBe('Head');
   });
 
   it('ignores fenced code and treats <!--> as a whole comment', () => {
@@ -230,6 +241,16 @@ describe('notifyRoleReport', () => {
       { config: makeConfig({ chief_role: 'boss' }), send, urlOptions }
     );
     expect(send.mock.calls[0][0].title).toBe('Boss: Blocked');
+  });
+
+  it('still notifies when the page shows no text for the report', async () => {
+    const send = jest.fn(() => Promise.resolve({ sent: true }));
+    const result = await notifyRoleReport(
+      { role: 'chief-of-staff', status: 'blocked', text: '<!-- only a comment -->', date: '2026-12-08' },
+      { config, send, urlOptions }
+    );
+    expect(result.sent).toBe(true);
+    expect(send.mock.calls[0][0].message).toBe('New report: open the plan to read it.');
   });
 
   it('sends nothing for an OK report', async () => {
