@@ -98,11 +98,11 @@ describe('reportHeadline', () => {
     expect(reportHeadline('* * *\n**Head**')).toBe('Head');
     expect(reportHeadline('<!-- c -->\n**Head**')).toBe('Head');
     expect(reportHeadline('<!--\nnote\n-->\n**Head**')).toBe('Head');
-    // A line that starts with <!-- is an HTML block; the page shows the text outside its comments.
-    expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('Pay the bill');
+    // A line that starts with <!-- is a raw HTML block, which never supplies the headline.
+    expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('second');
     expect(reportHeadline('Head <!-- a --> Pay the bill <!-- b -->')).toBe('Head  Pay the bill');
-    // The whole line is an HTML block, so the page shows its text without markdown.
-    expect(reportHeadline('<!-- c --> **Head**')).toBe('**Head**');
+    // The whole line is a raw HTML block, which never supplies the headline.
+    expect(reportHeadline('<!-- c --> **Head**')).toBe('');
     expect(reportHeadline('**Head**\n<!-- unclosed\nnote')).toBe('Head');
   });
 
@@ -138,10 +138,14 @@ describe('reportHeadline', () => {
     expect(reportHeadline('a<br-x>b')).toBe('ab');
     expect(reportHeadline('c<br title="x>y">d')).toBe('c');
     expect(reportHeadline('a</div>b')).toBe('ab');
-    expect(reportHeadline('</div>Alert')).toBe('Alert');
+    expect(reportHeadline('</div>Alert\n\nNext')).toBe('Next');
     expect(reportHeadline('a <textarea>b')).toBe('a b');
     expect(reportHeadline('x <script>y</script> z')).toBe('x  z');
-    expect(reportHeadline('<details><summary>Open me</summary>body</details>')).toBe('Open me');
+    expect(reportHeadline('<details><summary>Open me</summary>body</details>\n\nNext')).toBe('Next');
+    expect(reportHeadline('Head<div>tail</div>')).toBe('Head');
+    expect(reportHeadline('Pay<p>today')).toBe('Pay');
+    expect(reportHeadline('a <span hidden>x</span>b <span style="display: none">y</span>c')).toBe('a b c');
+    expect(reportHeadline('a <noscript>x</noscript>b')).toBe('a b');
   });
 
   it('ignores fenced code and treats <!--> as a whole comment', () => {

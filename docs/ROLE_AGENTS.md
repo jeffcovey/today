@@ -239,7 +239,8 @@ entries in place (see **Snapshots and checkboxes**).
 When the chief of staff appends an entry with status `needs-attention` or
 `blocked`, the writer also sends a Pushover notification. Its message is the
 entry's headline: the first line of text the web view shows for it (parsed with
-`marked`, as the page is), or a generic line if it shows none. It links to that
+`marked`, as the page is; raw HTML blocks are skipped, since reports are
+markdown), or a generic line if there is none. It links to that
 day's plan in the web view. The chief passes the status with `--status`, as
 step 4 of its SKILL.md says. A vault whose roles were installed earlier keeps
 its own chief SKILL.md, since installing vault files never overwrites one: copy

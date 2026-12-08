@@ -60,10 +60,11 @@ export function shouldNotify(role, status, config = getFullConfig()) {
   return notifyStatuses(config).includes(status);
 }
 
-// Block tokens that hold no headline text: rules, code, tables, link
-// definitions, blank space. HTML blocks are read for the text the page shows
-// (none, for a comment).
-const SKIPPED_BLOCKS = new Set(['space', 'hr', 'code', 'table', 'def', 'checkbox']);
+// Block tokens that never supply the headline: rules, code, tables, link
+// definitions, blank space, and raw HTML blocks. Reports are markdown the
+// chief writes; rendering arbitrary raw HTML faithfully is out of scope, and a
+// report with no other text still notifies, with the generic message.
+const SKIPPED_BLOCKS = new Set(['space', 'hr', 'html', 'code', 'table', 'def', 'checkbox']);
 
 // The text a reader sees in inline tokens: render them with marked, as the
 // page does, and read the HTML as a browser would (cheerio), so entities,
@@ -73,16 +74,20 @@ function inlineText(tokens = []) {
   return htmlText(marked.Parser.parseInline(tokens));
 }
 
+const HIDDEN_ELEMENTS = 'script, style, template, noscript, title, iframe, object, [hidden]';
+
 const BLOCK_ELEMENTS = 'address, article, aside, blockquote, details, dd, div, dl, dt, fieldset, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, summary, table, tr, ul';
 
 function htmlText(html) {
   // Loaded as a fragment with no wrapper, so a stray closing tag in the
-  // report cannot end it early. Script and style text is not shown.
+  // report cannot end it early. Content the page never shows is removed.
   const $ = cheerio.load(html, null, false);
-  $('script, style').remove();
+  $(HIDDEN_ELEMENTS).remove();
+  $('[style]').filter((_, el) => /display\s*:\s*none/i.test($(el).attr('style'))).remove();
   $('br').replaceWith('\n');
-  // Block elements start a new line on the page.
-  $(BLOCK_ELEMENTS).after('\n');
+  // Block elements sit on their own lines; table cells are spaced apart.
+  $(BLOCK_ELEMENTS).before('\n').after('\n');
+  $('td, th').after(' ');
   return $.root().text();
 }
 
@@ -115,11 +120,8 @@ function firstTextLine(tokens = []) {
       if (line) return line;
       continue;
     }
-    // HTML blocks show their text, as the page shows it; paragraphs, headings
-    // and list-item text show their inline text.
-    const text = token.type === 'html'
-      ? htmlText(token.text || '')
-      : token.tokens ? inlineText(token.tokens) : token.text || '';
+    // Paragraphs, headings and list-item text.
+    const text = token.tokens ? inlineText(token.tokens) : token.text || '';
     const line = text.split('\n').map(obsidianPlain).find(Boolean);
     if (line) return line;
   }
