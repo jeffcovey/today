@@ -97,6 +97,9 @@ describe('reportHeadline', () => {
     expect(reportHeadline('---\n**Head**')).toBe('Head');
     expect(reportHeadline('* * *\n**Head**')).toBe('Head');
     expect(reportHeadline('<!-- c -->\n**Head**')).toBe('Head');
+    expect(reportHeadline('<!--\nnote\n-->\n**Head**')).toBe('Head');
+    expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('Pay the bill');
+    expect(reportHeadline('<!-- c --> **Head**')).toBe('Head');
     expect(reportHeadline('  - [ ] indented ask')).toBe('indented ask');
   });
 

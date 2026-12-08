@@ -60,8 +60,8 @@ export function shouldNotify(role, status, config = getFullConfig()) {
 
 function plainLine(raw) {
   const line = raw.trim();
-  // Lines that are only markup: thematic breaks and HTML comments.
-  if (/^([-*_])(\s*\1){2,}$/.test(line) || /^<!--.*-->$/.test(line)) return '';
+  // A line that is only a thematic break is markup, not text.
+  if (/^([-*_])(\s*\1){2,}$/.test(line)) return '';
   return line
     // Line prefixes: quote and callout markers, headings, list items, checkboxes.
     .replace(/^(>\s*)+/, '')
@@ -86,7 +86,10 @@ function plainLine(raw) {
  * is skipped. Markdown is stripped, since Pushover shows it literally.
  */
 export function reportHeadline(text) {
-  const plain = text.split('\n').map(plainLine).find(Boolean) || '';
+  // HTML comments go first, across lines, so neither a comment nor the lines
+  // it spans can become the message; an unclosed one runs to the end.
+  const uncommented = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  const plain = uncommented.split('\n').map(plainLine).find(Boolean) || '';
   // Cut by code point, not UTF-16 unit, so an emoji is never split in half.
   return Array.from(plain).slice(0, 1000).join('');
 }
