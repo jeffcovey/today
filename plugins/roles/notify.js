@@ -79,21 +79,66 @@ function plainLine(raw) {
     .trim();
 }
 
+// A whole or empty HTML comment: <!-- ... --> or CommonMark's <!-->.
+const CLOSED_COMMENT = /<!--(?:>|[\s\S]*?-->)/g;
+
+// Remove closed comments from one line, outside inline code spans: a marker
+// inside backticks is text.
+function stripInlineComments(line) {
+  return line
+    .split(/(`[^`]*`)/)
+    .map((part) => (part.startsWith('`') && part.endsWith('`') && part.length > 1 ? part : part.replace(CLOSED_COMMENT, '')))
+    .join('');
+}
+
+/**
+ * The report's lines with HTML comments taken out, read line by line the way
+ * CommonMark does: a comment that starts a line and does not close on it is
+ * an HTML block, and its lines are skipped up to the one with "-->"; a
+ * comment within a line is removed only when it closes on that line; and
+ * nothing inside a code span or fenced code block counts.
+ */
+function linesWithoutComments(text) {
+  const out = [];
+  let inComment = false;
+  let fence = null;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (inComment) {
+      const close = line.indexOf('-->');
+      if (close === -1) continue;
+      inComment = false;
+      out.push(stripInlineComments(line.slice(close + 3)));
+      continue;
+    }
+    const fenceMark = line.match(/^(`{3,}|~{3,})/);
+    if (fence) {
+      if (fenceMark && fenceMark[1][0] === fence[0] && fenceMark[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (fenceMark) {
+      fence = fenceMark[1];
+      continue;
+    }
+    const stripped = stripInlineComments(line);
+    if (/^<!--/.test(stripped)) {
+      inComment = true;
+      continue;
+    }
+    out.push(stripped);
+  }
+  return out;
+}
+
 /**
  * The notification text: the entry's first line that still has text once its
  * markdown is stripped. REPORTING.md puts the bold headline, the single most
- * important thing, first; a line of nothing but markup (a bare callout title)
- * is skipped. Markdown is stripped, since Pushover shows it literally.
+ * important thing, first; a line of nothing but markup (a bare callout title,
+ * a rule, a comment) is skipped. Markdown is stripped, since Pushover shows
+ * it literally.
  */
 export function reportHeadline(text) {
-  // HTML comments go first, across lines, so neither a comment nor the lines
-  // it spans can become the message. An unclosed "<!--" is a comment only at
-  // the start of a line (an HTML block, as CommonMark reads it), where it runs
-  // to the end; anywhere else it is text, as Obsidian shows it.
-  const uncommented = text
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/^[ \t]*<!--[\s\S]*$/m, '');
-  const plain = uncommented.split('\n').map(plainLine).find(Boolean) || '';
+  const plain = linesWithoutComments(text).map(plainLine).find(Boolean) || '';
   // Cut by code point, not UTF-16 unit, so an emoji is never split in half.
   return Array.from(plain).slice(0, 1000).join('');
 }

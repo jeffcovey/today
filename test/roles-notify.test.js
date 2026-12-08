@@ -107,6 +107,19 @@ describe('reportHeadline', () => {
     expect(reportHeadline('Escalate: R-0000 <!-- see below\nPay the bill')).toBe('Escalate: R-0000 <!-- see below');
     expect(reportHeadline('Fix the `<!--` parser today\nmore')).toBe('Fix the <!-- parser today');
     expect(reportHeadline('`<!--` is bad')).toBe('<!-- is bad');
+  });
+
+  it('never pairs a stray marker with a later comment', () => {
+    expect(reportHeadline('Fix the `<!--` parser today\n\n<!-- note -->\nmore')).toBe('Fix the <!-- parser today');
+    expect(reportHeadline('Escalate: R-0000 <!-- see below\n\nPay the bill\n<!-- x -->')).toBe('Escalate: R-0000 <!-- see below');
+    expect(reportHeadline('`<!--` is bad\n<!-- x -->')).toBe('<!-- is bad');
+    expect(reportHeadline('**Fix the `<!--` parser before guests arrive.**\n\n1. Strip `-->` too'))
+      .toBe('Fix the <!-- parser before guests arrive.');
+  });
+
+  it('ignores fenced code and treats <!--> as a whole comment', () => {
+    expect(reportHeadline('```\n<!--\n```\n**Head**')).toBe('Head');
+    expect(reportHeadline('<!-->\n**Head**')).toBe('Head');
     expect(reportHeadline('  - [ ] indented ask')).toBe('indented ask');
   });
 
