@@ -7,6 +7,7 @@ import {
   reportHeadline,
   roleDisplayName,
   pushoverUnconfigured,
+  notifyStatusesProblem,
   planUrl,
   notifyRoleReport,
   DEFAULT_NOTIFY_STATUSES
@@ -154,6 +155,18 @@ describe('reportHeadline', () => {
     expect(reportHeadline('  - [ ] indented ask')).toBe('indented ask');
   });
 
+  it('shows wikilinks and embeds as the page does', () => {
+    expect(reportHeadline('**Review [[projects/Garden]] today**')).toBe('Review Garden today');
+    expect(reportHeadline('[[Taxes#Q4]] due')).toBe('Taxes due');
+    expect(reportHeadline('![[chart.png]] Pay it')).toBe('Pay it');
+  });
+
+  it('strips a callout marker only on a blockquote\'s first line', () => {
+    expect(reportHeadline('[!] Pay the water bill')).toBe('[!] Pay the water bill');
+    expect(reportHeadline('[!note] literal text')).toBe('[!note] literal text');
+    expect(reportHeadline('> [!note]- Title\n> body')).toBe('Title');
+  });
+
   it('keeps the text of wikilinks', () => {
     expect(reportHeadline('**Prep [[Guest Room|the guest room]] and [[Garden]] today.**'))
       .toBe('Prep the guest room and Garden today.');
@@ -177,6 +190,19 @@ describe('pushoverUnconfigured', () => {
     expect(pushoverUnconfigured({ ...full, apiToken: '' })).toBe(false);
     expect(pushoverUnconfigured({ ...full, userKey: '' })).toBe(false);
     expect(pushoverUnconfigured(full)).toBe(false);
+  });
+});
+
+describe('notifyStatusesProblem', () => {
+  it('is quiet for the default and for known statuses', () => {
+    expect(notifyStatusesProblem(makeConfig())).toBeNull();
+    expect(notifyStatusesProblem(makeConfig({ notify_statuses: [] }))).toBeNull();
+    expect(notifyStatusesProblem(makeConfig({ notify_statuses: ['blocked', 'ok'] }))).toBeNull();
+  });
+
+  it('names unknown statuses and a value that is not a list', () => {
+    expect(notifyStatusesProblem(makeConfig({ notify_statuses: ['needs_attention'] }))).toMatch(/unknown statuses: needs_attention/);
+    expect(notifyStatusesProblem(makeConfig({ notify_statuses: 'blocked' }))).toMatch(/not a list/);
   });
 });
 

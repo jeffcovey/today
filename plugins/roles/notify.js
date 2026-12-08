@@ -17,6 +17,7 @@ import { getAbsoluteVaultPath, getFullConfig, getPublicBaseUrl } from '../../src
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { getPushoverSettings, sendPushover } from '../../src/pushover.js';
 import { rolePlanDirectory } from './plan-file.js';
+import { ROLE_STATUSES } from './block-writer.js';
 
 export const DEFAULT_NOTIFY_STATUSES = ['needs-attention', 'blocked'];
 
@@ -51,6 +52,18 @@ export function chiefRoleName(config = getFullConfig()) {
 export function notifyStatuses(config = getFullConfig()) {
   const configured = rolesSettings(config).notify_statuses;
   return Array.isArray(configured) ? configured : DEFAULT_NOTIFY_STATUSES;
+}
+
+/**
+ * What is wrong with the notify_statuses setting, or null. A typo would
+ * otherwise turn notifications off without a word.
+ */
+export function notifyStatusesProblem(config = getFullConfig()) {
+  const configured = rolesSettings(config).notify_statuses;
+  if (configured === undefined) return null;
+  if (!Array.isArray(configured)) return `notify_statuses is not a list, so the default (${DEFAULT_NOTIFY_STATUSES.join(', ')}) is used`;
+  const unknown = configured.filter((status) => !ROLE_STATUSES.includes(status));
+  return unknown.length ? `notify_statuses has unknown statuses: ${unknown.join(', ')} (known: ${ROLE_STATUSES.join(', ')})` : null;
 }
 
 /** Whether this report should reach the user's phone. */
@@ -93,17 +106,24 @@ function htmlText(html) {
 
 // Obsidian syntax marked does not know: a callout's "[!type]-" title marker,
 // and wikilinks, which keep their alias or page name.
-function obsidianPlain(line) {
-  return line
-    .replace(/^\[![^\]]*\][-+]?\s*/, '')
-    .replace(/\[\[[^\]|]*\|([^\]]+)\]\]/g, '$1')
-    .replace(/\[\[([^\]]+)\]\]/g, '$1')
-    .trim();
+// Wikilinks and embeds as the web view's convertWikiLinks turns them into
+// markdown before rendering: an embed becomes an image (no text), and a link
+// shows its alias, or else the last part of its path without the #section.
+function convertWikiLinks(markdown) {
+  return markdown
+    .replace(/!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (match, target, alt) => `![${alt || target.split('/').pop()}](#)`)
+    .replace(/\[\[([^\]|#]+)(#[^\]|]+)?(?:\|([^\]]+))?\]\]/g, (match, link, section, text) => `[${text || link.split('/').pop()}](#)`);
+}
+
+// A callout's "[!type]-" title marker, which the page turns into the
+// callout's heading only on a blockquote's first line.
+function stripCalloutMarker(line) {
+  return line.replace(/^\[![^\]]*\][-+]?\s*/, '');
 }
 
 // The first line of text in these block tokens, in reading order, or ''.
-function firstTextLine(tokens = []) {
-  for (const token of tokens) {
+function firstTextLine(tokens = [], { inCallout = false } = {}) {
+  for (const [index, token] of tokens.entries()) {
     if (SKIPPED_BLOCKS.has(token.type)) continue;
     if (token.type === 'list') {
       for (const [i, item] of token.items.entries()) {
@@ -116,13 +136,15 @@ function firstTextLine(tokens = []) {
       continue;
     }
     if (token.type === 'blockquote') {
-      const line = firstTextLine(token.tokens);
+      const line = firstTextLine(token.tokens, { inCallout: true });
       if (line) return line;
       continue;
     }
     // Paragraphs, headings and list-item text.
     const text = token.tokens ? inlineText(token.tokens) : token.text || '';
-    const line = text.split('\n').map(obsidianPlain).find(Boolean);
+    const lines = text.split('\n');
+    if (inCallout && index === 0) lines[0] = stripCalloutMarker(lines[0]);
+    const line = lines.map((l) => l.trim()).find(Boolean);
     if (line) return line;
   }
   return '';
@@ -142,7 +164,7 @@ export function reportHeadline(text) {
   let line = '';
   try {
     // Trimmed, as formatRoleEntry stores it, so the page and this read the same text.
-    line = firstTextLine(marked.lexer(text.trim()));
+    line = firstTextLine(marked.lexer(convertWikiLinks(text.trim())));
   } catch {
     line = text.split('\n').map((l) => l.trim()).find(Boolean) || '';
   }

@@ -23,7 +23,7 @@ import { colors } from '../../src/cli-utils.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { appendRoleReport, amendRoleEntry, setRoleCheckboxState, rolesPluginEnabled, ROLE_STATUSES, MAX_REPORT_LENGTH } from './block-writer.js';
 import { minimalDailyPlan, rolePlanFile, todayDateString } from './plan-file.js';
-import { notifyRoleReport, pushoverUnconfigured } from './notify.js';
+import { chiefRoleName, notifyRoleReport, notifyStatusesProblem, pushoverUnconfigured } from './notify.js';
 
 async function readStdin() {
   let data = '';
@@ -136,6 +136,8 @@ program
     // Only the chief's needs-attention and blocked reports notify (see
     // notify.js). The report is already written, so a failure here is a note,
     // not an error.
+    const settingProblem = role === chiefRoleName() ? notifyStatusesProblem() : null;
+    if (settingProblem) console.error(colors.yellow('!') + ` ${settingProblem}`);
     const notified = await notifyRoleReport({ role, status: options.status, text, date });
     if (notified.sent) {
       console.log(colors.green('✓') + ' Sent a Pushover notification');
