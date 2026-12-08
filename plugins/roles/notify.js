@@ -70,7 +70,7 @@ function inlineText(tokens = []) {
     if (token.type === 'br') return '\n';
     // <br> in any spelling breaks the line, as on the page; other tags and
     // comments show nothing.
-    if (token.type === 'html') return /^<br\s*\/?>$/i.test(token.text.trim()) ? '\n' : '';
+    if (token.type === 'html') return /^<\/?br\b[^>]*>$/i.test(token.text.trim()) ? '\n' : '';
     if (token.type === 'checkbox') return '';
     if (token.tokens) return inlineText(token.tokens);
     // Code spans are literal; plain text shows its entities decoded.
@@ -78,7 +78,11 @@ function inlineText(tokens = []) {
   }).join('');
 }
 
-const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+const NAMED_ENTITIES = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0',
+  mdash: '\u2014', ndash: '\u2013', hellip: '\u2026', copy: '\u00a9',
+  lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201c', rdquo: '\u201d'
+};
 
 // The entities a report is likely to hold, as the browser shows them. marked
 // already decodes numeric ones; an unknown name is left as written.
@@ -92,7 +96,8 @@ function decodeEntities(text) {
         return whole;
       }
     }
-    return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
+    // Entity names are case-sensitive: &Lt; is not &lt;.
+    return Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : whole;
   });
 }
 
