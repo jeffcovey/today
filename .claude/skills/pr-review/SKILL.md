@@ -55,3 +55,9 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
    it stays. Then another round. A round with findings is never the last word.
    Items under `Not counted` need no answer and no round; the fixer may fix one
    that is small and clear, and the review of that fix counts as usual.
+
+**Working your own PR.** If this session opened the PR, it works the PR to READY
+itself, under `hands-off`: see "The session that opens a PR" in
+`docs/PR_REVIEW.md`. You may fix the findings yourself, but under the limits in
+**The fixer's brief** in `.claude/skills/pr-pass/SKILL.md`. Never review your
+own fixes: every round is a fresh subagent.
