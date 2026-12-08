@@ -60,19 +60,30 @@ export function shouldNotify(role, status, config = getFullConfig()) {
   return notifyStatuses(config).includes(status);
 }
 
-// Block tokens that hold no headline text: rules, HTML (comments included),
-// code, tables, link definitions, blank space.
-const SKIPPED_BLOCKS = new Set(['space', 'hr', 'html', 'code', 'table', 'def', 'checkbox']);
+// Block tokens that hold no headline text: rules, code, tables, link
+// definitions, blank space. HTML blocks are read for the text the page shows
+// (none, for a comment).
+const SKIPPED_BLOCKS = new Set(['space', 'hr', 'code', 'table', 'def', 'checkbox']);
 
 // The text a reader sees in inline tokens: render them with marked, as the
 // page does, and read the HTML as a browser would (cheerio), so entities,
 // <br> in any form, comments and tags come out exactly as the page shows
 // them. Line breaks are kept as newlines.
 function inlineText(tokens = []) {
-  const html = marked.Parser.parseInline(tokens);
-  const $ = cheerio.load(`<div>${html}</div>`, null, false);
+  return htmlText(marked.Parser.parseInline(tokens));
+}
+
+const BLOCK_ELEMENTS = 'address, article, aside, blockquote, details, dd, div, dl, dt, fieldset, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, summary, table, tr, ul';
+
+function htmlText(html) {
+  // Loaded as a fragment with no wrapper, so a stray closing tag in the
+  // report cannot end it early. Script and style text is not shown.
+  const $ = cheerio.load(html, null, false);
+  $('script, style').remove();
   $('br').replaceWith('\n');
-  return $('div').first().text();
+  // Block elements start a new line on the page.
+  $(BLOCK_ELEMENTS).after('\n');
+  return $.root().text();
 }
 
 // Obsidian syntax marked does not know: a callout's "[!type]-" title marker,
@@ -104,8 +115,11 @@ function firstTextLine(tokens = []) {
       if (line) return line;
       continue;
     }
-    // Paragraphs, headings and list-item text.
-    const text = token.tokens ? inlineText(token.tokens) : token.text || '';
+    // HTML blocks show their text, as the page shows it; paragraphs, headings
+    // and list-item text show their inline text.
+    const text = token.type === 'html'
+      ? htmlText(token.text || '')
+      : token.tokens ? inlineText(token.tokens) : token.text || '';
     const line = text.split('\n').map(obsidianPlain).find(Boolean);
     if (line) return line;
   }

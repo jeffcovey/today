@@ -98,11 +98,11 @@ describe('reportHeadline', () => {
     expect(reportHeadline('* * *\n**Head**')).toBe('Head');
     expect(reportHeadline('<!-- c -->\n**Head**')).toBe('Head');
     expect(reportHeadline('<!--\nnote\n-->\n**Head**')).toBe('Head');
-    // A line that starts with <!-- is an HTML block, which the page does not show.
-    expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('second');
+    // A line that starts with <!-- is an HTML block; the page shows the text outside its comments.
+    expect(reportHeadline('<!-- a --> Pay the bill <!-- b -->\nsecond')).toBe('Pay the bill');
     expect(reportHeadline('Head <!-- a --> Pay the bill <!-- b -->')).toBe('Head  Pay the bill');
-    // The whole line is an HTML block: the page shows nothing from it.
-    expect(reportHeadline('<!-- c --> **Head**')).toBe('');
+    // The whole line is an HTML block, so the page shows its text without markdown.
+    expect(reportHeadline('<!-- c --> **Head**')).toBe('**Head**');
     expect(reportHeadline('**Head**\n<!-- unclosed\nnote')).toBe('Head');
   });
 
@@ -137,6 +137,11 @@ describe('reportHeadline', () => {
     expect(reportHeadline('R&AMP;D &LT;x&GT;')).toBe('R&D <x>');
     expect(reportHeadline('a<br-x>b')).toBe('ab');
     expect(reportHeadline('c<br title="x>y">d')).toBe('c');
+    expect(reportHeadline('a</div>b')).toBe('ab');
+    expect(reportHeadline('</div>Alert')).toBe('Alert');
+    expect(reportHeadline('a <textarea>b')).toBe('a b');
+    expect(reportHeadline('x <script>y</script> z')).toBe('x  z');
+    expect(reportHeadline('<details><summary>Open me</summary>body</details>')).toBe('Open me');
   });
 
   it('ignores fenced code and treats <!--> as a whole comment', () => {
