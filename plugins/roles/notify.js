@@ -219,12 +219,24 @@ const ENV_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '
  * warn about, or null.
  */
 export async function loadPushoverKeys({ envPath = ENV_PATH, env = process.env } = {}) {
+  const undecryptedMessage = (where) => `the Pushover keys in ${where} could not be decrypted here (no .env.keys or DOTENV_PRIVATE_KEY); run through bin/today`;
+  // `dotenvx run` that could not decrypt leaves the ciphertext in the
+  // environment: never send it as a key.
+  const leftEncrypted = PUSHOVER_KEYS.filter((key) => String(env[key] || '').startsWith('encrypted:'));
+  if (leftEncrypted.length) {
+    for (const key of leftEncrypted) delete env[key];
+    return undecryptedMessage('the environment');
+  }
   if (PUSHOVER_KEYS.some((key) => key in env) || !fs.existsSync(envPath)) return null;
-  const fromFile = {};
+  // dotenvx looks for the private key in the object it fills, so a
+  // DOTENV_PRIVATE_KEY* from the environment is passed through; the keys file
+  // beside .env is named outright.
+  const fromFile = Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith('DOTENV_PRIVATE_KEY')));
   try {
     const dotenvx = await import('@dotenvx/dotenvx');
     dotenvx.default.config({
       path: envPath, quiet: true, processEnv: fromFile,
+      envKeysFile: path.join(path.dirname(envPath), '.env.keys'),
       ignore: ['MISSING_PRIVATE_KEY', 'DECRYPTION_FAILED']
     });
   } catch {
@@ -237,9 +249,19 @@ export async function loadPushoverKeys({ envPath = ENV_PATH, env = process.env }
     if (value.startsWith('encrypted:')) undecrypted = true;
     else env[key] = value;
   }
-  return undecrypted
-    ? `the Pushover keys in ${path.basename(envPath)} could not be decrypted here (no .env.keys or DOTENV_PRIVATE_KEY); run through bin/today`
-    : null;
+  return undecrypted ? undecryptedMessage(path.basename(envPath)) : null;
+}
+
+/**
+ * Whether this report would send a push: a notifying report of the chief's,
+ * with Pushover not turned off. Never throws.
+ */
+export function wouldNotify(role, status, config = getFullConfig()) {
+  try {
+    return shouldNotify(role, status, config) && getPushoverSettings().enabled;
+  } catch {
+    return false;
+  }
 }
 
 /**

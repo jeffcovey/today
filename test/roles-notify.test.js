@@ -238,6 +238,41 @@ describe('loadPushoverKeys', () => {
     expect(env).toEqual({ TODAY_PUSHOVER_USER_KEY: '' });
   });
 
+  // A real encrypted .env. The keys file is named outright, inside the temp
+  // directory: by default dotenvx writes it to the working directory.
+  async function encryptedEnv() {
+    const { default: dotenvx } = await import('@dotenvx/dotenvx');
+    const envPath = path.join(root, '.env');
+    const envKeysFile = path.join(root, '.env.keys');
+    for (const [key, value] of [['TODAY_PUSHOVER_USER_KEY', 'u1'], ['TODAY_PUSHOVER_API_TOKEN', 't1']]) {
+      await dotenvx.set(key, value, { path: envPath, envKeysFile, encrypt: true, quiet: true, noNative: true, no1Password: true, noBitwarden: true });
+    }
+    const privateKey = fs.readFileSync(envKeysFile, 'utf8').match(/^DOTENV_PRIVATE_KEY="?([0-9a-f]+)"?/m)[1];
+    return { envPath, envKeysFile, privateKey };
+  }
+
+  it('decrypts with the .env.keys beside .env', async () => {
+    const { envPath } = await encryptedEnv();
+    const env = {};
+    expect(await loadPushoverKeys({ envPath, env })).toBeNull();
+    expect(env).toEqual({ TODAY_PUSHOVER_USER_KEY: 'u1', TODAY_PUSHOVER_API_TOKEN: 't1' });
+  });
+
+  it('decrypts with a DOTENV_PRIVATE_KEY from the environment', async () => {
+    const { envPath, envKeysFile, privateKey } = await encryptedEnv();
+    fs.rmSync(envKeysFile);
+    const env = { DOTENV_PRIVATE_KEY: privateKey };
+    expect(await loadPushoverKeys({ envPath, env })).toBeNull();
+    expect(env.TODAY_PUSHOVER_USER_KEY).toBe('u1');
+    expect(env.TODAY_PUSHOVER_API_TOKEN).toBe('t1');
+  });
+
+  it('removes ciphertext left in the environment, and says so', async () => {
+    const env = { TODAY_PUSHOVER_USER_KEY: 'encrypted:BAbc', TODAY_PUSHOVER_API_TOKEN: 'encrypted:BDef' };
+    expect(await loadPushoverKeys({ envPath: path.join(root, 'missing.env'), env })).toMatch(/environment could not be decrypted/);
+    expect(env).toEqual({});
+  });
+
   it('never copies a key it cannot decrypt, and says so', async () => {
     const envPath = envFile(['TODAY_PUSHOVER_USER_KEY="encrypted:BAbc"', 'TODAY_PUSHOVER_API_TOKEN="encrypted:BDef"']);
     const env = {};

@@ -298,7 +298,7 @@ describe('roles plugin report.js notifications', () => {
 
   // No network is reached: a half setup (user key only) fails before sending,
   // which shows whether report.js tried to notify.
-  function run(args, { keys = 'half', settings = [] } = {}) {
+  function run(args, { keys = 'half', settings = [], extraEnv = {} } = {}) {
     const configPath = path.join(dir, 'config.toml');
     fs.writeFileSync(configPath, [
       `vault_path = ${JSON.stringify(path.relative(REPO_ROOT, path.join(dir, 'vault')))}`,
@@ -314,6 +314,7 @@ describe('roles plugin report.js notifications', () => {
     // Set (if empty), so report.js never reads the repository's own .env.
     env.TODAY_PUSHOVER_USER_KEY = keys === 'half' ? 'u-test' : '';
     env.TODAY_PUSHOVER_API_TOKEN = '';
+    Object.assign(env, extraEnv);
     return spawnSync(process.execPath, [REPORT_JS, ...args, '--date', '2026-10-09'], { env, encoding: 'utf8' });
   }
 
@@ -337,6 +338,24 @@ describe('roles plugin report.js notifications', () => {
     const amended = run(['chief-of-staff', '--amend', time, '**Reply now.**', '--status', 'needs-attention']);
     expect(amended.status).toBe(0);
     expect(amended.stderr).not.toMatch(/Pushover/);
+  });
+
+  test('undecrypted keys warn only when the report would notify', () => {
+    const encrypted = { TODAY_PUSHOVER_USER_KEY: 'encrypted:BAbc', TODAY_PUSHOVER_API_TOKEN: 'encrypted:BDef' };
+    const urgent = run(['chief-of-staff', '**Reply.**', '--status', 'needs-attention'], { extraEnv: encrypted });
+    expect(urgent.stderr).toMatch(/could not be decrypted/);
+    expect(urgent.stderr).not.toMatch(/Pushover notification failed/);
+    const fine = run(['chief-of-staff', '**Fine.**', '--status', 'ok'], { extraEnv: encrypted });
+    expect(fine.stderr).not.toMatch(/decrypted|Pushover/);
+  });
+
+  test('an amend to a notifying status says it sends nothing', () => {
+    expect(run(['chief-of-staff', '**All fine.**', '--status', 'ok']).status).toBe(0);
+    const diary = path.join(dir, 'vault', 'plans', '2026_Q4_10_W41_09.md');
+    const time = fs.readFileSync(diary, 'utf8').match(/### (\d{2}:\d{2})/)[1];
+    const amended = run(['chief-of-staff', '--amend', time, '**Reply now.**', '--status', 'needs-attention']);
+    expect(amended.status).toBe(0);
+    expect(amended.stderr).toMatch(/An amend sends no notification/);
   });
 
   test('a bad notify_statuses warns on the chief\'s reports only', () => {

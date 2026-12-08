@@ -23,7 +23,7 @@ import { colors } from '../../src/cli-utils.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { appendRoleReport, amendRoleEntry, setRoleCheckboxState, rolesPluginEnabled, ROLE_STATUSES, MAX_REPORT_LENGTH } from './block-writer.js';
 import { minimalDailyPlan, rolePlanFile, todayDateString } from './plan-file.js';
-import { chiefRoleName, loadPushoverKeys, notifyRoleReport, notifyStatusesProblem, pushoverUnconfigured } from './notify.js';
+import { chiefRoleName, loadPushoverKeys, wouldNotify, notifyRoleReport, notifyStatusesProblem, pushoverUnconfigured } from './notify.js';
 
 async function readStdin() {
   let data = '';
@@ -113,6 +113,9 @@ program
       ].filter(Boolean);
       const keptSuffix = kept.length > 0 ? ` (kept ${kept.join(' and ')})` : '';
       console.log(colors.green('✓') + ` Amended ${role} entry ${amended.line} in ${filePath}${keptSuffix}`);
+      if (wouldNotify(role, options.status)) {
+        console.error(colors.yellow('!') + ' An amend sends no notification: to escalate, write a new entry with this status');
+      }
       return;
     }
 
@@ -137,7 +140,7 @@ program
     // Only the chief's needs-attention and blocked reports notify (see
     // notify.js). The report is already written, so a failure here is a note,
     // not an error.
-    if (role === chiefRoleName()) {
+    if (wouldNotify(role, options.status)) {
       const keysProblem = await loadPushoverKeys();
       if (keysProblem) console.error(colors.yellow('!') + ` ${keysProblem}`);
     }
