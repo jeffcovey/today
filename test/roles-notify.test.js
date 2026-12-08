@@ -8,6 +8,7 @@ import {
   roleDisplayName,
   pushoverUnconfigured,
   notifyStatusesProblem,
+  HEADLINE_LIMIT,
   planUrl,
   notifyRoleReport,
   DEFAULT_NOTIFY_STATUSES
@@ -176,9 +177,23 @@ describe('reportHeadline', () => {
     expect(reportHeadline('Mow #topic/lawn today')).toBe('Mow 🌾 today');
   });
 
-  it('never splits an emoji when cutting', () => {
+  it('never splits an emoji when cutting, and marks the cut', () => {
     const family = '👨‍👩‍👧';
-    expect(reportHeadline('a'.repeat(999) + family + 'b')).toBe('a'.repeat(999) + family);
+    expect(reportHeadline('a'.repeat(997) + family + 'bbb')).toBe('a'.repeat(997) + '…');
+    expect(reportHeadline('a'.repeat(990) + family + 'b'.repeat(10))).toBe('a'.repeat(990) + family + 'bbbb…');
+  });
+
+  it('holds a long headline to the limit in code points', () => {
+    for (const text of ['e\u0301'.repeat(1000), 'a'.repeat(970) + '🇺🇸'.repeat(30), 'x'.repeat(1990)]) {
+      const headline = reportHeadline(text);
+      expect(Array.from(headline).length).toBeLessThanOrEqual(HEADLINE_LIMIT);
+      expect(headline.endsWith('…')).toBe(true);
+    }
+    expect(reportHeadline('a'.repeat(HEADLINE_LIMIT))).toBe('a'.repeat(HEADLINE_LIMIT));
+  });
+
+  it('reads a callout marker only at the start of a paragraph', () => {
+    expect(reportHeadline('> ## [!note] Title')).toBe('[!note] Title');
   });
 
   it('keeps the text of wikilinks', () => {
@@ -186,10 +201,10 @@ describe('reportHeadline', () => {
       .toBe('Prep the guest room and Garden today.');
   });
 
-  it('never splits an emoji when cutting a long headline', () => {
+  it('cuts before an emoji that would pass the limit', () => {
     const headline = reportHeadline('a'.repeat(999) + '😀😀');
+    expect(headline).toBe('a'.repeat(999) + '…');
     expect(Array.from(headline)).toHaveLength(1000);
-    expect(headline.endsWith('😀')).toBe(true);
   });
 });
 

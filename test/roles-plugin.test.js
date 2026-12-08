@@ -284,6 +284,68 @@ describe('roles plugin report.js', () => {
   });
 });
 
+describe('roles plugin report.js notifications', () => {
+  let dir;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-notify-run-'));
+    fs.mkdirSync(path.join(dir, 'vault', 'plans'), { recursive: true });
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // No network is reached: a half setup (user key only) fails before sending,
+  // which shows whether report.js tried to notify.
+  function run(args, { keys = 'half', settings = [] } = {}) {
+    const configPath = path.join(dir, 'config.toml');
+    fs.writeFileSync(configPath, [
+      `vault_path = ${JSON.stringify(path.relative(REPO_ROOT, path.join(dir, 'vault')))}`,
+      'timezone = "UTC"',
+      '',
+      '[plugins.roles.default]',
+      'enabled = true',
+      ...settings,
+      ''
+    ].join('\n'));
+    const env = cleanEnv({ TODAY_CONFIG: configPath });
+    delete env.VAULT_PATH;
+    delete env.TODAY_PUSHOVER_USER_KEY;
+    delete env.TODAY_PUSHOVER_API_TOKEN;
+    if (keys === 'half') env.TODAY_PUSHOVER_USER_KEY = 'u-test';
+    return spawnSync(process.execPath, [REPORT_JS, ...args, '--date', '2026-10-09'], { env, encoding: 'utf8' });
+  }
+
+  test('a needs-attention chief report tries to notify, and a half setup warns', () => {
+    const result = run(['chief-of-staff', '**Reply today.**', '--status', 'needs-attention']);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toMatch(/Pushover notification failed: TODAY_PUSHOVER_API_TOKEN is not set/);
+  });
+
+  test('a setup with neither key stays quiet', () => {
+    const result = run(['chief-of-staff', '**Reply today.**', '--status', 'needs-attention'], { keys: 'none' });
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toMatch(/Pushover/);
+  });
+
+  test('an ok report, another role, and an amend do not notify', () => {
+    expect(run(['chief-of-staff', '**All fine.**', '--status', 'ok']).stderr).not.toMatch(/Pushover/);
+    expect(run(['secretary', '**Reply today.**', '--status', 'needs-attention']).stderr).not.toMatch(/Pushover/);
+    const diary = path.join(dir, 'vault', 'plans', '2026_Q4_10_W41_09.md');
+    const time = fs.readFileSync(diary, 'utf8').match(/### (\d{2}:\d{2})/)[1];
+    const amended = run(['chief-of-staff', '--amend', time, '**Reply now.**', '--status', 'needs-attention']);
+    expect(amended.status).toBe(0);
+    expect(amended.stderr).not.toMatch(/Pushover/);
+  });
+
+  test('a bad notify_statuses warns on the chief\'s reports only', () => {
+    const settings = ['notify_statuses = ["needs_attention"]'];
+    expect(run(['chief-of-staff', '**Hi.**', '--status', 'ok'], { settings }).stderr).toMatch(/unknown statuses: needs_attention/);
+    expect(run(['secretary', '**Hi.**', '--status', 'ok'], { settings }).stderr).not.toMatch(/notify_statuses/);
+  });
+});
+
 describe('roles plugin report.js --amend', () => {
   let dir;
 

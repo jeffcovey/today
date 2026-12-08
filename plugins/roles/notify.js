@@ -152,7 +152,8 @@ function firstTextLine(tokens = [], { inCallout = false } = {}) {
     // Paragraphs, headings and list-item text.
     const text = token.tokens ? inlineText(token.tokens) : token.text || '';
     const lines = text.split('\n');
-    const heading = inCallout && index === 0 ? calloutHeading(lines) : null;
+    // The page makes a callout only of a blockquote that opens with a paragraph.
+    const heading = inCallout && index === 0 && token.type === 'paragraph' ? calloutHeading(lines) : null;
     if (heading) return heading;
     const line = lines.map((l) => l.trim()).find(Boolean);
     if (line) return line;
@@ -166,9 +167,10 @@ function firstTextLine(tokens = [], { inCallout = false } = {}) {
  * thing, first. The report is parsed with marked, the parser the web view
  * renders plans with, and only text is kept: Pushover shows markdown
  * literally. Tags, wikilinks and callout headings are read as the page shows
- * them; code blocks, tables and rules never supply the headline. Raw HTML blocks, including a line that starts with a comment, are skipped
- * even where the page shows their text: reports are markdown, and rendering
- * raw HTML faithfully is out of scope.
+ * them; code blocks, tables and rules never supply the headline. Raw HTML
+ * blocks, including a line that starts with a comment, are skipped even where
+ * the page shows their text: reports are markdown, and rendering raw HTML
+ * faithfully is out of scope.
  */
 export function reportHeadline(text) {
   let line = '';
@@ -179,9 +181,25 @@ export function reportHeadline(text) {
   } catch {
     line = text.split('\n').map((l) => l.trim()).find(Boolean) || '';
   }
-  // Cut by grapheme, so no emoji (a flag, a skin tone, a family) is split.
-  const graphemes = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(line), (g) => g.segment);
-  return graphemes.slice(0, 1000).join('');
+  return cutHeadline(line);
+}
+
+// Pushover rejects a message over 1024 characters, so a headline is held to
+// HEADLINE_LIMIT code points. It is cut between graphemes, so no emoji (a
+// flag, a skin tone, a family) is split, and a cut one ends with "…".
+export const HEADLINE_LIMIT = 1000;
+
+function cutHeadline(line) {
+  if (Array.from(line).length <= HEADLINE_LIMIT) return line;
+  let kept = '';
+  let length = 0;
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(line)) {
+    const size = Array.from(segment).length;
+    if (length + size > HEADLINE_LIMIT - 1) break;
+    kept += segment;
+    length += size;
+  }
+  return `${kept.trimEnd()}…`;
 }
 
 /**
