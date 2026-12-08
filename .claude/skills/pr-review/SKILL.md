@@ -59,6 +59,7 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
 **Working your own PR.** If this session opened the PR, it works the PR to READY
 itself, under `hands-off`: see "The session that opens a PR" in
 `docs/PR_REVIEW.md`. You may fix the findings yourself, following **The fixer's
-brief** in `.claude/skills/pr-pass/SKILL.md` in full, with the three exceptions
-that section lists. Never review your own fixes: every round is a fresh
+brief** in `.claude/skills/pr-pass/SKILL.md` in full, except for the three
+exceptions listed under "The session that opens a PR" in `docs/PR_REVIEW.md`
+(among them: your own `hands-off` label is no reason to stop). Never review your own fixes: every round is a fresh
 subagent.

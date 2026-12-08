@@ -38,7 +38,11 @@ next pass:
    **The fixer's brief** in `.claude/skills/pr-pass/SKILL.md` in full (no
    `--no-verify` or force-push, a test that fails without each fix, a reply to
    every finding, no private data, and the rest), with three exceptions:
-   - work in your own checkout or worktree; no fresh `mktemp -d` one is needed;
+   - work where the session already is: its own checkout or worktree. The
+     brief's worktree rules (a fresh `mktemp -d` one, "never touch the main
+     checkout", "remove the worktree when done") do not apply. Its warning
+     about `.claude/worktrees/` does: Jest ignores tests there, so run
+     `npm test` and push from somewhere else;
    - where the brief falls back to a `claude/` branch or a `Claude needs Jeff`
      handoff, stop and tell the user instead;
    - the `hands-off` label you placed in this session is not a reason to stop.
