@@ -6,6 +6,7 @@ import {
   shouldNotify,
   reportHeadline,
   roleDisplayName,
+  pushoverUnconfigured,
   planUrl,
   notifyRoleReport,
   DEFAULT_NOTIFY_STATUSES
@@ -84,10 +85,37 @@ describe('reportHeadline', () => {
     expect(reportHeadline('2026. A year in review')).toBe('2026. A year in review');
   });
 
+  it('takes the first line even when only part of it is bold', () => {
+    expect(reportHeadline('**Reply to Sam** by noon.\n\n**Innkeeper**\n1. x')).toBe('Reply to Sam by noon.');
+  });
+
+  it('skips a line of nothing but markup', () => {
+    expect(reportHeadline('> [!warning]-\n> Pay the bill today')).toBe('Pay the bill today');
+  });
+
+  it('keeps the text of wikilinks', () => {
+    expect(reportHeadline('**Prep [[Guest Room|the guest room]] and [[Garden]] today.**'))
+      .toBe('Prep the guest room and Garden today.');
+  });
+
   it('never splits an emoji when cutting a long headline', () => {
     const headline = reportHeadline('a'.repeat(999) + '😀😀');
     expect(Array.from(headline)).toHaveLength(1000);
     expect(headline.endsWith('😀')).toBe(true);
+  });
+});
+
+describe('pushoverUnconfigured', () => {
+  const full = { enabled: true, userKey: 'u', apiToken: 't' };
+  it('is quiet when Pushover is off or never set up', () => {
+    expect(pushoverUnconfigured({ ...full, enabled: false })).toBe(true);
+    expect(pushoverUnconfigured({ ...full, userKey: '', apiToken: '' })).toBe(true);
+  });
+
+  it('warns when only one key is set, or both are', () => {
+    expect(pushoverUnconfigured({ ...full, apiToken: '' })).toBe(false);
+    expect(pushoverUnconfigured({ ...full, userKey: '' })).toBe(false);
+    expect(pushoverUnconfigured(full)).toBe(false);
   });
 });
 

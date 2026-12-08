@@ -238,14 +238,20 @@ entries in place (see **Snapshots and checkboxes**).
 
 When the chief of staff appends an entry with status `needs-attention` or
 `blocked`, the writer also sends a Pushover notification. Its message is the
-entry's bold headline, and it links to that day's plan in the web view. It
-uses the `[notifications.pushover]` setup and the `TODAY_PUSHOVER_*` keys in
+entry's headline (its first line, markdown stripped), and it links to that
+day's plan in the web view. The chief passes the status with `--status`, as
+step 4 of its SKILL.md says. A vault whose roles were installed earlier keeps
+its own chief SKILL.md, since installing vault files never overwrites one: copy
+that `--status` paragraph from
+`plugins/roles/vault/roles/chief-of-staff/SKILL.md` into it, or the chief
+reports without a status and nothing is sent. It uses the
+`[notifications.pushover]` setup and the `TODAY_PUSHOVER_*` keys in
 `.env`, and leaves the link out on a deployment with no public domain, or
 wherever the web view would refuse the plan's path. Other
 roles, `ok` and `quiet` entries, and `--amend` never notify. The roles
 plugin's `notify_statuses` setting changes which statuses notify; `[]` turns
-notifications off. A failed send is reported as a warning and never fails the
-report, which is already written.
+notifications off. A failed send, or a half setup (only one of the two keys),
+is reported as a warning and never fails the report, which is already written.
 
 ## Reading the past: plugins/roles/history.js
 

@@ -13,7 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import { getAbsoluteVaultPath, getFullConfig, getPublicBaseUrl } from '../../src/config.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
-import { sendPushover } from '../../src/pushover.js';
+import { getPushoverSettings, sendPushover } from '../../src/pushover.js';
 import { rolePlanDirectory } from './plan-file.js';
 
 export const DEFAULT_NOTIFY_STATUSES = ['needs-attention', 'blocked'];
@@ -58,29 +58,43 @@ export function shouldNotify(role, status, config = getFullConfig()) {
   return notifyStatuses(config).includes(status);
 }
 
-/**
- * The notification text: the entry's bold headline, which REPORTING.md says
- * is the single most important thing. Falls back to the first non-empty line.
- * Markdown is stripped, since Pushover shows it literally.
- */
-export function reportHeadline(text) {
-  const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
-  const bold = lines.find((line) => /^\*\*.+\*\*$/.test(line));
-  const line = bold || lines[0] || '';
-  const plain = line
+function plainLine(line) {
+  return line
     // Line prefixes: quote and callout markers, headings, list items, checkboxes.
     .replace(/^(>\s*)+/, '')
     .replace(/^\[![^\]]*\][-+]?\s*/, '')
     .replace(/^#{1,6}\s+/, '')
     .replace(/^(?:[-*+]|\d{1,3}[.)])\s+/, '')
     .replace(/^\[[ xX-]\]\s+/, '')
-    // Inline markup: links keep their text; emphasis and code marks go.
+    // Links keep their text: [text](url), [[Page|Alias]], [[Page]].
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[\[[^\]|]*\|([^\]]+)\]\]/g, '$1')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    // Emphasis and code marks go.
     .replace(/\*\*|__|`/g, '')
     .replace(/(^|[^\w*])[*_](?=\S)([^*_]+?)[*_](?=$|[^\w*])/g, '$1$2')
     .trim();
+}
+
+/**
+ * The notification text: the entry's first line that still has text once its
+ * markdown is stripped. REPORTING.md puts the bold headline, the single most
+ * important thing, first; a line of nothing but markup (a bare callout title)
+ * is skipped. Markdown is stripped, since Pushover shows it literally.
+ */
+export function reportHeadline(text) {
+  const plain = text.split('\n').map(plainLine).find(Boolean) || '';
   // Cut by code point, not UTF-16 unit, so an emoji is never split in half.
   return Array.from(plain).slice(0, 1000).join('');
+}
+
+/**
+ * Whether a send that did not go out should pass without a warning: Pushover
+ * turned off, or never set up (neither key). A half setup (one key set) or a
+ * failed send warns, so a misconfiguration is not silent.
+ */
+export function pushoverUnconfigured(settings = getPushoverSettings()) {
+  return !settings.enabled || (!settings.userKey && !settings.apiToken);
 }
 
 // The web view's own test before it serves a file: a path relative to the
