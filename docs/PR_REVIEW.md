@@ -23,11 +23,17 @@ Claude reviews and fixes pull requests on a schedule. The owner merges.
    `Claude needs Jeff at <sha>:` and waits for a reply or a push. A handoff
    that only asks whether to review again does not count.
 
-Sessions that open a PR keep watching it, but leave review fixes to the pass, or
-the two fix the same findings twice. Label a PR `hands-off` while working on it
-yourself, and remove the label after. It keeps the pass away, and the pass
-takes `ready-to-merge` off it, since the new commits are not reviewed. Only PRs by the owner, and
-Dependabot's, are worked on.
+A session that opens a PR works it to READY itself, without waiting for the
+next pass. It labels the PR `hands-off`, runs `pr-review` rounds (the reviewer
+is still a fresh subagent), fixes or answers every counted finding, fixes failed
+checks and conflicts, and repeats until `bin/pr-ready <N>` says READY. Then it
+removes `hands-off`, and the next pass adds `ready-to-merge`. A session that
+stops before READY removes the label too, so the pass can carry on from there.
+
+The label is what keeps the two from fixing the same findings twice: it keeps
+the pass away, and the pass takes `ready-to-merge` off it, since the new commits
+are not reviewed. Label a PR `hands-off` whenever you work on it yourself, and
+remove the label after. Only PRs by the owner, and Dependabot's, are worked on.
 
 ## Setting up the Routine
 
