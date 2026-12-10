@@ -90,13 +90,22 @@ try {
     // Create table
     const table = container.createEl('table');
     table.style.width = '100%';
+    table.style.borderCollapse = 'collapse';
+
+    // Lines between events, so each row reads as one unit
+    const styleCell = (cell, border) => {
+        cell.style.borderBottom = border;
+        cell.style.padding = '8px 12px 8px 0';
+        cell.style.verticalAlign = 'top';
+        cell.style.textAlign = 'left';
+    };
 
     // Create header
     const thead = table.createEl('thead');
     const headerRow = thead.createEl('tr');
-    headerRow.createEl('th', { text: 'Date/Time' });
-    headerRow.createEl('th', { text: 'Event' });
-    headerRow.createEl('th', { text: 'Calendar' });
+    for (const label of ['Date/Time', 'Event', 'Calendar']) {
+        styleCell(headerRow.createEl('th', { text: label }), '2px solid rgba(128, 128, 128, 0.6)');
+    }
 
     // Create body
     const tbody = table.createEl('tbody');
@@ -128,18 +137,20 @@ try {
             dateTimeStr = `${dateStr}, ${timeStr}`;
         }
 
+        const rowBorder = '1px solid rgba(128, 128, 128, 0.35)';
         const row = tbody.createEl('tr');
-        row.createEl('td', { text: dateTimeStr });
+        styleCell(row.createEl('td', { text: dateTimeStr }), rowBorder);
 
         // Event title with location if available
         const titleCell = row.createEl('td');
+        styleCell(titleCell, rowBorder);
         titleCell.createEl('span', { text: event.title });
         if (event.location) {
             titleCell.createEl('br');
             titleCell.createEl('small', { text: event.location, cls: 'text-muted' });
         }
 
-        row.createEl('td', { text: event.calendar });
+        styleCell(row.createEl('td', { text: event.calendar }), rowBorder);
     }
 
 } catch (error) {
