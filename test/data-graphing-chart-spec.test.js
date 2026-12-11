@@ -11,7 +11,7 @@ import * as vega from 'vega';
 import { compile } from 'vega-lite';
 import {
   chartKind, isAdditive, normalizeUnits, unitTitle, zeroWhenMissing, windowStart, prepareData, displayNames, tickLabelExpr,
-  dayTicks, buildSubtitle, buildSpec, addDarkMode, SERIES, CHROME
+  dayTicks, buildSubtitle, buildSpec, addDarkMode, SERIES, CHROME, cutShortByCollection
 } from '../plugins/data-graphing/chart-spec.js';
 
 const day = (iso, value) => ({ date: iso, value });
@@ -231,7 +231,8 @@ describe('prepareData', () => {
 
   test('an export taken partway through a day ends the amount the day before', () => {
     // Exported mid-morning Nov 20; today is Nov 22. Nov 20's steps are only
-    // the morning's, so the line stops at Nov 19 and the subtitle says so.
+    // the morning's, so the line stops at Nov 19; the axis still runs to
+    // yesterday, so the gap shows.
     const rows = days('2026-11-15', 6, () => 8000);
     const data = prepareData([{ metric: 'Steps', rows }], { today: '2026-11-22', timePeriod: '30 days', additive: true, collected: '2026-11-20' });
     expect(data.points.map(p => p.date).pop()).toBe('2026-11-19');
@@ -489,6 +490,28 @@ describe('collection day in the spec', () => {
     expect(spec.title.subtitle).toContain('no data since Nov 10');
     const weight = specFor('Weight', series('Weight', '2026-11-01', 10, 80, 'kg'), '2026-11-21');
     expect(weight.title.subtitle).toContain('no data since Nov 10');
+  });
+
+  test('a reading that stopped the day before an export is stale, not "last export"', () => {
+    const rows = series('Weight', '2026-11-10', 10, 80, 'kg');
+    const spec = buildSpec({
+      datasets: [{ metric: 'Weight', units: 'kg', rows }],
+      settings: { ...baseSettings, metrics: ['Weight'], collected: '2026-11-20' },
+      today: '2026-11-23'
+    });
+    expect(spec.title.subtitle).toContain('no data since Nov 19');
+  });
+
+  test('only health sleep is whole once dated; a habit named Sleep still waits for today', () => {
+    expect(cutShortByCollection({ source: 'health', metric: 'Sleep' })).toBe(false);
+    expect(cutShortByCollection({ source: 'habits', metric: 'Sleep' })).toBe(true);
+    const rows = [...days('2026-11-10', 12, () => 1), day('2026-11-22', 0)];
+    const spec = buildSpec({
+      datasets: [{ metric: 'Sleep', units: '', rows }],
+      settings: { ...baseSettings, source: 'habits', metrics: ['Sleep'] },
+      today: '2026-11-22'
+    });
+    expect(spec.layer[0].data.values.map(v => v.date).pop()).toBe('2026-11-21');
   });
 
   test("last night's sleep stays when the export ran this morning", () => {

@@ -53,7 +53,7 @@ const HEALTH_WHOLE_WHEN_DATED = new Set(['Sleep']);
  * partway through that day: amounts that build up through the day.
  */
 export function cutShortByCollection({ source, metric }) {
-  return isAdditive({ source, metric }) && !HEALTH_WHOLE_WHEN_DATED.has(metric);
+  return isAdditive({ source, metric }) && !(source === 'health' && HEALTH_WHOLE_WHEN_DATED.has(metric));
 }
 
 // Short units worth repeating on every tick label, keyed by the stored unit
@@ -281,6 +281,9 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
         label: monthly ? shortMonth(r.date) : shortDate(r.date),
         value: r.value,
         // The period still under way: an amount that is still adding up.
+        // Ends the day before the one under way, so its last day may be
+        // missing because it was cut short, not because data stopped.
+        endsEarly,
         partial: endsEarly && (monthly ? r.date.slice(0, 7) === currentPeriod : r.date === underway)
       };
       points.push(point);
@@ -417,11 +420,13 @@ export function buildSubtitle({ additive, monthly, points, units, metrics, today
   }
 
   // Stale data should be visible at a glance, not only from the axis. When
-  // the last point drawn is the day before the collection day, that day was
-  // left out as cut short: data arrived then, and isn't late. Data that
-  // stops any earlier has really stopped, however fresh the export.
+  // a series that ends early stops the day before the collection day, that
+  // day was left out as cut short: data arrived then, and isn't late. Data
+  // that stops any earlier, or a reading, has really stopped, however fresh
+  // the export.
   const exported = !monthly && collected && collected <= today &&
-    previousPeriod(collected, false) === lastDate ? collected : null;
+    previousPeriod(collected, false) === lastDate &&
+    points.some(p => p.date === lastDate && p.endsEarly) ? collected : null;
   const staleDays = Math.round((toUtc(today) - toUtc(exported || lastDate)) / DAY_MS);
   if (!monthly && staleDays > 1) {
     parts.push(exported ? `last export ${shortDate(exported)}` : `no data since ${shortDate(lastDate)}`);

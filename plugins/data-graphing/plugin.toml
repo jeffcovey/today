@@ -28,8 +28,10 @@ sharp at any size. Set `image_format = "png"` for a raster image (drawn at 2x).
   its newest day. So amounts that build up through the day, such as steps,
   end the day before the newest day in the health data, and a mid-morning
   export never draws as a slump. Readings such as weight, and a night's
-  sleep (dated by the morning it ended), keep that day. The subtitle names
-  the last export once it is more than a day old.
+  sleep (dated by the morning it ended), keep that day. When an amount stops
+  only because its export day was cut short, the subtitle names that export
+  once it is more than a day old ("last export Nov 20"); any other gap says
+  "no data since …".
 - The subtitle gives the latest value, the average or the totals, and says
   when data has stopped arriving.
 - A series is drawn in one unit, the unit of its latest row: kg and lb

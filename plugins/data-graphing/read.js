@@ -108,7 +108,10 @@ function collectedDate() {
   if (!query) return null;
   try {
     const out = execSync(`sqlite3 "${PROJECT_ROOT}/.data/today.db" "${query}"`, { encoding: 'utf8' }).trim();
-    return /^\d{4}-\d{2}-\d{2}$/.test(out) ? out : null;
+    // A real calendar day only: 2026-02-30 would roll into March.
+    const real = /^\d{4}-\d{2}-\d{2}$/.test(out) &&
+      new Date(`${out}T00:00:00Z`).toISOString().slice(0, 10) === out;
+    return real ? out : null;
   } catch (error) {
     // Without it the chart still draws, ending its amounts before today.
     console.error(`Warning: could not read when ${settings.source} data was collected: ${error.message}`);
