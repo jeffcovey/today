@@ -11,7 +11,7 @@ import * as vega from 'vega';
 import { compile } from 'vega-lite';
 import {
   chartKind, isAdditive, normalizeUnits, unitTitle, zeroWhenMissing, windowStart, prepareData, displayNames, tickLabelExpr,
-  dayTicks, buildSubtitle, buildSpec, addDarkMode, SERIES, CHROME
+  dayTicks, buildSubtitle, buildSpec, addDarkMode, SERIES, CHROME, cutShortByCollection
 } from '../plugins/data-graphing/chart-spec.js';
 
 const day = (iso, value) => ({ date: iso, value });
@@ -229,6 +229,36 @@ describe('prepareData', () => {
     expect(weight.points.some(p => p.partial)).toBe(false);
   });
 
+  test('an export taken partway through a day ends the amount the day before', () => {
+    // Exported mid-morning Nov 20; today is Nov 22. Nov 20's steps are only
+    // the morning's, so the line stops at Nov 19; the axis still runs to
+    // yesterday, so the gap shows.
+    const rows = days('2026-11-15', 6, () => 8000);
+    const data = prepareData([{ metric: 'Steps', rows }], { today: '2026-11-22', timePeriod: '30 days', additive: true, collected: '2026-11-20' });
+    expect(data.points.map(p => p.date).pop()).toBe('2026-11-19');
+    expect(data.end).toBe('2026-11-21');
+    expect(data.points.some(p => p.partial)).toBe(false);
+  });
+
+  test('a reading on the collection day stays', () => {
+    const rows = days('2026-11-15', 6, () => 168);
+    const data = prepareData([{ metric: 'Weight', rows }], { today: '2026-11-22', timePeriod: '30 days', additive: false, collected: '2026-11-20' });
+    expect(data.points.map(p => p.date).pop()).toBe('2026-11-20');
+  });
+
+  test('with include_current, the collection day is the dashed one', () => {
+    const rows = days('2026-11-15', 6, () => 8000);
+    const data = prepareData([{ metric: 'Steps', rows }], { today: '2026-11-22', timePeriod: '30 days', additive: true, collected: '2026-11-20', includeCurrent: true });
+    expect(data.points.filter(p => p.partial).map(p => p.date)).toEqual(['2026-11-20']);
+  });
+
+  test('a collection day of today changes nothing', () => {
+    const rows = days('2026-11-15', 8, () => 8000);
+    const opts = { today: '2026-11-22', timePeriod: '30 days', additive: true };
+    expect(prepareData([{ metric: 'Steps', rows }], { ...opts, collected: '2026-11-22' }))
+      .toEqual(prepareData([{ metric: 'Steps', rows }], opts));
+  });
+
   test('daily data starting late moves the axis start up, but never the end', () => {
     const rows = days('2026-11-01', 5, () => 1);
     const data = prepareData([{ metric: 'Weight', rows }], { today: '2026-11-22', timePeriod: '6 months', additive: false });
@@ -425,6 +455,101 @@ describe('buildSpec renders', () => {
     const svg = await render(spec);
     expect(svg).toContain('>Income<');
     expect(svg).toContain('>Expenses<');
+  });
+});
+
+describe('collection day in the spec', () => {
+  const series = (metric, from, n, value, units) =>
+    days(from, n, () => value).map(r => ({ ...r, units }));
+  const specFor = (metric, rows, collected, extra = {}) => buildSpec({
+    datasets: [{ metric, units: rows[0].units, rows }],
+    settings: { ...baseSettings, metrics: [metric], collected, ...extra },
+    today: '2026-11-22'
+  });
+  const lastDate = (spec) => spec.layer[0].data.values.map(v => v.date).pop();
+
+  test('steps stop the day before an export two days old, which the subtitle names', () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-10', 11, 8000, 'count'), '2026-11-20');
+    expect(lastDate(spec)).toBe('2026-11-19');
+    expect(spec.title.subtitle).toContain('last export Nov 20');
+  });
+
+  test("an export from yesterday is not late, though yesterday's steps aren't drawn", () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-10', 12, 8000, 'count'), '2026-11-21');
+    expect(lastDate(spec)).toBe('2026-11-20');
+    expect(spec.title.subtitle).not.toMatch(/no data since|last export/);
+  });
+
+  test("a night's sleep dated on the export day is whole and stays", () => {
+    const spec = specFor('Sleep', series('Sleep', '2026-11-10', 11, 7, 'hr'), '2026-11-20');
+    expect(lastDate(spec)).toBe('2026-11-20');
+  });
+
+  test('a series that stopped well before a fresh export is still called stale', () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-01', 10, 8000, 'count'), '2026-11-21');
+    expect(spec.title.subtitle).toContain('no data since Nov 10');
+    const weight = specFor('Weight', series('Weight', '2026-11-01', 10, 80, 'kg'), '2026-11-21');
+    expect(weight.title.subtitle).toContain('no data since Nov 10');
+  });
+
+  test('a reading that stopped the day before an export is stale, not "last export"', () => {
+    const rows = series('Weight', '2026-11-10', 10, 80, 'kg');
+    const spec = buildSpec({
+      datasets: [{ metric: 'Weight', units: 'kg', rows }],
+      settings: { ...baseSettings, metrics: ['Weight'], collected: '2026-11-20' },
+      today: '2026-11-23'
+    });
+    expect(spec.title.subtitle).toContain('no data since Nov 19');
+  });
+
+  const multi = (datasets, extra = {}) => buildSpec({
+    datasets,
+    settings: { ...baseSettings, metrics: datasets.map(d => d.metric), collected: '2026-11-20', ...extra },
+    today: '2026-11-23'
+  });
+
+  test('a reading that stopped beside a cut amount is still stale', () => {
+    const spec = multi([
+      { metric: 'Steps', units: 'count', rows: series('Steps', '2026-11-10', 11, 8000, 'count') },
+      { metric: 'Walk Speed', units: 'km/hr', rows: series('Walk Speed', '2026-11-10', 10, 3, 'km/hr') }
+    ]);
+    expect(spec.title.subtitle).toContain('no data since Nov 19');
+    expect(spec.title.subtitle).not.toContain('last export');
+  });
+
+  test('with include_current, the export day is the one expected', () => {
+    const drawn = multi([{ metric: 'Steps', units: 'count', rows: series('Steps', '2026-11-10', 11, 8000, 'count') }], { includeCurrent: true });
+    expect(drawn.title.subtitle).toContain('last export Nov 20');
+    expect(drawn.title.subtitle).not.toContain('no data since');
+    const missing = multi([{ metric: 'Steps', units: 'count', rows: series('Steps', '2026-11-10', 10, 8000, 'count') }], { includeCurrent: true });
+    expect(missing.title.subtitle).toContain('no data since Nov 19');
+  });
+
+  test('only health sleep is whole once dated; a habit named Sleep still waits for today', () => {
+    expect(cutShortByCollection({ source: 'health', metric: 'Sleep' })).toBe(false);
+    expect(cutShortByCollection({ source: 'habits', metric: 'Sleep' })).toBe(true);
+    const rows = [...days('2026-11-10', 12, () => 1), day('2026-11-22', 0)];
+    const spec = buildSpec({
+      datasets: [{ metric: 'Sleep', units: '', rows }],
+      settings: { ...baseSettings, source: 'habits', metrics: ['Sleep'] },
+      today: '2026-11-22'
+    });
+    expect(spec.layer[0].data.values.map(v => v.date).pop()).toBe('2026-11-21');
+  });
+
+  test("last night's sleep stays when the export ran this morning", () => {
+    const spec = specFor('Sleep', series('Sleep', '2026-11-10', 13, 7, 'hr'), '2026-11-22');
+    expect(lastDate(spec)).toBe('2026-11-22');
+    const dashed = specFor('Sleep', series('Sleep', '2026-11-10', 13, 7, 'hr'), '2026-11-22', { includeCurrent: true });
+    expect(dashed.layer[0].data.values.some(v => v.partial)).toBe(false);
+  });
+
+  test('with include_current, an earlier export day is dashed, not "so far"', () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-10', 11, 8000, 'count'), '2026-11-20', { includeCurrent: true });
+    expect(spec.title.subtitle).toContain('Nov 20 up to the export is dashed');
+    expect(spec.title.subtitle).not.toContain('so far');
+    const bars = specFor('Steps', series('Steps', '2026-11-10', 11, 8000, 'count'), '2026-11-20', { includeCurrent: true, chartType: 'bar' });
+    expect(bars.title.subtitle).toContain('Nov 20 up to the export is faded');
   });
 });
 

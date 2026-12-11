@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
 import * as vega from 'vega';
 import { compile } from 'vega-lite';
-import { buildQuery, parseTimePeriod } from '../../src/graph-sources.js';
+import { buildQuery, collectedDateQuery, parseTimePeriod } from '../../src/graph-sources.js';
 import { getTodayDate } from '../../src/date-utils.js';
 import { buildSpec, addDarkMode } from './chart-spec.js';
 
@@ -100,6 +100,27 @@ function queryMetric(metric) {
 }
 
 /**
+ * The day the source's data was last collected (YYYY-MM-DD), or null when
+ * it arrives as things happen.
+ */
+function collectedDate() {
+  const query = collectedDateQuery(settings.source);
+  if (!query) return null;
+  try {
+    const out = execSync(`sqlite3 "${PROJECT_ROOT}/.data/today.db" "${query}"`, { encoding: 'utf8' }).trim();
+    // A real calendar day only: 2026-02-30 would roll into March.
+    const day = new Date(`${out}T00:00:00Z`);
+    const real = /^\d{4}-\d{2}-\d{2}$/.test(out) && !Number.isNaN(day.getTime()) &&
+      day.toISOString().slice(0, 10) === out;
+    return real ? out : null;
+  } catch (error) {
+    // Without it the chart still draws, ending its amounts before today.
+    console.error(`Warning: could not read when ${settings.source} data was collected: ${error.message}`);
+    return null;
+  }
+}
+
+/**
  * Render the chart: SVG (with its own dark palette) or a 2x raster.
  */
 async function renderChart(datasets) {
@@ -169,6 +190,7 @@ async function main() {
       return;
     }
 
+    settings.collected = collectedDate();
     const fileInfo = saveChart(await renderChart(datasets));
 
     console.log(JSON.stringify({
