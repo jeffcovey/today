@@ -280,10 +280,10 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
         date: r.date,
         label: monthly ? shortMonth(r.date) : shortDate(r.date),
         value: r.value,
-        // The period still under way: an amount that is still adding up.
         // Ends the day before the one under way, so its last day may be
         // missing because it was cut short, not because data stopped.
         endsEarly,
+        // The period still under way: an amount that is still adding up.
         partial: endsEarly && (monthly ? r.date.slice(0, 7) === currentPeriod : r.date === underway)
       };
       points.push(point);
@@ -381,7 +381,7 @@ function formatNumber(value, units, fmt) {
  * One line under the title saying what the chart is for: where it ended up,
  * the typical value, and how fresh the data is.
  */
-export function buildSubtitle({ additive, monthly, points, units, metrics, today, fmt, averageDays, collected = null }) {
+export function buildSubtitle({ additive, monthly, points, units, metrics, today, fmt, averageDays, collected = null, includeCurrent = false }) {
   if (points.length === 0) return 'No data in this period';
   const parts = [];
   const fmtN = (v) => formatNumber(v, units, fmt);
@@ -419,14 +419,16 @@ export function buildSubtitle({ additive, monthly, points, units, metrics, today
     }
   }
 
-  // Stale data should be visible at a glance, not only from the axis. When
-  // a series that ends early stops the day before the collection day, that
-  // day was left out as cut short: data arrived then, and isn't late. Data
-  // that stops any earlier, or a reading, has really stopped, however fresh
-  // the export.
-  const exported = !monthly && collected && collected <= today &&
-    previousPeriod(collected, false) === lastDate &&
-    points.some(p => p.date === lastDate && p.endsEarly) ? collected : null;
+  // Stale data should be visible at a glance, not only from the axis. A
+  // series that ends early draws up to the day before the collection day
+  // (up to that day itself with include_current): data arrived then, and
+  // isn't late, so the collection day stands in for it. That holds only when
+  // every series reaching the last date ends early: a reading that stopped
+  // then has really stopped, however fresh the export.
+  const cutDay = collected && (includeCurrent ? collected : previousPeriod(collected, false));
+  const atLast = points.filter(p => p.date === lastDate);
+  const exported = !monthly && collected && collected <= today && cutDay === lastDate &&
+    atLast.every(p => p.endsEarly) ? collected : null;
   const staleDays = Math.round((toUtc(today) - toUtc(exported || lastDate)) / DAY_MS);
   if (!monthly && staleDays > 1) {
     parts.push(exported ? `last export ${shortDate(exported)}` : `no data since ${shortDate(lastDate)}`);
@@ -594,7 +596,8 @@ export function buildSpec({ datasets: raw, settings, today }) {
     (multi ? metrics.join(' vs ') : metrics[0] || 'Graph');
   let subtitle = buildSubtitle({
     additive, monthly, points, units, metrics: seriesNames, today, fmt, averageDays,
-    collected: settings.collected || null
+    collected: settings.collected || null,
+    includeCurrent: settings.includeCurrent === true
   });
   if (kind === 'bar') subtitle = subtitle.replace(' is dashed', ' is faded');
   if (dropped) subtitle += ` · ${dropped} reading${dropped === 1 ? '' : 's'} in other units left out`;

@@ -502,6 +502,29 @@ describe('collection day in the spec', () => {
     expect(spec.title.subtitle).toContain('no data since Nov 19');
   });
 
+  const multi = (datasets, extra = {}) => buildSpec({
+    datasets,
+    settings: { ...baseSettings, metrics: datasets.map(d => d.metric), collected: '2026-11-20', ...extra },
+    today: '2026-11-23'
+  });
+
+  test('a reading that stopped beside a cut amount is still stale', () => {
+    const spec = multi([
+      { metric: 'Steps', units: 'count', rows: series('Steps', '2026-11-10', 11, 8000, 'count') },
+      { metric: 'Walk Speed', units: 'km/hr', rows: series('Walk Speed', '2026-11-10', 10, 3, 'km/hr') }
+    ]);
+    expect(spec.title.subtitle).toContain('no data since Nov 19');
+    expect(spec.title.subtitle).not.toContain('last export');
+  });
+
+  test('with include_current, the export day is the one expected', () => {
+    const drawn = multi([{ metric: 'Steps', units: 'count', rows: series('Steps', '2026-11-10', 11, 8000, 'count') }], { includeCurrent: true });
+    expect(drawn.title.subtitle).toContain('last export Nov 20');
+    expect(drawn.title.subtitle).not.toContain('no data since');
+    const missing = multi([{ metric: 'Steps', units: 'count', rows: series('Steps', '2026-11-10', 10, 8000, 'count') }], { includeCurrent: true });
+    expect(missing.title.subtitle).toContain('no data since Nov 19');
+  });
+
   test('only health sleep is whole once dated; a habit named Sleep still waits for today', () => {
     expect(cutShortByCollection({ source: 'health', metric: 'Sleep' })).toBe(false);
     expect(cutShortByCollection({ source: 'habits', metric: 'Sleep' })).toBe(true);
