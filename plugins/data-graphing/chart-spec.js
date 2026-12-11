@@ -179,11 +179,17 @@ export function isAdditive({ source, metric }) {
  * back to `opts.additive`), so a chart holding both Weight and Steps keeps
  * today's weigh-in and leaves out today's unfinished steps.
  *
+ * `collected` is the newest day a source holds data for, when the source is
+ * gathered by hand now and then (a health export) rather than as it
+ * happens. Its data was collected partway through that day, so for daily
+ * amounts that day is the one under way, not today: the series ends the
+ * day before, however long ago the export ran.
+ *
  * @param {Array<{metric: string, rows: Array<{date: string, value: number}>, additive?: boolean}>} datasets
- * @param {{today: string, timePeriod: string, additive: boolean, averageDays: number, zeroFill: boolean, includeCurrent: boolean}} opts
+ * @param {{today: string, timePeriod: string, additive: boolean, averageDays: number, zeroFill: boolean, includeCurrent: boolean, collected?: string}} opts
  * @returns {{monthly: boolean, start: string, end: string, points: object[], skippedPartial: boolean}}
  */
-export function prepareData(datasets, { today, timePeriod, additive, averageDays = 0, zeroFill = false, includeCurrent = false }) {
+export function prepareData(datasets, { today, timePeriod, additive, averageDays = 0, zeroFill = false, includeCurrent = false, collected = null }) {
   const monthly = datasets.some(ds => ds.rows.some(r => /^\d{4}-\d{2}$/.test(r.date)));
   let start = windowStart(today, timePeriod);
   let skippedPartial = false;
@@ -204,16 +210,24 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
 
   const currentPeriod = monthly ? today.slice(0, 7) : today;
   const currentStart = monthly ? `${currentPeriod}-01` : today;
+  // The day an amount was still adding up when its data was collected:
+  // today, or an earlier collection day.
+  const underway = !monthly && collected && collected < today ? collected : currentStart;
   // An amount for the day or month still under way isn't finished, so its
   // series ends at the last finished one unless include_current asks for
   // it. A reading taken today is complete, so readings run through today.
-  const lastFor = (seriesAdditive) =>
-    (seriesAdditive && !includeCurrent ? previousPeriod(currentStart, monthly) : currentStart);
+  const lastFor = (seriesAdditive) => {
+    if (!seriesAdditive) return currentStart;
+    return includeCurrent ? underway : previousPeriod(underway, monthly);
+  };
+  // The axis keeps its end at yesterday even when the data stops sooner, so
+  // a late export shows as a gap.
+  const axisLast = includeCurrent ? currentStart : previousPeriod(currentStart, monthly);
   const additiveOf = (ds) => (ds.additive ?? additive);
   // The axis runs to the latest any series may reach.
   const end = datasets.some(ds => !additiveOf(ds)) || includeCurrent || datasets.length === 0
     ? currentStart
-    : lastFor(true);
+    : axisLast;
   const points = [];
 
   // Every day or month in the window up to `until`, for sources where a
@@ -250,7 +264,7 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
         label: monthly ? shortMonth(r.date) : shortDate(r.date),
         value: r.value,
         // The period still under way: an amount that is still adding up.
-        partial: seriesAdditive && (monthly ? r.date.slice(0, 7) === currentPeriod : r.date === today)
+        partial: seriesAdditive && (monthly ? r.date.slice(0, 7) === currentPeriod : r.date === underway)
       };
       points.push(point);
     }
@@ -258,7 +272,7 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
     if (!monthly && averageDays > 1 && rows.length >= averageDays + 3) {
       // Trailing mean over calendar days, not rows, so a gap in the data
       // doesn't stretch the window. A partial day stays out of it.
-      const whole = rows.filter(r => !(seriesAdditive && r.date === today));
+      const whole = rows.filter(r => !(seriesAdditive && r.date === underway));
       const byPoint = points.filter(p => p.series === ds.metric && !p.partial);
       for (const p of byPoint) {
         const from = toIso(toUtc(p.date) - (averageDays - 1) * DAY_MS);
@@ -388,7 +402,11 @@ export function buildSubtitle({ additive, monthly, points, units, metrics, today
   // Stale data should be visible at a glance, not only from the axis.
   const staleDays = Math.round((toUtc(today) - toUtc(lastDate)) / DAY_MS);
   if (!monthly && staleDays > 1) parts.push(`no data since ${shortDate(lastDate)}`);
-  if (points.some(p => p.partial)) parts.push(`${monthly ? 'this month' : 'today'} so far is dashed`);
+  const partial = points.find(p => p.partial);
+  if (partial) {
+    const when = monthly ? 'this month' : partial.date === today ? 'today' : partial.label;
+    parts.push(`${when} so far is dashed`);
+  }
 
   return parts.join(' · ');
 }
@@ -516,7 +534,8 @@ export function buildSpec({ datasets: raw, settings, today }) {
   const data = prepareData(datasets, {
     today, timePeriod: settings.timePeriod, additive, averageDays,
     zeroFill: zeroWhenMissing(settings.source),
-    includeCurrent: settings.includeCurrent === true
+    includeCurrent: settings.includeCurrent === true,
+    collected: settings.collected || null
   });
   const { monthly } = data;
   const names = displayNames(metrics);

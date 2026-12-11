@@ -24,6 +24,10 @@ sharp at any size. Set `image_format = "png"` for a raster image (drawn at 2x).
   graph ends yesterday or last month. Readings such as weight run through
   today. `include_current = true` draws the period under way too, as a
   dashed segment to a hollow point.
+- Health data comes from exports run by hand, each taken partway through its
+  newest day. Amounts such as steps end the day before that newest day, so
+  a mid-morning export never draws as a slump; readings such as weight keep
+  it.
 - The subtitle gives the latest value, the average or the totals, and says
   when data has stopped arriving.
 - A series is drawn in one unit, the unit of its latest row: kg and lb

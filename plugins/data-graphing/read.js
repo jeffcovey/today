@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
 import * as vega from 'vega';
 import { compile } from 'vega-lite';
-import { buildQuery, parseTimePeriod } from '../../src/graph-sources.js';
+import { buildQuery, collectedDateQuery, parseTimePeriod } from '../../src/graph-sources.js';
 import { getTodayDate } from '../../src/date-utils.js';
 import { buildSpec, addDarkMode } from './chart-spec.js';
 
@@ -100,6 +100,17 @@ function queryMetric(metric) {
 }
 
 /**
+ * The day the source's data was last collected (YYYY-MM-DD), or null when
+ * it arrives as things happen.
+ */
+function collectedDate() {
+  const query = collectedDateQuery(settings.source);
+  if (!query) return null;
+  const out = execSync(`sqlite3 "${PROJECT_ROOT}/.data/today.db" "${query}"`, { encoding: 'utf8' }).trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(out) ? out : null;
+}
+
+/**
  * Render the chart: SVG (with its own dark palette) or a 2x raster.
  */
 async function renderChart(datasets) {
@@ -169,6 +180,7 @@ async function main() {
       return;
     }
 
+    settings.collected = collectedDate();
     const fileInfo = saveChart(await renderChart(datasets));
 
     console.log(JSON.stringify({

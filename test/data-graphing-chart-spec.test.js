@@ -229,6 +229,35 @@ describe('prepareData', () => {
     expect(weight.points.some(p => p.partial)).toBe(false);
   });
 
+  test('an export taken partway through a day ends the amount the day before', () => {
+    // Exported mid-morning Nov 20; today is Nov 22. Nov 20's steps are only
+    // the morning's, so the line stops at Nov 19 and the subtitle says so.
+    const rows = days('2026-11-15', 6, () => 8000);
+    const data = prepareData([{ metric: 'Steps', rows }], { today: '2026-11-22', timePeriod: '30 days', additive: true, collected: '2026-11-20' });
+    expect(data.points.map(p => p.date).pop()).toBe('2026-11-19');
+    expect(data.end).toBe('2026-11-21');
+    expect(data.points.some(p => p.partial)).toBe(false);
+  });
+
+  test('a reading on the collection day stays', () => {
+    const rows = days('2026-11-15', 6, () => 168);
+    const data = prepareData([{ metric: 'Weight', rows }], { today: '2026-11-22', timePeriod: '30 days', additive: false, collected: '2026-11-20' });
+    expect(data.points.map(p => p.date).pop()).toBe('2026-11-20');
+  });
+
+  test('with include_current, the collection day is the dashed one', () => {
+    const rows = days('2026-11-15', 6, () => 8000);
+    const data = prepareData([{ metric: 'Steps', rows }], { today: '2026-11-22', timePeriod: '30 days', additive: true, collected: '2026-11-20', includeCurrent: true });
+    expect(data.points.filter(p => p.partial).map(p => p.date)).toEqual(['2026-11-20']);
+  });
+
+  test('a collection day of today changes nothing', () => {
+    const rows = days('2026-11-15', 8, () => 8000);
+    const opts = { today: '2026-11-22', timePeriod: '30 days', additive: true };
+    expect(prepareData([{ metric: 'Steps', rows }], { ...opts, collected: '2026-11-22' }))
+      .toEqual(prepareData([{ metric: 'Steps', rows }], opts));
+  });
+
   test('daily data starting late moves the axis start up, but never the end', () => {
     const rows = days('2026-11-01', 5, () => 1);
     const data = prepareData([{ metric: 'Weight', rows }], { today: '2026-11-22', timePeriod: '6 months', additive: false });
@@ -425,6 +454,20 @@ describe('buildSpec renders', () => {
     const svg = await render(spec);
     expect(svg).toContain('>Income<');
     expect(svg).toContain('>Expenses<');
+  });
+});
+
+describe('collection day in the spec', () => {
+  test('steps stop the day before the export; the subtitle says the data stopped', () => {
+    const rows = days('2026-11-10', 11, () => 8000).map(r => ({ ...r, units: 'count' }));
+    const spec = buildSpec({
+      datasets: [{ metric: 'Steps', units: 'count', rows }],
+      settings: { ...baseSettings, metrics: ['Steps'], collected: '2026-11-20' },
+      today: '2026-11-22'
+    });
+    const dates = spec.layer[0].data.values.map(v => v.date);
+    expect(dates[dates.length - 1]).toBe('2026-11-19');
+    expect(spec.title.subtitle).toContain('no data since Nov 19');
   });
 });
 

@@ -42,7 +42,11 @@ const sources = {
     buildQuery(metric, dateModifier) {
       const dbName = this.resolveMetric(metric);
       return `SELECT date, value, units FROM health_metrics WHERE metric_name = '${dbName}' AND date >= DATE('now', '${dateModifier}') ORDER BY date ASC`;
-    }
+    },
+    // Health data arrives in exports run by hand every few days, each taken
+    // partway through its newest day. That day, across every metric, is when
+    // the data was collected.
+    collectedQuery: 'SELECT MAX(date) FROM health_metrics'
   },
 
   finance: {
@@ -279,6 +283,16 @@ export function buildQuery(sourceName, metric, dateModifier) {
     throw new Error(`Unknown source: "${sourceName}". Available: ${Object.keys(sources).join(', ')}`);
   }
   return source.buildQuery(metric, dateModifier);
+}
+
+/**
+ * SQL for the day a source's data was last collected, for sources gathered
+ * now and then rather than as things happen; null for the rest.
+ * @param {string} sourceName - Source name
+ * @returns {string|null} SQL query producing one YYYY-MM-DD value
+ */
+export function collectedDateQuery(sourceName) {
+  return sources[sourceName]?.collectedQuery || null;
 }
 
 /**
