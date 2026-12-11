@@ -44,6 +44,18 @@ const HEALTH_READINGS = new Set([
   'Env Audio', 'Headphone'
 ]);
 
+// Health amounts that are whole once they're dated: a night's sleep is
+// dated by the morning it ended, so an export later that day holds all of it.
+const HEALTH_WHOLE_WHEN_DATED = new Set(['Sleep']);
+
+/**
+ * Whether a series' newest day is cut short when its data is collected
+ * partway through that day: amounts that build up through the day.
+ */
+export function cutShortByCollection({ source, metric }) {
+  return isAdditive({ source, metric }) && !HEALTH_WHOLE_WHEN_DATED.has(metric);
+}
+
 // Short units worth repeating on every tick label, keyed by the stored unit
 // in lower case.
 const TICK_SUFFIX = {
@@ -182,10 +194,11 @@ export function isAdditive({ source, metric }) {
  * `collected` is the newest day a source holds data for, when the source is
  * gathered by hand now and then (a health export) rather than as it
  * happens. Its data was collected partway through that day, so for daily
- * amounts that day is the one under way, not today: the series ends the
- * day before, however long ago the export ran.
+ * amounts that build up through the day that day is the one under way, not
+ * today: the series ends the day before, however long ago the export ran.
+ * A series with `cutShort: false` (a night's sleep) is whole on that day.
  *
- * @param {Array<{metric: string, rows: Array<{date: string, value: number}>, additive?: boolean}>} datasets
+ * @param {Array<{metric: string, rows: Array<{date: string, value: number}>, additive?: boolean, cutShort?: boolean}>} datasets
  * @param {{today: string, timePeriod: string, additive: boolean, averageDays: number, zeroFill: boolean, includeCurrent: boolean, collected?: string}} opts
  * @returns {{monthly: boolean, start: string, end: string, points: object[], skippedPartial: boolean}}
  */
@@ -212,11 +225,12 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
   const currentStart = monthly ? `${currentPeriod}-01` : today;
   // The day an amount was still adding up when its data was collected:
   // today, or an earlier collection day.
-  const underway = !monthly && collected && collected < today ? collected : currentStart;
+  const collectedDay = !monthly && collected && collected < today ? collected : currentStart;
+  const underwayOf = (ds) => (ds.cutShort === false ? currentStart : collectedDay);
   // An amount for the day or month still under way isn't finished, so its
   // series ends at the last finished one unless include_current asks for
   // it. A reading taken today is complete, so readings run through today.
-  const lastFor = (seriesAdditive) => {
+  const lastFor = (seriesAdditive, underway = currentStart) => {
     if (!seriesAdditive) return currentStart;
     return includeCurrent ? underway : previousPeriod(underway, monthly);
   };
@@ -243,7 +257,8 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
 
   for (const ds of datasets) {
     const seriesAdditive = additiveOf(ds);
-    const last = lastFor(seriesAdditive);
+    const underway = underwayOf(ds);
+    const last = lastFor(seriesAdditive, underway);
     let rows = ds.rows
       .filter(r => Number.isFinite(r.value))
       .map(r => ({ ...r, date: monthly && r.date.length === 7 ? `${r.date}-01` : r.date }))
@@ -361,7 +376,7 @@ function formatNumber(value, units, fmt) {
  * One line under the title saying what the chart is for: where it ended up,
  * the typical value, and how fresh the data is.
  */
-export function buildSubtitle({ additive, monthly, points, units, metrics, today, fmt, averageDays }) {
+export function buildSubtitle({ additive, monthly, points, units, metrics, today, fmt, averageDays, collected = null }) {
   if (points.length === 0) return 'No data in this period';
   const parts = [];
   const fmtN = (v) => formatNumber(v, units, fmt);
@@ -399,13 +414,21 @@ export function buildSubtitle({ additive, monthly, points, units, metrics, today
     }
   }
 
-  // Stale data should be visible at a glance, not only from the axis.
-  const staleDays = Math.round((toUtc(today) - toUtc(lastDate)) / DAY_MS);
-  if (!monthly && staleDays > 1) parts.push(`no data since ${shortDate(lastDate)}`);
+  // Stale data should be visible at a glance, not only from the axis. A
+  // collection day after the last point drawn is when data last arrived:
+  // the day it was cut short on isn't drawn, but isn't late either.
+  const exported = !monthly && collected && collected > lastDate && collected <= today ? collected : null;
+  const staleDays = Math.round((toUtc(today) - toUtc(exported || lastDate)) / DAY_MS);
+  if (!monthly && staleDays > 1) {
+    parts.push(exported ? `last export ${shortDate(exported)}` : `no data since ${shortDate(lastDate)}`);
+  }
   const partial = points.find(p => p.partial);
   if (partial) {
-    const when = monthly ? 'this month' : partial.date === today ? 'today' : partial.label;
-    parts.push(`${when} so far is dashed`);
+    // An earlier day is over; only its export stopped partway through.
+    const when = monthly ? 'this month so far'
+      : partial.date === today ? 'today so far'
+        : `${partial.label} up to the export`;
+    parts.push(`${when} is dashed`);
   }
 
   return parts.join(' · ');
@@ -526,7 +549,10 @@ export function buildSpec({ datasets: raw, settings, today }) {
   const metrics = datasets.map(ds => ds.metric);
   const units = datasets[0]?.units || '';
   const kind = chartKind({ chartType: settings.chartType });
-  for (const ds of datasets) ds.additive = isAdditive({ source: settings.source, metric: ds.metric });
+  for (const ds of datasets) {
+    ds.additive = isAdditive({ source: settings.source, metric: ds.metric });
+    ds.cutShort = cutShortByCollection({ source: settings.source, metric: ds.metric });
+  }
   // The chart as a whole counts as amounts (zero baseline, totals in the
   // subtitle) only when every series is one.
   const additive = datasets.length > 0 && datasets.every(ds => ds.additive);
@@ -557,8 +583,11 @@ export function buildSpec({ datasets: raw, settings, today }) {
 
   const title = settings.chartTitle ||
     (multi ? metrics.join(' vs ') : metrics[0] || 'Graph');
-  let subtitle = buildSubtitle({ additive, monthly, points, units, metrics: seriesNames, today, fmt, averageDays });
-  if (kind === 'bar') subtitle = subtitle.replace('so far is dashed', 'so far is faded');
+  let subtitle = buildSubtitle({
+    additive, monthly, points, units, metrics: seriesNames, today, fmt, averageDays,
+    collected: settings.collected || null
+  });
+  if (kind === 'bar') subtitle = subtitle.replace(' is dashed', ' is faded');
   if (dropped) subtitle += ` · ${dropped} reading${dropped === 1 ? '' : 's'} in other units left out`;
 
   // autosize "fit" makes this the size of the whole image; the plot area is

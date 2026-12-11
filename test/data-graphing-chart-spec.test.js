@@ -458,16 +458,38 @@ describe('buildSpec renders', () => {
 });
 
 describe('collection day in the spec', () => {
-  test('steps stop the day before the export; the subtitle says the data stopped', () => {
-    const rows = days('2026-11-10', 11, () => 8000).map(r => ({ ...r, units: 'count' }));
-    const spec = buildSpec({
-      datasets: [{ metric: 'Steps', units: 'count', rows }],
-      settings: { ...baseSettings, metrics: ['Steps'], collected: '2026-11-20' },
-      today: '2026-11-22'
-    });
-    const dates = spec.layer[0].data.values.map(v => v.date);
-    expect(dates[dates.length - 1]).toBe('2026-11-19');
-    expect(spec.title.subtitle).toContain('no data since Nov 19');
+  const series = (metric, from, n, value, units) =>
+    days(from, n, () => value).map(r => ({ ...r, units }));
+  const specFor = (metric, rows, collected, extra = {}) => buildSpec({
+    datasets: [{ metric, units: rows[0].units, rows }],
+    settings: { ...baseSettings, metrics: [metric], collected, ...extra },
+    today: '2026-11-22'
+  });
+  const lastDate = (spec) => spec.layer[0].data.values.map(v => v.date).pop();
+
+  test('steps stop the day before an export two days old, which the subtitle names', () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-10', 11, 8000, 'count'), '2026-11-20');
+    expect(lastDate(spec)).toBe('2026-11-19');
+    expect(spec.title.subtitle).toContain('last export Nov 20');
+  });
+
+  test("an export from yesterday is not late, though yesterday's steps aren't drawn", () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-10', 12, 8000, 'count'), '2026-11-21');
+    expect(lastDate(spec)).toBe('2026-11-20');
+    expect(spec.title.subtitle).not.toMatch(/no data since|last export/);
+  });
+
+  test("a night's sleep dated on the export day is whole and stays", () => {
+    const spec = specFor('Sleep', series('Sleep', '2026-11-10', 11, 7, 'hr'), '2026-11-20');
+    expect(lastDate(spec)).toBe('2026-11-20');
+  });
+
+  test('with include_current, an earlier export day is dashed, not "so far"', () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-10', 11, 8000, 'count'), '2026-11-20', { includeCurrent: true });
+    expect(spec.title.subtitle).toContain('Nov 20 up to the export is dashed');
+    expect(spec.title.subtitle).not.toContain('so far');
+    const bars = specFor('Steps', series('Steps', '2026-11-10', 11, 8000, 'count'), '2026-11-20', { includeCurrent: true, chartType: 'bar' });
+    expect(bars.title.subtitle).toContain('Nov 20 up to the export is faded');
   });
 });
 

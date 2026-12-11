@@ -24,10 +24,12 @@ sharp at any size. Set `image_format = "png"` for a raster image (drawn at 2x).
   graph ends yesterday or last month. Readings such as weight run through
   today. `include_current = true` draws the period under way too, as a
   dashed segment to a hollow point.
-- Health data comes from exports run by hand, each taken partway through its
-  newest day. Amounts such as steps end the day before that newest day, so
-  a mid-morning export never draws as a slump; readings such as weight keep
-  it.
+- Health data arrives in exports, and an export may stop partway through
+  its newest day. So amounts that build up through the day, such as steps,
+  end the day before the newest day in the health data, and a mid-morning
+  export never draws as a slump. Readings such as weight, and a night's
+  sleep (dated by the morning it ended), keep that day. The subtitle names
+  the last export once it is more than a day old.
 - The subtitle gives the latest value, the average or the totals, and says
   when data has stopped arriving.
 - A series is drawn in one unit, the unit of its latest row: kg and lb

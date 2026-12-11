@@ -43,9 +43,10 @@ const sources = {
       const dbName = this.resolveMetric(metric);
       return `SELECT date, value, units FROM health_metrics WHERE metric_name = '${dbName}' AND date >= DATE('now', '${dateModifier}') ORDER BY date ASC`;
     },
-    // Health data arrives in exports run by hand every few days, each taken
-    // partway through its newest day. That day, across every metric, is when
-    // the data was collected.
+    // Health data arrives in exports, and an export may stop partway through
+    // its newest day. That day, across every metric, is taken as the day the
+    // data was collected: if the export ran later, the cost is a day drawn
+    // one export late, never a partial day drawn as a whole one.
     collectedQuery: 'SELECT MAX(date) FROM health_metrics'
   },
 
