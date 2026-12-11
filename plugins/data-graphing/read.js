@@ -106,8 +106,14 @@ function queryMetric(metric) {
 function collectedDate() {
   const query = collectedDateQuery(settings.source);
   if (!query) return null;
-  const out = execSync(`sqlite3 "${PROJECT_ROOT}/.data/today.db" "${query}"`, { encoding: 'utf8' }).trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(out) ? out : null;
+  try {
+    const out = execSync(`sqlite3 "${PROJECT_ROOT}/.data/today.db" "${query}"`, { encoding: 'utf8' }).trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(out) ? out : null;
+  } catch (error) {
+    // Without it the chart still draws, ending its amounts before today.
+    console.error(`Warning: could not read when ${settings.source} data was collected: ${error.message}`);
+    return null;
+  }
 }
 
 /**

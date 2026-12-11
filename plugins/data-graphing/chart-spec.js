@@ -225,21 +225,23 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
   const currentStart = monthly ? `${currentPeriod}-01` : today;
   // The day an amount was still adding up when its data was collected:
   // today, or an earlier collection day.
-  const collectedDay = !monthly && collected && collected < today ? collected : currentStart;
-  const underwayOf = (ds) => (ds.cutShort === false ? currentStart : collectedDay);
+  const underway = !monthly && collected && collected < today ? collected : currentStart;
   // An amount for the day or month still under way isn't finished, so its
   // series ends at the last finished one unless include_current asks for
-  // it. A reading taken today is complete, so readings run through today.
-  const lastFor = (seriesAdditive, underway = currentStart) => {
-    if (!seriesAdditive) return currentStart;
+  // it. A reading taken today is complete, so readings run through today,
+  // and so does an amount that is whole once dated (`cutShort: false`, a
+  // night's sleep).
+  const additiveOf = (ds) => (ds.additive ?? additive);
+  const endsEarlyOf = (ds) => additiveOf(ds) && ds.cutShort !== false;
+  const lastFor = (endsEarly) => {
+    if (!endsEarly) return currentStart;
     return includeCurrent ? underway : previousPeriod(underway, monthly);
   };
   // The axis keeps its end at yesterday even when the data stops sooner, so
   // a late export shows as a gap.
   const axisLast = includeCurrent ? currentStart : previousPeriod(currentStart, monthly);
-  const additiveOf = (ds) => (ds.additive ?? additive);
   // The axis runs to the latest any series may reach.
-  const end = datasets.some(ds => !additiveOf(ds)) || includeCurrent || datasets.length === 0
+  const end = datasets.some(ds => !endsEarlyOf(ds)) || includeCurrent || datasets.length === 0
     ? currentStart
     : axisLast;
   const points = [];
@@ -257,8 +259,8 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
 
   for (const ds of datasets) {
     const seriesAdditive = additiveOf(ds);
-    const underway = underwayOf(ds);
-    const last = lastFor(seriesAdditive, underway);
+    const endsEarly = endsEarlyOf(ds);
+    const last = lastFor(endsEarly);
     let rows = ds.rows
       .filter(r => Number.isFinite(r.value))
       .map(r => ({ ...r, date: monthly && r.date.length === 7 ? `${r.date}-01` : r.date }))
@@ -279,7 +281,7 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
         label: monthly ? shortMonth(r.date) : shortDate(r.date),
         value: r.value,
         // The period still under way: an amount that is still adding up.
-        partial: seriesAdditive && (monthly ? r.date.slice(0, 7) === currentPeriod : r.date === underway)
+        partial: endsEarly && (monthly ? r.date.slice(0, 7) === currentPeriod : r.date === underway)
       };
       points.push(point);
     }
@@ -287,7 +289,7 @@ export function prepareData(datasets, { today, timePeriod, additive, averageDays
     if (!monthly && averageDays > 1 && rows.length >= averageDays + 3) {
       // Trailing mean over calendar days, not rows, so a gap in the data
       // doesn't stretch the window. A partial day stays out of it.
-      const whole = rows.filter(r => !(seriesAdditive && r.date === underway));
+      const whole = rows.filter(r => !(endsEarly && r.date === underway));
       const byPoint = points.filter(p => p.series === ds.metric && !p.partial);
       for (const p of byPoint) {
         const from = toIso(toUtc(p.date) - (averageDays - 1) * DAY_MS);
@@ -414,10 +416,12 @@ export function buildSubtitle({ additive, monthly, points, units, metrics, today
     }
   }
 
-  // Stale data should be visible at a glance, not only from the axis. A
-  // collection day after the last point drawn is when data last arrived:
-  // the day it was cut short on isn't drawn, but isn't late either.
-  const exported = !monthly && collected && collected > lastDate && collected <= today ? collected : null;
+  // Stale data should be visible at a glance, not only from the axis. When
+  // the last point drawn is the day before the collection day, that day was
+  // left out as cut short: data arrived then, and isn't late. Data that
+  // stops any earlier has really stopped, however fresh the export.
+  const exported = !monthly && collected && collected <= today &&
+    previousPeriod(collected, false) === lastDate ? collected : null;
   const staleDays = Math.round((toUtc(today) - toUtc(exported || lastDate)) / DAY_MS);
   if (!monthly && staleDays > 1) {
     parts.push(exported ? `last export ${shortDate(exported)}` : `no data since ${shortDate(lastDate)}`);

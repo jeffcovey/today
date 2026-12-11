@@ -484,6 +484,20 @@ describe('collection day in the spec', () => {
     expect(lastDate(spec)).toBe('2026-11-20');
   });
 
+  test('a series that stopped well before a fresh export is still called stale', () => {
+    const spec = specFor('Steps', series('Steps', '2026-11-01', 10, 8000, 'count'), '2026-11-21');
+    expect(spec.title.subtitle).toContain('no data since Nov 10');
+    const weight = specFor('Weight', series('Weight', '2026-11-01', 10, 80, 'kg'), '2026-11-21');
+    expect(weight.title.subtitle).toContain('no data since Nov 10');
+  });
+
+  test("last night's sleep stays when the export ran this morning", () => {
+    const spec = specFor('Sleep', series('Sleep', '2026-11-10', 13, 7, 'hr'), '2026-11-22');
+    expect(lastDate(spec)).toBe('2026-11-22');
+    const dashed = specFor('Sleep', series('Sleep', '2026-11-10', 13, 7, 'hr'), '2026-11-22', { includeCurrent: true });
+    expect(dashed.layer[0].data.values.some(v => v.partial)).toBe(false);
+  });
+
   test('with include_current, an earlier export day is dashed, not "so far"', () => {
     const spec = specFor('Steps', series('Steps', '2026-11-10', 11, 8000, 'count'), '2026-11-20', { includeCurrent: true });
     expect(spec.title.subtitle).toContain('Nov 20 up to the export is dashed');
