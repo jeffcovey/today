@@ -13,6 +13,8 @@ RUN apk add --no-cache \
     curl sqlite bash git openssh-client github-cli \
     # GNU grep: BusyBox grep lacks --exclude-dir (markdown-tasks finds task files with it)
     grep \
+    # Real Vim: BusyBox vi has no visual mode ("'V' is not implemented")
+    vim \
     # For the web console (/_console): mail (config in vault/today/neomuttrc,
     # HTML through lynx) and tmux
     neomutt lynx tmux \
@@ -57,7 +59,8 @@ RUN chmod +x ./bin/*
 RUN mkdir -p /app/config /app/notes
 
 # Set up environment
-ENV NODE_ENV=production
+ENV NODE_ENV=production \
+    EDITOR=vim
 
 # Configure git to trust the /app directory and set pull strategy
 RUN git config --global --add safe.directory /app && \
