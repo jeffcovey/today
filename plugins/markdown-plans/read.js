@@ -33,6 +33,7 @@ import { extractRoleSections, removeRoleBlocks } from './role-context.js';
 import { updateTomorrowPlan } from './plan-updates.js';
 import { getTimezone } from '../../src/config.js';
 import { getLocalDayUTCRange } from '../../src/date-utils.js';
+import { completedTasksQuery, completedTasksSection, formatPlanningSection, groundRules } from './planning-prompt.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -1323,9 +1324,11 @@ function getPlanningDataWithSchemas(targetDateStr, targetDayOfWeek) {
       continue;
     }
 
+    let readOk = false;
     try {
       const result = execSync(`sqlite3 -json "${dbPath}" "${query}"`, { encoding: 'utf8' });
       const rows = JSON.parse(result || '[]');
+      readOk = true;
 
       if (rows.length > 0) {
         sections.push({
@@ -1338,6 +1341,19 @@ function getPlanningDataWithSchemas(targetDateStr, targetDayOfWeek) {
       }
     } catch {
       // Table might not exist or query failed - skip
+    }
+
+    // Only alongside a successful open-task read: otherwise every finished
+    // goal would look like it had no open copy.
+    if (pluginType === 'tasks' && readOk) {
+      try {
+        const doneQuery = completedTasksQuery({ table: tableName, targetDate: targetDateStr });
+        const rows = JSON.parse(execSync(`sqlite3 -json "${dbPath}" "${doneQuery}"`, { encoding: 'utf8' }) || '[]');
+        const section = completedTasksSection(rows);
+        if (section) sections.push(section);
+      } catch {
+        // Table might not exist or query failed - skip
+      }
     }
   }
 
@@ -1404,50 +1420,6 @@ function getStageForDay(dayOfWeek) {
 }
 
 /**
- * Format planning data section for AI prompt
- */
-function formatPlanningSection(section) {
-  const lines = [`### ${section.name} (${section.count})`];
-
-  for (const row of section.data) {
-    if (section.type === 'events') {
-      // Treat as all-day when: no start_date, all_day flag set, or start_date is
-      // a bare date string (YYYY-MM-DD) with no time component — parsing those as
-      // Date objects yields UTC midnight, which renders as the previous evening in
-      // negative-offset timezones.
-      const isAllDay = !row.start_date || row.all_day || !row.start_date.includes('T');
-      const time = isAllDay
-        ? 'all-day'
-        : new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: userTimezone }).format(new Date(row.start_date));
-      const calendar = row.calendar_name ? ` [${row.calendar_name}]` : '';
-      lines.push(`- ${time}: ${row.title}${row.location ? ` @ ${row.location}` : ''}${calendar}`);
-    } else if (section.type === 'tasks') {
-      const due = row.due_date ? ` (due: ${row.due_date})` : '';
-      const priority = row.priority ? ` [${row.priority}]` : '';
-      // Extract stage from metadata if present
-      let stage = '';
-      if (row.metadata) {
-        try {
-          const meta = JSON.parse(row.metadata);
-          if (meta.stage) stage = ` ${meta.stage}`;
-        } catch { /* ignore */ }
-      }
-      lines.push(`- [ ] ${row.title}${priority}${due}${stage}`);
-    } else if (section.type === 'issues') {
-      const source = row.source ? row.source.split('/')[0] : 'unknown';
-      lines.push(`- [${source}] ${row.title}`);
-    } else if (section.type === 'habits') {
-      const category = row.category ? `[${row.category}] ` : '';
-      lines.push(`- ${category}${row.title}`);
-    } else {
-      lines.push(`- ${JSON.stringify(row)}`);
-    }
-  }
-
-  return lines.join('\n');
-}
-
-/**
  * Check if tomorrow's plan needs priorities filled
  */
 function needsPriorities(filePath) {
@@ -1486,7 +1458,7 @@ async function generateTomorrowSuggestions(tomorrowStr, planFilePath, onAiCall) 
   }
 
   // Format data sections
-  const dataSections = sections.map(formatPlanningSection);
+  const dataSections = sections.map(section => formatPlanningSection(section, userTimezone));
 
   // Format context sections
   const contextParts = contextSections.map(cs => cs.content).filter(Boolean);
@@ -1519,6 +1491,8 @@ Based on the day's stage, current context (weather, etc.), and the data above, g
    - Open issues that need attention
    - Tasks that match the day's stage (${stageInfo.name})
    - Weather conditions that might affect plans
+
+${groundRules({ planDate: tomorrowStr, stageInfo })}
 
    Use Obsidian Tasks format with stage tags and created date:
    "- [ ] Task description ➕ ${tomorrowStr} ${stageInfo.tag}"

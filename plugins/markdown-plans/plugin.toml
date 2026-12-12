@@ -9,7 +9,9 @@ as context for AI assistants to align daily work with long-term goals.
 When run, this plugin:
 1. Creates today's and tomorrow's daily plan files from templates
 2. Generates daily summaries for past days using AI
-3. Suggests focus and priorities for tomorrow based on open tasks/events
+3. Suggests focus and priorities for tomorrow based on open tasks/events,
+   recently completed tasks (so finished goals are not suggested again) and
+   the day's stage
 4. Generates AI themes and goals for current/future plans missing them
 5. Generates AI summaries for past weekly/monthly/quarterly plans missing them
 6. Updates future plan files with scheduled projects

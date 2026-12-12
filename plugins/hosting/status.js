@@ -67,3 +67,35 @@ export function decide(edge, lastKey) {
   if (lastKey === undefined) return { write: false, record: true };
   return { write: true, record: true };
 }
+
+/**
+ * Bookings as local dates, each labeled relative to today, for the context
+ * an AI reads. Stays that ended before today are dropped. Dates stay as
+ * YYYY-MM-DD strings: parsing a bare date with new Date() gives UTC midnight,
+ * which reads as the day before anywhere west of Greenwich.
+ * @returns {{start: string, end: string, title: string, when: string}[]}
+ */
+export function describeStays(events, { today, timezone }) {
+  return events
+    .map(e => ({
+      ...e,
+      start: localDate(e.start, timezone, e.start_timezone),
+      end: localDate(e.end, timezone, e.end_timezone),
+    }))
+    .filter(b => b.end >= today)
+    .sort((a, b) => a.start.localeCompare(b.start))
+    .map(b => {
+      let when;
+      if (b.end === today) when = 'checks out today';
+      else if (b.start === today) when = 'arrives today';
+      else if (b.start < today) when = `staying, checks out ${b.end}`;
+      else when = 'upcoming';
+      return { ...b, when };
+    });
+}
+
+/** One context line for a stay from describeStays. */
+export function formatStayLine(stay) {
+  const link = stay.reservationUrl ? ` (${stay.reservationUrl})` : '';
+  return `${stay.start} → ${stay.end}: ${stay.title}, ${stay.when}${link}`;
+}
