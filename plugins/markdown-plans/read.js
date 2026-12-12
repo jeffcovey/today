@@ -1339,6 +1339,25 @@ function getPlanningDataWithSchemas(targetDateStr, targetDayOfWeek) {
     } catch {
       // Table might not exist or query failed - skip
     }
+
+    if (pluginType === 'tasks') {
+      // Recently finished tasks, so a goal that is already done (e.g. a bill
+      // put on autopay) is not suggested again from a higher-level plan.
+      const doneQuery = `SELECT ${columns.join(', ')} FROM ${tableName} WHERE status = 'completed' AND date(completed_at) >= date('${targetDateStr}', '-14 days') ORDER BY completed_at DESC LIMIT 30`;
+      try {
+        const rows = JSON.parse(execSync(`sqlite3 -json "${dbPath}" "${doneQuery}"`, { encoding: 'utf8' }) || '[]');
+        if (rows.length > 0) {
+          sections.push({
+            type: 'tasks-completed',
+            name: 'Recently Completed Tasks (already done; do not suggest them again)',
+            count: rows.length,
+            data: rows,
+          });
+        }
+      } catch {
+        // skip
+      }
+    }
   }
 
   // Run context plugins (weather, stages, vault-changes)
@@ -1433,6 +1452,9 @@ function formatPlanningSection(section) {
         } catch { /* ignore */ }
       }
       lines.push(`- [ ] ${row.title}${priority}${due}${stage}`);
+    } else if (section.type === 'tasks-completed') {
+      const done = row.completed_at ? ` (done ${String(row.completed_at).slice(0, 10)})` : '';
+      lines.push(`- [x] ${row.title}${done}`);
     } else if (section.type === 'issues') {
       const source = row.source ? row.source.split('/')[0] : 'unknown';
       lines.push(`- [${source}] ${row.title}`);
@@ -1519,6 +1541,11 @@ Based on the day's stage, current context (weather, etc.), and the data above, g
    - Open issues that need attention
    - Tasks that match the day's stage (${stageInfo.name})
    - Weather conditions that might affect plans
+
+   Ground rules:
+   - State only facts that appear in the data above. Don't infer a room's condition, a guest's movements or a deadline that the data doesn't state.
+   - Room bookings run from the guest's arrival date to their checkout date. Use the hosting context's "arrives today" and "checks out today" labels; don't guess from a calendar event's title.
+   - Weekly, monthly and quarterly goals are not tasks. Before suggesting one, find its task above: if it's under Recently Completed Tasks, it's done; if its stage tag isn't ${stageInfo.tag}, leave it for a day of that stage unless it's due by ${tomorrowStr}.
 
    Use Obsidian Tasks format with stage tags and created date:
    "- [ ] Task description ➕ ${tomorrowStr} ${stageInfo.tag}"

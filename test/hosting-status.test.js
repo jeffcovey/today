@@ -1,4 +1,4 @@
-import { currentEdge, decide, localDate, localNow, occupancyDateBounds } from '../plugins/hosting/status.js';
+import { currentEdge, decide, describeStays, localDate, localNow, occupancyDateBounds } from '../plugins/hosting/status.js';
 
 const tz = 'America/New_York';
 const times = { checkinTime: '15:00', checkoutTime: '12:00', timezone: tz };
@@ -80,5 +80,30 @@ describe('decide', () => {
 
   test('no edge after initialization does not change state', () => {
     expect(decide(null, null)).toEqual({ write: false, record: false });
+  });
+});
+
+describe('describeStays', () => {
+  const events = [
+    { start: '2026-12-10', end: '2026-12-11', title: 'Gone' },
+    { start: '2026-12-12', end: '2026-12-13', title: 'Arriving' },
+    { start: '2026-12-11', end: '2026-12-12', title: 'Leaving' },
+    { start: '2026-12-09', end: '2026-12-14', title: 'Staying' },
+    { start: '2026-12-21', end: '2026-12-28', title: 'Later' },
+  ];
+
+  test('keeps bare dates as written, not shifted by the time zone', () => {
+    const stays = describeStays(events, { today: '2026-12-12', timezone: tz });
+    expect(stays.find(s => s.title === 'Arriving')).toMatchObject({ start: '2026-12-12', end: '2026-12-13' });
+  });
+
+  test('labels each stay relative to today and drops ended stays', () => {
+    const stays = describeStays(events, { today: '2026-12-12', timezone: tz });
+    expect(stays.map(s => [s.title, s.when])).toEqual([
+      ['Staying', 'staying, checks out 2026-12-14'],
+      ['Leaving', 'checks out today'],
+      ['Arriving', 'arrives today'],
+      ['Later', 'upcoming'],
+    ]);
   });
 });
