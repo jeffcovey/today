@@ -102,10 +102,10 @@ describe('describeStays', () => {
     const stays = describeStays(events, { today: '2026-12-12', timezone: tz });
     expect(stays.map(s => [s.title, s.when])).toEqual([
       ['Staying', 'staying, checks out 2026-12-14'],
-      ['Gone', 'ended yesterday'],
       ['Leaving', 'checks out today'],
       ['Arriving', 'arrives today'],
       ['Later', 'upcoming'],
+      ['Gone', 'ended yesterday'],
     ]);
   });
 
