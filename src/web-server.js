@@ -103,6 +103,7 @@ import { readTasks, withLazyTasks } from './dataview-tasks.js';
 import { isPostponable, postponeTaskLine } from './task-postpone.js';
 import { injectRoleReplyForms, saveRoleReply, ROLE_REPLY_ENDPOINT } from '../plugins/roles/web-reply.js';
 import { roleBlocksToCards } from '../plugins/roles/web-cards.js';
+import { collapseCompletedToday } from './completed-today.js';
 import { CANCELLED_CHECKBOX_ATTRS, enableTaskCheckboxes, isCancelledTaskLine, markTaskListItems } from './task-checkboxes.js';
 import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
@@ -5074,6 +5075,9 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   // Role-agent sections (in daily plans; older diaries) render as cards (plugins/roles/web-cards.js)
   content = roleBlocksToCards(content);
 
+  // A daily plan's Completed Today list folds into one line with its count
+  content = collapseCompletedToday(content);
+
   // Don't process collapsible sections here - we'll do it after markdown rendering
 
   const lines = content.split('\n');
@@ -5171,8 +5175,18 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
       const openAttr = isCollapsed ? '' : ' open';
       const calloutTitle = title.trim() || calloutType.charAt(0).toUpperCase() + calloutType.slice(1);
 
+      // A folded list says how many tasks it hides. CSS draws the count from
+      // the attribute, so the summary's text (which keys its open/closed
+      // state across refreshes) stays the same as the count changes. A
+      // deferred list's count is filled in when it loads (updateTaskCount).
+      let countAttr = '';
+      if (isCollapsed) {
+        const count = options.deferBlocks ? '' : String((tasksResultHtml.match(/<li\b/g) || []).length);
+        countAttr = ` data-task-count="${count}"`;
+      }
+
       const replacement = `<details${openAttr} class="task-section callout-${calloutType}">
-<summary>${calloutTitle}</summary>
+<summary${countAttr}>${calloutTitle}</summary>
 <div class="section-content">
 ${tasksResultHtml}
 ${additionalContent.trim()}
@@ -5920,6 +5934,7 @@ ${cleanContent}
               // A redirect means the session expired and we got the login page
               if (response.redirected) { location.reload(); return; }
               block.innerHTML = await response.text();
+              updateTaskCount(block);
               restoreDeferredDetailsState(block, deferredDetailsState.get(key));
             } catch (error) {
               console.error('Error loading deferred block:', error);

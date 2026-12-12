@@ -14,14 +14,16 @@ const {
   restoreDetailsState,
   deferredBlocksByKey,
   captureDeferredDetailsState,
-  restoreDeferredDetailsState
+  restoreDeferredDetailsState,
+  updateTaskCount
 } = new Function(
   `${helperSource}; return {
     captureDetailsState,
     restoreDetailsState,
     deferredBlocksByKey,
     captureDeferredDetailsState,
-    restoreDeferredDetailsState
+    restoreDeferredDetailsState,
+    updateTaskCount
   };`
 )();
 
@@ -78,10 +80,11 @@ function makeDeferredLoader(fetch) {
     'fetch',
     'restoreDeferredDetailsState',
     'deferredBlocksByKey',
+    'updateTaskCount',
     'console',
     'location',
     `${loaderSource}; return loadDeferredBlocks;`
-  )(fetch, restoreDeferredDetailsState, deferredBlocksByKey, console, {});
+  )(fetch, restoreDeferredDetailsState, deferredBlocksByKey, updateTaskCount, console, {});
 }
 
 describe('callout state across a content refresh', () => {

@@ -425,6 +425,13 @@ details.task-section summary::-webkit-details-marker {
   margin-right: 0.5rem;
 }
 
+/* How many tasks a folded callout hides; empty until a deferred list loads */
+details.task-section > summary[data-task-count]:not([data-task-count=""])::after {
+  content: " (" attr(data-task-count) ")";
+  color: var(--today-muted-text, inherit);
+  font-weight: normal;
+}
+
 /* Role-agent sections in a diary, laid out as cards (plugins/roles/web-cards.js) */
 .role-staff-head {
   display: flex;
