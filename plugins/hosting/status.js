@@ -93,3 +93,9 @@ export function describeStays(events, { today, timezone }) {
       return { ...b, when };
     });
 }
+
+/** One context line for a stay from describeStays. */
+export function formatStayLine(stay) {
+  const link = stay.reservationUrl ? ` (${stay.reservationUrl})` : '';
+  return `${stay.start} → ${stay.end}: ${stay.title}, ${stay.when}${link}`;
+}

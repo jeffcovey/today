@@ -17,7 +17,7 @@ import http from 'http';
 import Database from 'better-sqlite3';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { getConfiguredTimezone } from '../../src/date-utils.js';
-import { currentEdge, decide, describeStays, localNow, occupancyDateBounds } from './status.js';
+import { currentEdge, decide, describeStays, formatStayLine, localNow, occupancyDateBounds } from './status.js';
 
 // Get plugin configuration from environment
 const configStr = process.env.PLUGIN_CONFIG || '{}';
@@ -568,8 +568,7 @@ function formatPropertyContext(property) {
     if (property.calendar_events && property.calendar_events.length > 0) {
       lines.push(`- Bookings (guest arrives on the first date, checks out on the second): ${property.calendar_events.length}`);
       for (const event of property.calendar_events.slice(0, 3)) {
-        const link = event.reservationUrl ? ` (${event.reservationUrl})` : '';
-        lines.push(`  • ${event.start} → ${event.end}: ${event.title}, ${event.when}${link}`);
+        lines.push(`  • ${formatStayLine(event)}`);
       }
       if (property.calendar_events.length > 3) {
         lines.push(`  • ... and ${property.calendar_events.length - 3} more`);
