@@ -103,6 +103,7 @@ import { readTasks, withLazyTasks } from './dataview-tasks.js';
 import { isPostponable, postponeTaskLine } from './task-postpone.js';
 import { injectRoleReplyForms, saveRoleReply, ROLE_REPLY_ENDPOINT } from '../plugins/roles/web-reply.js';
 import { roleBlocksToCards } from '../plugins/roles/web-cards.js';
+import { collapseCompletedToday, taskCountAttr } from './completed-today.js';
 import { CANCELLED_CHECKBOX_ATTRS, enableTaskCheckboxes, isCancelledTaskLine, markTaskListItems } from './task-checkboxes.js';
 import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
@@ -4985,6 +4986,11 @@ function renderTasksQueryListHtml(queryResult, { embed = false } = {}) {
   return tasksHtml;
 }
 
+// The source of a rendered code block, from marked's escaped <code> text
+function decodeCodeText(text) {
+  return text.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&#x27;/g, "'");
+}
+
 async function renderTasksQueryResult(query, urlPath, { embed = false } = {}) {
   const queryResult = await executeTasksQuery(query, buildTasksQueryContext(urlPath));
   // Query results are inserted after the page-wide emoji conversion has run.
@@ -5074,6 +5080,10 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   // Role-agent sections (in daily plans; older diaries) render as cards (plugins/roles/web-cards.js)
   content = roleBlocksToCards(content);
 
+  // A daily plan's Completed Today list folds into one line with its count,
+  // except on an embed: the TRMNL display can't open a fold
+  if (!options.embed) content = collapseCompletedToday(content);
+
   // Don't process collapsible sections here - we'll do it after markdown rendering
 
   const lines = content.split('\n');
@@ -5151,7 +5161,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
         type: match[1],
         modifier: match[2],
         title: match[3],
-        query: match[4],
+        query: decodeCodeText(match[4]),
         additionalContent: match[5]
       });
     }
@@ -5162,7 +5172,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
 
       // Execute the tasks query, or leave a placeholder the browser fills in
       const tasksResultHtml = options.deferBlocks
-        ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime))
+        ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime), { countsTasks: true })
         : await renderTasksQueryResult(query, urlPath, { embed: options.embed });
 
       // Build the callout HTML
@@ -5171,8 +5181,11 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
       const openAttr = isCollapsed ? '' : ' open';
       const calloutTitle = title.trim() || calloutType.charAt(0).toUpperCase() + calloutType.slice(1);
 
+      // A folded list says how many tasks it hides
+      const countAttr = taskCountAttr({ collapsed: isCollapsed, deferred: options.deferBlocks, resultHtml: tasksResultHtml });
+
       const replacement = `<details${openAttr} class="task-section callout-${calloutType}">
-<summary>${calloutTitle}</summary>
+<summary${countAttr}>${calloutTitle}</summary>
 <div class="section-content">
 ${tasksResultHtml}
 ${additionalContent.trim()}
@@ -5215,7 +5228,7 @@ ${cleanContent}
     while ((match = tasksCodeBlockRegex.exec(htmlContent)) !== null) {
       matches.push({
         fullMatch: match[0],
-        query: match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&#x27;/g, "'")
+        query: decodeCodeText(match[1])
       });
     }
 
@@ -5920,6 +5933,8 @@ ${cleanContent}
               // A redirect means the session expired and we got the login page
               if (response.redirected) { location.reload(); return; }
               block.innerHTML = await response.text();
+              // An error or reload notice is not an empty list
+              if (response.ok) updateTaskCount(block);
               restoreDeferredDetailsState(block, deferredDetailsState.get(key));
             } catch (error) {
               console.error('Error loading deferred block:', error);
