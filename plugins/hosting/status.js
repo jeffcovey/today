@@ -71,8 +71,8 @@ export function decide(edge, lastKey) {
 /**
  * Calendar entries as local dates, each labeled relative to today, for the
  * context an AI reads. An entry that ended yesterday is kept, as "ended
- * yesterday", after the rest, so a room left after a stay is visible without
- * crowding out today's entries; older ones are dropped.
+ * yesterday", after current and today's entries but before upcoming ones, so a
+ * room left after a stay stays visible; older ones are dropped.
  * Given the local time and the check-in and checkout times, today's edges say
  * "arrived" or "checked out" once those times pass, as currentEdge does.
  * Dates stay as YYYY-MM-DD strings: parsing a bare date with new Date() gives
@@ -85,6 +85,7 @@ export function describeStays(events, { today, timezone, time, checkinTime, chec
     if (edgeTime === undefined) return `${future} today`;
     return time !== undefined && time >= edgeTime ? `${past} today (at ${edgeTime})` : `${future} today at ${edgeTime}`;
   };
+  const rank = b => (b.end === yesterday ? 1 : b.start <= today ? 0 : 2);
   return events
     .map(e => ({
       ...e,
@@ -92,8 +93,9 @@ export function describeStays(events, { today, timezone, time, checkinTime, chec
       end: localDate(e.end, timezone, e.end_timezone),
     }))
     .filter(b => b.end >= yesterday)
-    // Ended entries go last, so the context's first lines hold today's.
-    .sort((a, b) => (a.end === yesterday) - (b.end === yesterday) || a.start.localeCompare(b.start))
+    // Current and today's entries first, then yesterday's, then upcoming ones,
+    // so the context's first lines show what the rooms need now.
+    .sort((a, b) => rank(a) - rank(b) || a.start.localeCompare(b.start))
     .map(b => {
       let when;
       if (b.end === yesterday) when = 'ended yesterday';

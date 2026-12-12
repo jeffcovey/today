@@ -104,9 +104,19 @@ describe('describeStays', () => {
       ['Staying', 'staying, checks out 2026-12-14'],
       ['Leaving', 'checks out today'],
       ['Arriving', 'arrives today'],
-      ['Later', 'upcoming'],
       ['Gone', 'ended yesterday'],
+      ['Later', 'upcoming'],
     ]);
+  });
+
+  test("yesterday's entry comes before upcoming ones, so it stays in the first lines", () => {
+    const stays = describeStays([
+      { start: '2026-12-22', end: '2026-12-24', title: 'U3' },
+      { start: '2026-12-14', end: '2026-12-16', title: 'U1' },
+      { start: '2026-12-09', end: '2026-12-11', title: 'Gone' },
+      { start: '2026-12-18', end: '2026-12-20', title: 'U2' },
+    ], { today: '2026-12-12', timezone: tz });
+    expect(stays.slice(0, 3).map(s => s.title)).toEqual(['Gone', 'U1', 'U2']);
   });
 
   test("today's edges say they have passed once the local time reaches them", () => {
