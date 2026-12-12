@@ -22,10 +22,13 @@ RUN apk add --no-cache \
     libgcc libstdc++ ripgrep \
     cairo-dev pango-dev jpeg-dev giflib-dev librsvg-dev
 
-# Vim as EDITOR for interactive shells only (login shells read /etc/profile.d,
-# other bash shells /etc/bash). Unattended jobs keep EDITOR unset, so a git
-# command that wants a message fails at once instead of waiting on Vim.
-RUN printf '%s\n' 'case $- in *i*) export EDITOR=vim ;; esac' > /etc/profile.d/editor.sh \
+# vi is BusyBox's until linked to Vim; git and the configure screens fall back
+# to vi when no editor is set. EDITOR=vim is set for interactive shells only
+# (login shells read /etc/profile.d, other bash shells /etc/bash), so jobs with
+# no terminal (TERM unset or dumb) keep it unset and git fails at once there
+# instead of waiting on an editor.
+RUN ln -sf vim /usr/bin/vi \
+    && printf '%s\n' 'case $- in *i*) export EDITOR=vim ;; esac' > /etc/profile.d/editor.sh \
     && ln -s /etc/profile.d/editor.sh /etc/bash/editor.sh
 
 # Claude Code CLI, for bin/today (the roles plugin's runs, and the web console).

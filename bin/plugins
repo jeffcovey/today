@@ -51,7 +51,7 @@ const CONFIG_PATH = getConfigPath();
  * Get the user's preferred editor
  */
 function getEditor() {
-  return process.env.VISUAL || process.env.EDITOR || 'nano';
+  return process.env.VISUAL || process.env.EDITOR || 'vi';
 }
 
 /**

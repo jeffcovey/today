@@ -48,7 +48,7 @@ const ENV_PATH = path.join(projectRoot, '.env');
 // ============================================================================
 
 function getEditor() {
-  return process.env.VISUAL || process.env.EDITOR || 'nano';
+  return process.env.VISUAL || process.env.EDITOR || 'vi';
 }
 
 function editInEditor(currentText, filename = 'edit.txt') {

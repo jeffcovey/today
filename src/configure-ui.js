@@ -92,7 +92,7 @@ function setEnvVar(key, value) {
  * Editor helper for multi-line fields
  */
 function getEditor() {
-  return process.env.VISUAL || process.env.EDITOR || 'nano';
+  return process.env.VISUAL || process.env.EDITOR || 'vi';
 }
 
 function editInEditor(currentText, filename = 'edit.txt') {
