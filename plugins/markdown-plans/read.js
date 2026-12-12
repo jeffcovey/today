@@ -1347,7 +1347,7 @@ function getPlanningDataWithSchemas(targetDateStr, targetDayOfWeek) {
     // goal would look like it had no open copy.
     if (pluginType === 'tasks' && readOk) {
       try {
-        const doneQuery = completedTasksQuery({ table: tableName, columns, targetDate: targetDateStr });
+        const doneQuery = completedTasksQuery({ table: tableName, targetDate: targetDateStr });
         const rows = JSON.parse(execSync(`sqlite3 -json "${dbPath}" "${doneQuery}"`, { encoding: 'utf8' }) || '[]');
         const section = completedTasksSection(rows);
         if (section) sections.push(section);

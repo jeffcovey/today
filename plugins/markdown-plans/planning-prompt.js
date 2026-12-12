@@ -12,16 +12,18 @@ export function stageTag(stage) {
 }
 
 /**
- * Tasks completed in the last COMPLETED_DAYS days that have no open copy
- * anywhere, newest first. A recurring task's finished copies are left out
- * while its next copy is open, so a still-open goal never looks done.
+ * One row per task title completed in the last COMPLETED_DAYS days: its
+ * latest completion, and whether an open copy exists (a recurring task's
+ * next one) with that copy's earliest due date. Newest first, ties by title.
  */
-export function completedTasksQuery({ table, columns, targetDate, days = COMPLETED_DAYS, limit = COMPLETED_LIMIT }) {
-  const cols = columns.map(c => `t.${c}`).join(', ');
-  return `SELECT ${cols} FROM ${table} t WHERE t.status = 'completed'`
+export function completedTasksQuery({ table, targetDate, days = COMPLETED_DAYS, limit = COMPLETED_LIMIT }) {
+  const open = `FROM ${table} o WHERE o.status != 'completed' AND o.title = t.title`;
+  return `SELECT t.title AS title, MAX(t.completed_at) AS completed_at,`
+    + ` (SELECT COUNT(*) ${open}) AS open_copies,`
+    + ` (SELECT MIN(o.due_date) ${open}) AS next_due`
+    + ` FROM ${table} t WHERE t.status = 'completed'`
     + ` AND date(t.completed_at) >= date('${targetDate}', '-${days} days')`
-    + ` AND NOT EXISTS (SELECT 1 FROM ${table} o WHERE o.status != 'completed' AND o.title = t.title)`
-    + ` ORDER BY t.completed_at DESC, t.title LIMIT ${limit}`;
+    + ` GROUP BY t.title ORDER BY MAX(t.completed_at) DESC, t.title LIMIT ${limit}`;
 }
 
 /** The prompt section for completed tasks, or null when there are none. */
@@ -30,7 +32,7 @@ export function completedTasksSection(rows, { days = COMPLETED_DAYS, limit = COM
   const partial = rows.length >= limit ? `; only the latest ${limit} are shown` : '';
   return {
     type: 'tasks-completed',
-    name: `Recently Completed Tasks (last ${days} days, none with an open copy${partial})`,
+    name: `Recently Completed Tasks (last ${days} days${partial})`,
     count: rows.length,
     data: rows,
   };
@@ -38,8 +40,11 @@ export function completedTasksSection(rows, { days = COMPLETED_DAYS, limit = COM
 
 /** One line for a recently completed task. */
 export function formatCompletedTask(row) {
-  const done = row.completed_at ? ` (done ${String(row.completed_at).slice(0, 10)})` : '';
-  return `- [x] ${row.title}${done}`;
+  const notes = [];
+  if (row.completed_at) notes.push(`done ${String(row.completed_at).slice(0, 10)}`);
+  if (row.next_due) notes.push(`next copy due ${row.next_due}`);
+  else if (row.open_copies > 0) notes.push('an open copy has no due date');
+  return `- [x] ${row.title}${notes.length ? ` (${notes.join('; ')})` : ''}`;
 }
 
 /**
@@ -94,7 +99,7 @@ export function groundRules({ planDate, stageInfo }) {
    - State only facts that appear in the data above. Don't infer a room's condition, a guest's movements or a deadline that the data doesn't state.
    - Decide who arrives at or leaves a rented room on ${planDate} from the booking's arrival and checkout dates, compared with ${planDate}, not from a calendar event's title. Any "today" in the context means the day it was generated, not ${planDate}.
    - Weekly, monthly and quarterly goals are not tasks. Before suggesting one, look for its task in the lists above:
-     - If it's under Recently Completed Tasks, it's done (tasks with an open copy are left out of that list): don't suggest it.
+     - If it's under Recently Completed Tasks, it's done for now: don't suggest it. If a next copy is due after ${planDate}, it isn't due yet; if that copy is due by ${planDate}, it's in the open list, so treat it as an open task.
      - If its open task has a stage tag other than ${stageInfo.tag}, leave it for a day of that stage. The only exception is a deadline on ${planDate} that would be missed by waiting; an overdue task can wait for its stage. A task with no stage tag can go on any day.
      - If neither list has a matching task, you can't tell whether it's done. Suggest it only if it fits a ${stageInfo.name} day, and phrase it as checking on the goal, not as doing it.`;
 }
