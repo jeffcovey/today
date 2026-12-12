@@ -85,6 +85,7 @@ describe('decide', () => {
 
 describe('describeStays', () => {
   const events = [
+    { start: '2026-12-08', end: '2026-12-10', title: 'Long gone' },
     { start: '2026-12-10', end: '2026-12-11', title: 'Gone' },
     { start: '2026-12-12', end: '2026-12-13', title: 'Arriving' },
     { start: '2026-12-11', end: '2026-12-12', title: 'Leaving' },
@@ -97,14 +98,24 @@ describe('describeStays', () => {
     expect(stays.find(s => s.title === 'Arriving')).toMatchObject({ start: '2026-12-12', end: '2026-12-13' });
   });
 
-  test('labels each stay relative to today and drops ended stays', () => {
+  test('labels each stay relative to today, keeps yesterday\'s checkout and drops older ones', () => {
     const stays = describeStays(events, { today: '2026-12-12', timezone: tz });
     expect(stays.map(s => [s.title, s.when])).toEqual([
       ['Staying', 'staying, checks out 2026-12-14'],
+      ['Gone', 'ended yesterday'],
       ['Leaving', 'checks out today'],
       ['Arriving', 'arrives today'],
       ['Later', 'upcoming'],
     ]);
+  });
+
+  test("today's edges say they have passed once the local time reaches them", () => {
+    const opts = { today: '2026-12-12', timezone: tz, checkinTime: '15:00', checkoutTime: '11:00' };
+    const label = (time, title) => describeStays(events, { ...opts, time }).find(s => s.title === title).when;
+    expect(label('10:59', 'Leaving')).toBe('checks out today at 11:00');
+    expect(label('11:00', 'Leaving')).toBe('checked out today (at 11:00)');
+    expect(label('14:59', 'Arriving')).toBe('arrives today at 15:00');
+    expect(label('15:00', 'Arriving')).toBe('arrived today (at 15:00)');
   });
 
   test('timed bookings take their local date, not their UTC date', () => {

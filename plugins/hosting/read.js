@@ -530,7 +530,7 @@ async function processProperty() {
     primary_url: config.primary_url || null,
     additional_urls: config.additional_urls || [],
     calendar_source: config.calendar_source || null,
-    calendar_events: describeStays(calendarEvents, { today: now.today, timezone }),
+    calendar_events: describeStays(calendarEvents, { ...now, checkinTime, checkoutTime, timezone }),
     calendar_validation: calendarValidation,
     recent_emails: recentEmails
   };
@@ -566,7 +566,7 @@ function formatPropertyContext(property) {
     }
 
     if (property.calendar_events && property.calendar_events.length > 0) {
-      lines.push(`- Bookings (guest arrives on the first date, checks out on the second): ${property.calendar_events.length}`);
+      lines.push(`- Calendar entries (bookings, and any blocks; a guest arrives on the first date and checks out on the second): ${property.calendar_events.length}`);
       for (const event of property.calendar_events.slice(0, 3)) {
         lines.push(`  • ${formatStayLine(event)}`);
       }

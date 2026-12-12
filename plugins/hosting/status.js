@@ -69,25 +69,34 @@ export function decide(edge, lastKey) {
 }
 
 /**
- * Bookings as local dates, each labeled relative to today, for the context
- * an AI reads. Stays that ended before today are dropped. Dates stay as
- * YYYY-MM-DD strings: parsing a bare date with new Date() gives UTC midnight,
- * which reads as the day before anywhere west of Greenwich.
+ * Calendar entries as local dates, each labeled relative to today, for the
+ * context an AI reads. An entry that ended yesterday is kept, as "ended
+ * yesterday", so a room left after a stay is visible; older ones are dropped.
+ * Given the local time and the check-in and checkout times, today's edges say
+ * "arrived" or "checked out" once those times pass, as currentEdge does.
+ * Dates stay as YYYY-MM-DD strings: parsing a bare date with new Date() gives
+ * UTC midnight, which reads as the day before anywhere west of Greenwich.
  * @returns {{start: string, end: string, title: string, when: string}[]}
  */
-export function describeStays(events, { today, timezone }) {
+export function describeStays(events, { today, timezone, time, checkinTime, checkoutTime }) {
+  const { earliestEnd: yesterday } = occupancyDateBounds(today);
+  const edgeLabel = (future, past, edgeTime) => {
+    if (edgeTime === undefined) return `${future} today`;
+    return time !== undefined && time >= edgeTime ? `${past} today (at ${edgeTime})` : `${future} today at ${edgeTime}`;
+  };
   return events
     .map(e => ({
       ...e,
       start: localDate(e.start, timezone, e.start_timezone),
       end: localDate(e.end, timezone, e.end_timezone),
     }))
-    .filter(b => b.end >= today)
+    .filter(b => b.end >= yesterday)
     .sort((a, b) => a.start.localeCompare(b.start))
     .map(b => {
       let when;
-      if (b.end === today) when = 'checks out today';
-      else if (b.start === today) when = 'arrives today';
+      if (b.end === yesterday) when = 'ended yesterday';
+      else if (b.end === today) when = edgeLabel('checks out', 'checked out', checkoutTime);
+      else if (b.start === today) when = edgeLabel('arrives', 'arrived', checkinTime);
       else if (b.start < today) when = `staying, checks out ${b.end}`;
       else when = 'upcoming';
       return { ...b, when };
