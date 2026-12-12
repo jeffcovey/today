@@ -33,6 +33,7 @@ import { extractRoleSections, removeRoleBlocks } from './role-context.js';
 import { updateTomorrowPlan } from './plan-updates.js';
 import { getTimezone } from '../../src/config.js';
 import { getLocalDayUTCRange } from '../../src/date-utils.js';
+import { formatCompletedTask, groundRules, stageTag } from './planning-prompt.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -1339,6 +1340,25 @@ function getPlanningDataWithSchemas(targetDateStr, targetDayOfWeek) {
     } catch {
       // Table might not exist or query failed - skip
     }
+
+    if (pluginType === 'tasks') {
+      // Recently finished tasks, so a goal that is already done is not
+      // suggested again from a higher-level plan.
+      const doneQuery = `SELECT ${columns.join(', ')} FROM ${tableName} WHERE status = 'completed' AND date(completed_at) >= date('${targetDateStr}', '-14 days') ORDER BY completed_at DESC LIMIT 30`;
+      try {
+        const rows = JSON.parse(execSync(`sqlite3 -json "${dbPath}" "${doneQuery}"`, { encoding: 'utf8' }) || '[]');
+        if (rows.length > 0) {
+          sections.push({
+            type: 'tasks-completed',
+            name: 'Recently Completed Tasks',
+            count: rows.length,
+            data: rows,
+          });
+        }
+      } catch {
+        // skip
+      }
+    }
   }
 
   // Run context plugins (weather, stages, vault-changes)
@@ -1429,10 +1449,13 @@ function formatPlanningSection(section) {
       if (row.metadata) {
         try {
           const meta = JSON.parse(row.metadata);
-          if (meta.stage) stage = ` ${meta.stage}`;
+          // Same form as the day's stage tag, so the prompt can compare them.
+          if (meta.stage) stage = ` ${stageTag(meta.stage)}`;
         } catch { /* ignore */ }
       }
       lines.push(`- [ ] ${row.title}${priority}${due}${stage}`);
+    } else if (section.type === 'tasks-completed') {
+      lines.push(formatCompletedTask(row));
     } else if (section.type === 'issues') {
       const source = row.source ? row.source.split('/')[0] : 'unknown';
       lines.push(`- [${source}] ${row.title}`);
@@ -1519,6 +1542,8 @@ Based on the day's stage, current context (weather, etc.), and the data above, g
    - Open issues that need attention
    - Tasks that match the day's stage (${stageInfo.name})
    - Weather conditions that might affect plans
+
+${groundRules({ planDate: tomorrowStr, stageInfo })}
 
    Use Obsidian Tasks format with stage tags and created date:
    "- [ ] Task description ➕ ${tomorrowStr} ${stageInfo.tag}"
