@@ -1259,6 +1259,8 @@ function restoreDeferredDetailsState(block, state) {
 // A folded callout around a deferred tasks list shows how many tasks it
 // hides, once the list has loaded (see data-task-count in web-server.js).
 function updateTaskCount(block) {
+  // Only the callout's own tasks list, not another block in its content
+  if (block.dataset.countsTasks === undefined) return;
   const details = block.closest && block.closest('details');
   const summary = details && details.querySelector(':scope > summary[data-task-count]');
   if (summary) summary.dataset.taskCount = String(block.querySelectorAll('li').length);

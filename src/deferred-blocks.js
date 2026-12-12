@@ -53,7 +53,10 @@ export class DeferredBlockRegistry {
 
 // Single line, no markdown-significant characters, so it can be dropped into
 // markdown before rendering as well as into rendered HTML.
-export function deferredBlockPlaceholder(urlPath, id) {
+// countsTasks marks a folded callout's tasks list, whose items the callout's
+// count is taken from (updateTaskCount in common.js).
+export function deferredBlockPlaceholder(urlPath, id, { countsTasks = false } = {}) {
   const src = `${DEFERRED_BLOCK_ENDPOINT}?path=${encodeURIComponent(urlPath)}&amp;id=${id}`;
-  return `<div class="deferred-block" data-deferred-src="${src}"><span class="text-muted small"><i class="fas fa-spinner fa-spin me-1"></i>Loading…</span></div>`;
+  const counts = countsTasks ? ' data-counts-tasks' : '';
+  return `<div class="deferred-block" data-deferred-src="${src}"${counts}><span class="text-muted small"><i class="fas fa-spinner fa-spin me-1"></i>Loading…</span></div>`;
 }
