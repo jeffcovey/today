@@ -22,6 +22,12 @@ RUN apk add --no-cache \
     libgcc libstdc++ ripgrep \
     cairo-dev pango-dev jpeg-dev giflib-dev librsvg-dev
 
+# Vim as EDITOR for interactive shells only (login shells read /etc/profile.d,
+# other bash shells /etc/bash). Unattended jobs keep EDITOR unset, so a git
+# command that wants a message fails at once instead of waiting on Vim.
+RUN printf '%s\n' 'case $- in *i*) export EDITOR=vim ;; esac' > /etc/profile.d/editor.sh \
+    && ln -s /etc/profile.d/editor.sh /etc/bash/editor.sh
+
 # Claude Code CLI, for bin/today (the roles plugin's runs, and the web console).
 # Login: CLAUDE_CODE_OAUTH_TOKEN in .env, a one-year token from
 # `claude setup-token`, so there's no session to expire. Settings and
@@ -59,8 +65,7 @@ RUN chmod +x ./bin/*
 RUN mkdir -p /app/config /app/notes
 
 # Set up environment
-ENV NODE_ENV=production \
-    EDITOR=vim
+ENV NODE_ENV=production
 
 # Configure git to trust the /app directory and set pull strategy
 RUN git config --global --add safe.directory /app && \
