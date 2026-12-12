@@ -17,7 +17,7 @@ import http from 'http';
 import Database from 'better-sqlite3';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { getConfiguredTimezone } from '../../src/date-utils.js';
-import { currentEdge, decide, localNow, occupancyDateBounds } from './status.js';
+import { currentEdge, decide, describeStays, formatStayLine, localNow, occupancyDateBounds } from './status.js';
 
 // Get plugin configuration from environment
 const configStr = process.env.PLUGIN_CONFIG || '{}';
@@ -530,7 +530,7 @@ async function processProperty() {
     primary_url: config.primary_url || null,
     additional_urls: config.additional_urls || [],
     calendar_source: config.calendar_source || null,
-    calendar_events: calendarEvents,
+    calendar_events: describeStays(calendarEvents, { today: now.today, timezone }),
     calendar_validation: calendarValidation,
     recent_emails: recentEmails
   };
@@ -566,16 +566,9 @@ function formatPropertyContext(property) {
     }
 
     if (property.calendar_events && property.calendar_events.length > 0) {
-      lines.push(`- Calendar events: ${property.calendar_events.length}`);
+      lines.push(`- Bookings (guest arrives on the first date, checks out on the second): ${property.calendar_events.length}`);
       for (const event of property.calendar_events.slice(0, 3)) {
-        const startDate = new Date(event.start).toLocaleDateString();
-        const endDate = new Date(event.end).toLocaleDateString();
-        const dateRange = startDate === endDate ? startDate : `${startDate} - ${endDate}`;
-        if (event.reservationUrl) {
-          lines.push(`  • ${dateRange}: ${event.title} (${event.reservationUrl})`);
-        } else {
-          lines.push(`  • ${dateRange}: ${event.title}`);
-        }
+        lines.push(`  • ${formatStayLine(event)}`);
       }
       if (property.calendar_events.length > 3) {
         lines.push(`  • ... and ${property.calendar_events.length - 3} more`);
