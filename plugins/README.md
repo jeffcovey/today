@@ -511,7 +511,7 @@ Run `bin/plugins configure` to open a full-screen configuration UI:
 - Press Escape to go back
 - Press `a` to add a new source, `d` to delete
 
-When editing a source, you can toggle settings, edit values inline, and open multi-line fields (like AI instructions) in your `$EDITOR`.
+When editing a source, you can toggle settings, edit values inline, and open multi-line fields (like AI instructions) in your `$VISUAL` (or `$EDITOR`, or `vi` if neither is set).
 
 ## Creating a New Plugin
 
