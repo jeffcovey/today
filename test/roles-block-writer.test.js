@@ -740,6 +740,26 @@ describe('amendRoleEntry', () => {
     expect(amended04()).toContain('**Headline only.**\n\n- [x] → Alex: Pay bill ✅ 2026-10-14\n');
   });
 
+  test('closes a fence the new text leaves open, so replies and later entries survive more amends', () => {
+    const result = amendRoleEntry(filePath, 'secretary', '04:07', ['**H.**', '', '~~~~text', 'note'].join('\n'), { amendedAt: '2026-10-16 10:00' });
+    expect(result).toMatchObject({ ok: true, replies: 1 });
+    expect(amended04()).toContain('~~~~text\nnote\n~~~~\n\n-> secretary:');
+
+    expect(amendRoleEntry(filePath, 'secretary', '08:05', 'Second entry, amended.', { amendedAt: '2026-10-16 11:00' }))
+      .toMatchObject({ ok: true });
+    expect(amendRoleEntry(filePath, 'secretary', '04:07', '**Again.**', { amendedAt: '2026-10-16 12:00' }))
+      .toMatchObject({ ok: true, replies: 1 });
+    const block = secretaryBlock();
+    expect(block).toContain('-> secretary: I don\'t even remember who Billie is. Drop this.');
+    expect(block).toContain('Second entry, amended.');
+  });
+
+  test('closes an open fence inside a callout with the callout\'s marker', () => {
+    expect(amendRoleEntry(filePath, 'secretary', '04:07', ['**H.**', '', '> [!info]- Log', '> ```', '> output'].join('\n'), { amendedAt: '2026-10-16 10:00' }))
+      .toMatchObject({ ok: true, replies: 1 });
+    expect(amended04()).toContain('> ```\n> output\n> ```\n\n-> secretary:');
+  });
+
   test('keeps restored boxes out of a fence the new text leaves open', () => {
     const result = amendRoleEntry(filePath, 'secretary', '04:07', ['**H.**', '```text', 'note'].join('\n'), { amendedAt: '2026-10-16 10:00' });
     expect(result).toMatchObject({ ok: true, settled: 1 });
