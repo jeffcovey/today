@@ -215,7 +215,8 @@ function linesInsideFences(lines) {
 }
 
 // Which lines sit inside a fenced code block, and the fence still open
-// after the last line, if any (with the quote markers its opener had).
+// after the last line, if any (with the quote markers and indentation its
+// opener had).
 function scanFences(lines) {
   let fence = null;
   const inside = lines.map((line) => {
@@ -233,7 +234,7 @@ function scanFences(lines) {
         fence = {
           character: openingFence[1][0],
           length: openingFence[1].length,
-          quote: plain.slice(0, plain.length - fenceLine.length)
+          prefix: plain.slice(0, plain.length - fenceLine.length) + fenceLine.match(/^ */)[0]
         };
         insideFence = true;
       }
@@ -411,8 +412,7 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
         // and every later entry, so close it.
         const { open: openFence } = scanFences(newLines);
         if (openFence) {
-          const cr = newLines[newLines.length - 1].endsWith('\r') ? '\r' : '';
-          newLines.push(`${openFence.quote}${openFence.character.repeat(openFence.length)}${cr}`);
+          newLines.push(`${openFence.prefix}${openFence.character.repeat(openFence.length)}`);
         }
         const newInsideFences = linesInsideFences(newLines);
         const body = newLines.map((line, index) => {

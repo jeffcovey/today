@@ -754,6 +754,12 @@ describe('amendRoleEntry', () => {
     expect(block).toContain('Second entry, amended.');
   });
 
+  test('closes an open fence inside a list item at the item\'s indentation', () => {
+    expect(amendRoleEntry(filePath, 'secretary', '04:07', ['**H.**', '', '- [ ] → Alex: run it', '  ```sh', '  echo hi'].join('\n'), { amendedAt: '2026-10-16 10:00' }))
+      .toMatchObject({ ok: true, replies: 1 });
+    expect(amended04()).toContain('  ```sh\n  echo hi\n  ```\n\n-> secretary:');
+  });
+
   test('closes an open fence inside a callout with the callout\'s marker', () => {
     expect(amendRoleEntry(filePath, 'secretary', '04:07', ['**H.**', '', '> [!info]- Log', '> ```', '> output'].join('\n'), { amendedAt: '2026-10-16 10:00' }))
       .toMatchObject({ ok: true, replies: 1 });
