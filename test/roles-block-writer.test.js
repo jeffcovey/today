@@ -637,7 +637,7 @@ describe('amendRoleEntry', () => {
     expect(result).toMatchObject({ ok: true, settled: 2 });
     const block = secretaryBlock();
     const amended = block.slice(block.indexOf('### 04:07'), block.indexOf('### 08:05'));
-    expect(amended).toContain('- [x] → Jeff: Buy the tickets ✅ 2026-10-14\n- [ ] → Jeff: A new item\n- [-] → Jeff: Send Billie a birthday greeting ❌ 2026-10-14');
+    expect(amended).toContain('**Corrected.**\n\n- [-] → Jeff: Send Billie a birthday greeting ❌ 2026-10-14\n- [x] → Jeff: Buy the tickets ✅ 2026-10-14\n- [ ] → Jeff: A new item');
     expect(amended).not.toContain('- [ ] → Jeff: Buy the tickets');
   });
 
@@ -701,7 +701,7 @@ describe('amendRoleEntry', () => {
     expect(result).toMatchObject({ ok: true, settled: 1 });
     const amended = amended04();
     expect(amended).not.toContain('- [x] example');
-    expect(amended).toContain('with a blank line\n```\n\n- [x] → Alex: Real item ✅ 2026-10-14\n\n> [!info]- Details');
+    expect(amended).toContain('*Amended 2026-10-16 10:00.*\n\n- [x] → Alex: Real item ✅ 2026-10-14\n\n```text\na fenced note');
   });
 
   test('puts back an indented settled sub-task as a top-level box after a blank line', () => {
@@ -740,24 +740,24 @@ describe('amendRoleEntry', () => {
     expect(amended04()).toContain('**Headline only.**\n\n- [x] → Alex: Pay bill ✅ 2026-10-14\n');
   });
 
-  test('refuses new text with an unclosed code fence and leaves the file alone', () => {
-    const before = fs.readFileSync(filePath, 'utf8');
-    const result = amendRoleEntry(filePath, 'secretary', '04:07', ['```text', 'note'].join('\n'));
-    expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/never closes it/);
-    expect(fs.readFileSync(filePath, 'utf8')).toBe(before);
+  test('keeps restored boxes out of a fence the new text leaves open', () => {
+    const result = amendRoleEntry(filePath, 'secretary', '04:07', ['**H.**', '```text', 'note'].join('\n'), { amendedAt: '2026-10-16 10:00' });
+    expect(result).toMatchObject({ ok: true, settled: 1 });
+    expect(amended04()).toContain('**H.**\n\n- [-] → Jeff: Send Billie a birthday greeting\n\n```text\nnote');
   });
 
-  test('puts restored boxes after the last item\'s indented children, not between them', () => {
+  test('puts restored boxes before the new list, never between an item and its children', () => {
     expect(amendRoleEntry(filePath, 'secretary', '04:07', [
       '**H2.**',
       '',
       '- [ ] → Alex: a',
-      '  - note about a',
+      '  ```',
+      '  code',
+      '  ```',
       '',
-      '> [!info]- Details'
+      '    more about a'
     ].join('\n'), { amendedAt: '2026-10-16 10:00' })).toMatchObject({ ok: true, settled: 1 });
-    expect(amended04()).toContain('- [ ] → Alex: a\n  - note about a\n- [-] → Jeff: Send Billie a birthday greeting\n\n> [!info]- Details');
+    expect(amended04()).toContain('**H2.**\n\n- [-] → Jeff: Send Billie a birthday greeting\n- [ ] → Alex: a\n  ```\n  code\n  ```\n\n    more about a');
   });
 
   test('takes a repeated item\'s date from the old box, not from the new text', () => {

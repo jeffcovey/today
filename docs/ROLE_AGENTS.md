@@ -211,8 +211,8 @@ paragraphs inside it are kept verbatim after the new text; a checkbox the
 user ticked or that was cancelled keeps its state and its ✅/❌ date when the
 new text repeats the item (matched without the date, in or out of a
 callout), and is put back unchanged, as a top-level box under the headline,
-when the new text leaves it out; new text that leaves a code fence open is
-refused; the status line is kept unless `--status` is given; and the entry
+when the new text leaves it out (right after the headline paragraph,
+before any list, callout or code block); the status line is kept unless `--status` is given; and the entry
 gains a `*Amended <date> <time>.*` line so the record shows it changed.
 Those are the only permitted mutations of existing block content. User
 replies are never rewritten, and freehand edits of earlier entries

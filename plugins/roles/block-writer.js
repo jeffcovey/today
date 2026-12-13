@@ -211,14 +211,8 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`+|~+)[ \t]*$/;
 
 function linesInsideFences(lines) {
-  return scanFences(lines).inside;
-}
-
-// Which lines sit inside a fenced code block, and whether the last fence is
-// left open.
-function scanFences(lines) {
   let fence = null;
-  const inside = lines.map((line) => {
+  return lines.map((line) => {
     const fenceLine = line.replace(/\r$/, '').replace(/^(?: {0,3}>[ \t]?)+/, '');
     let insideFence = Boolean(fence);
     if (fence) {
@@ -235,7 +229,6 @@ function scanFences(lines) {
     }
     return insideFence;
   });
-  return { inside, unclosed: Boolean(fence) };
 }
 
 function normalizeTime(time) {
@@ -276,35 +269,25 @@ function checkboxKey(rest) {
     .toLowerCase();
 }
 
-// Where to put back settled boxes the new text left out: after the
-// checkboxes that follow the headline, or right after the headline
-// paragraph, so they stay outside any callout and any fenced block.
+// Where to put back settled boxes the new text left out: right after the
+// headline paragraph, before anything else (a list, a callout, a fenced
+// block), so they never land inside or between another structure.
 function settledInsertIndex(body) {
   const fenced = linesInsideFences(body);
-  const isBlank = (i) => !fenced[i] && body[i].trim() === '';
-  const isBox = (i) => !fenced[i] && CHECKBOX_RE.test(body[i]);
-  const isQuote = (i) => !fenced[i] && /^\s*>/.test(body[i]);
-  let index = body.findIndex((line, i) => !isBlank(i));
+  const structure = /^\s*(?:>|[-*+]\s|\d+[.)]\s)/;
+  let index = body.findIndex((line) => line.trim() !== '');
   if (index === -1) {
     return body.length;
   }
-  while (index < body.length && !isBlank(index) && !isBox(index) && !isQuote(index)) {
+  while (index < body.length && !fenced[index] && body[index].trim() !== '' && !structure.test(body[index])) {
     index++;
   }
+  // When checkboxes follow the headline, join them at the top of that list.
   let next = index;
-  while (next < body.length && isBlank(next)) {
+  while (next < body.length && body[next].trim() === '') {
     next++;
   }
-  if (next < body.length && isBox(next)) {
-    // The list under the headline, with each item's indented children
-    // and continuation lines.
-    const isListLine = (i) => isBox(i) || (!fenced[i] && /^\s+\S/.test(body[i]));
-    index = next;
-    while (index < body.length && isListLine(index)) {
-      index++;
-    }
-  }
-  return index;
+  return next < body.length && !fenced[next] && CHECKBOX_RE.test(body[next]) ? next : index;
 }
 
 /**
@@ -412,11 +395,7 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
         });
         let settled = 0;
         const newLines = text.trim().split('\n');
-        const newFences = scanFences(newLines);
-        if (newFences.unclosed) {
-          return { ok: false, error: 'The new text opens a code fence and never closes it; close it so the replies and kept checkboxes after it stay outside the code block' };
-        }
-        const newInsideFences = newFences.inside;
+        const newInsideFences = linesInsideFences(newLines);
         const body = newLines.map((line, index) => {
           if (newInsideFences[index]) {
             return line;
@@ -449,8 +428,7 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
           const at = settledInsertIndex(body);
           const touches = (i) => i >= 0 && i < body.length && body[i].trim() !== '' && !CHECKBOX_RE.test(body[i]);
           const insert = dropped.map((line) => line + eol);
-          // A blank line after the headline paragraph, but not inside a list.
-          if (touches(at - 1) && !/^\s+\S/.test(body[at - 1])) {
+          if (touches(at - 1)) {
             insert.unshift(eol);
           }
           if (touches(at)) {
