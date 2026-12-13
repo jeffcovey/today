@@ -211,8 +211,14 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`+|~+)[ \t]*$/;
 
 function linesInsideFences(lines) {
+  return scanFences(lines).inside;
+}
+
+// Which lines sit inside a fenced code block, and whether the last fence is
+// left open.
+function scanFences(lines) {
   let fence = null;
-  return lines.map((line) => {
+  const inside = lines.map((line) => {
     const fenceLine = line.replace(/\r$/, '').replace(/^(?: {0,3}>[ \t]?)+/, '');
     let insideFence = Boolean(fence);
     if (fence) {
@@ -229,6 +235,7 @@ function linesInsideFences(lines) {
     }
     return insideFence;
   });
+  return { inside, unclosed: Boolean(fence) };
 }
 
 function normalizeTime(time) {
@@ -289,8 +296,11 @@ function settledInsertIndex(body) {
     next++;
   }
   if (next < body.length && isBox(next)) {
+    // The list under the headline, with each item's indented children
+    // and continuation lines.
+    const isListLine = (i) => isBox(i) || (!fenced[i] && /^\s+\S/.test(body[i]));
     index = next;
-    while (index < body.length && isBox(index)) {
+    while (index < body.length && isListLine(index)) {
       index++;
     }
   }
@@ -385,9 +395,12 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
         const oldInsideFences = regionInsideFences.slice(0, old.length);
         const settledBoxes = [];
         old.forEach((line, index) => {
-          const box = oldInsideFences[index] ? null : line.match(CHECKBOX_RE);
+          // A box inside a callout counts too (one this function kept
+          // there, or one the user ticked in Obsidian).
+          const rest = line.match(QUOTE_PREFIX_RE)[2];
+          const box = oldInsideFences[index] ? null : rest.match(CHECKBOX_RE);
           if (box && box[2] !== ' ') {
-            const plain = line.replace(/\r$/, '');
+            const plain = rest.replace(/\r$/, '');
             settledBoxes.push({
               key: checkboxKey(box[3]),
               state: box[2],
@@ -399,7 +412,11 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
         });
         let settled = 0;
         const newLines = text.trim().split('\n');
-        const newInsideFences = linesInsideFences(newLines);
+        const newFences = scanFences(newLines);
+        if (newFences.unclosed) {
+          return { ok: false, error: 'The new text opens a code fence and never closes it; close it so the replies and kept checkboxes after it stay outside the code block' };
+        }
+        const newInsideFences = newFences.inside;
         const body = newLines.map((line, index) => {
           if (newInsideFences[index]) {
             return line;
@@ -418,22 +435,22 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
           kept.used = true;
           settled++;
           const cr = box[3].endsWith('\r') ? '\r' : '';
-          let itemText = box[3].replace(/\r$/, '');
-          if (kept.dates && !CHECKBOX_DATES_RE.test(itemText)) {
-            itemText = itemText.replace(/\s+$/, '') + kept.dates;
-          }
+          // The state and its date come from the old box, together.
+          const itemText = box[3].replace(/\r$/, '').replace(CHECKBOX_DATES_RE, '').replace(/\s+$/, '') + kept.dates;
           return `${quote}${box[1]}${kept.state}${itemText}${cr}`;
         });
         // A settled box the new text leaves out is put back as it was (as a
         // top-level item, since its parent may be gone), so the amend can't
-        // silently erase it.
+        // silently erase it. One that was inside a callout comes back at the
+        // top level too, where the task list can see it.
         const dropped = settledBoxes.filter((box) => !box.used).map((box) => box.line);
         if (dropped.length > 0) {
           const eol = body.some((line) => line.endsWith('\r')) ? '\r' : '';
           const at = settledInsertIndex(body);
           const touches = (i) => i >= 0 && i < body.length && body[i].trim() !== '' && !CHECKBOX_RE.test(body[i]);
           const insert = dropped.map((line) => line + eol);
-          if (touches(at - 1)) {
+          // A blank line after the headline paragraph, but not inside a list.
+          if (touches(at - 1) && !/^\s+\S/.test(body[at - 1])) {
             insert.unshift(eol);
           }
           if (touches(at)) {
