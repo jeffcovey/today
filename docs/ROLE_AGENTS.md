@@ -212,9 +212,7 @@ user ticked or that was cancelled keeps its state and its ✅/❌ date when the
 new text repeats the item (matched without the date, in or out of a
 callout), and is put back unchanged, as a top-level box under the headline,
 when the new text leaves it out (right after the headline paragraph,
-before any list, callout or code block); a code fence the new text leaves
-open is closed, so it can't swallow the replies and later entries; the
-status line is kept unless `--status` is given; and the entry
+before any list, callout or code block); the status line is kept unless `--status` is given; and the entry
 gains a `*Amended <date> <time>.*` line so the record shows it changed.
 Those are the only permitted mutations of existing block content. User
 replies are never rewritten, and freehand edits of earlier entries

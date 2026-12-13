@@ -211,17 +211,9 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`+|~+)[ \t]*$/;
 
 function linesInsideFences(lines) {
-  return scanFences(lines).inside;
-}
-
-// Which lines sit inside a fenced code block, and the fence still open
-// after the last line, if any (with the quote markers and indentation its
-// opener had).
-function scanFences(lines) {
   let fence = null;
-  const inside = lines.map((line) => {
-    const plain = line.replace(/\r$/, '');
-    const fenceLine = plain.replace(/^(?: {0,3}>[ \t]?)+/, '');
+  return lines.map((line) => {
+    const fenceLine = line.replace(/\r$/, '').replace(/^(?: {0,3}>[ \t]?)+/, '');
     let insideFence = Boolean(fence);
     if (fence) {
       const closingFence = fenceLine.match(FENCE_CLOSE_RE);
@@ -231,17 +223,12 @@ function scanFences(lines) {
     } else {
       const openingFence = fenceLine.match(FENCE_OPEN_RE);
       if (openingFence && !(openingFence[1][0] === '`' && openingFence[2].includes('`'))) {
-        fence = {
-          character: openingFence[1][0],
-          length: openingFence[1].length,
-          prefix: plain.slice(0, plain.length - fenceLine.length) + fenceLine.match(/^ */)[0]
-        };
+        fence = { character: openingFence[1][0], length: openingFence[1].length };
         insideFence = true;
       }
     }
     return insideFence;
   });
-  return { inside, open: fence };
 }
 
 function normalizeTime(time) {
@@ -408,12 +395,6 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
         });
         let settled = 0;
         const newLines = text.trim().split('\n');
-        // A fence the new text leaves open would swallow the user's replies
-        // and every later entry, so close it.
-        const { open: openFence } = scanFences(newLines);
-        if (openFence) {
-          newLines.push(`${openFence.prefix}${openFence.character.repeat(openFence.length)}`);
-        }
         const newInsideFences = linesInsideFences(newLines);
         const body = newLines.map((line, index) => {
           if (newInsideFences[index]) {
