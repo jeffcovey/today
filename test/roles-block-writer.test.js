@@ -604,6 +604,43 @@ describe('amendRoleEntry', () => {
     expect(secretaryBlock()).toContain(`-> secretary: I don't even remember who Billie is. Drop this.\n\n${replyFencedExample}`);
   });
 
+  test('puts back a settled checkbox the new text leaves out, under the headline and outside the callout', () => {
+    const result = amendRoleEntry(filePath, 'secretary', '04:07', [
+      '**Nothing to do: Jeff declined Billie\'s greeting.**',
+      '',
+      '> [!info]- Details',
+      '>',
+      '> new detail'
+    ].join('\n'), { amendedAt: '2026-10-16 10:00' });
+
+    expect(result).toMatchObject({ ok: true, settled: 1 });
+    const block = secretaryBlock();
+    const amended = block.slice(block.indexOf('### 04:07'), block.indexOf('### 08:05'));
+    expect(amended).toContain('**Nothing to do: Jeff declined Billie\'s greeting.**\n- [-] → Jeff: Send Billie a birthday greeting\n\n> [!info]- Details');
+    // The open box was the role's own; leaving it out removes it.
+    expect(amended).not.toContain('Buy the tickets');
+  });
+
+  test('matches a repeated settled checkbox without its completion date, and keeps the date when putting one back', () => {
+    const withDates = fs.readFileSync(filePath, 'utf8')
+      .replace('- [-] → Jeff: Send Billie a birthday greeting', '- [-] → Jeff: Send Billie a birthday greeting ❌ 2026-10-14')
+      .replace('- [ ] → Jeff: Buy the tickets', '- [x] → Jeff: Buy the tickets ✅ 2026-10-14');
+    fs.writeFileSync(filePath, withDates);
+
+    const result = amendRoleEntry(filePath, 'secretary', '04:07', [
+      '**Corrected.**',
+      '',
+      '- [ ] → Jeff: Buy the tickets',
+      '- [ ] → Jeff: A new item'
+    ].join('\n'), { amendedAt: '2026-10-16 10:00' });
+
+    expect(result).toMatchObject({ ok: true, settled: 2 });
+    const block = secretaryBlock();
+    const amended = block.slice(block.indexOf('### 04:07'), block.indexOf('### 08:05'));
+    expect(amended).toContain('- [x] → Jeff: Buy the tickets\n- [ ] → Jeff: A new item\n- [-] → Jeff: Send Billie a birthday greeting ❌ 2026-10-14');
+    expect(amended).not.toContain('- [ ] → Jeff: Buy the tickets');
+  });
+
   test('preserves settled states across replacement states and CRLF diary lines', () => {
     setRoleCheckboxState(filePath, 'secretary', 'Buy the tickets', 'x');
     const withFence = fs.readFileSync(filePath, 'utf8').replace(

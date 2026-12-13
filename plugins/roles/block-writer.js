@@ -253,13 +253,50 @@ function localDate(date = new Date()) {
   return date.toLocaleDateString('en-CA', { timeZone: tz });
 }
 
+// The text that identifies a checkbox item, without the completion or
+// cancellation date that ticking it adds (`✅ 2026-12-12`, `❌ 2026-12-12`).
+function checkboxKey(rest) {
+  return rest
+    .replace(/^\]\s*/, '')
+    .replace(/(?:\s+[✅❌]\s*\d{4}-\d{2}-\d{2})+\s*$/u, '')
+    .trim()
+    .toLowerCase();
+}
+
+// Where to put back settled boxes the new text left out: after the
+// checkboxes that follow the headline, or right after the headline
+// paragraph, so they stay outside any callout.
+function settledInsertIndex(body) {
+  const isBlank = (line) => line.trim() === '';
+  let index = body.findIndex((line) => !isBlank(line));
+  if (index === -1) {
+    return body.length;
+  }
+  while (index < body.length && !isBlank(body[index]) && !CHECKBOX_RE.test(body[index]) && !/^\s*>/.test(body[index])) {
+    index++;
+  }
+  let next = index;
+  while (next < body.length && isBlank(body[next])) {
+    next++;
+  }
+  if (next < body.length && CHECKBOX_RE.test(body[next])) {
+    index = next;
+    while (index < body.length && CHECKBOX_RE.test(body[index])) {
+      index++;
+    }
+  }
+  return index;
+}
+
 /**
  * Replace the text of one of the role's own earlier entries (`### HH:MM`)
  * in place, so an outdated headline or a wrong fact stops being repeated.
  *
  * What the user wrote survives: reply paragraphs inside the entry are kept
- * verbatim, after the new text, and a checkbox the user ticked or that was
- * cancelled keeps its state when the new text repeats the item. The entry
+ * verbatim, after the new text. A checkbox the user ticked or that was
+ * cancelled keeps its state when the new text repeats the item (matched
+ * without its ✅/❌ date), and is put back unchanged when the new text
+ * leaves it out. The entry
  * is stamped "*Amended <date> <time>.*" so the record shows it changed.
  * Without `status`, the entry's existing status line is kept.
  *
@@ -333,11 +370,13 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
           statusKey = oldStatus ? statusKeyFromLabel(oldStatus[1]) : undefined;
         }
 
-        const settledStates = new Map();
+        // Settled boxes in the old text, keyed by item text. The user's
+        // record of what was done or declined must outlive any rewrite.
+        const settledBoxes = new Map();
         for (const line of old) {
           const box = line.match(CHECKBOX_RE);
           if (box && box[2] !== ' ') {
-            settledStates.set(box[3].trim().toLowerCase(), box[2]);
+            settledBoxes.set(checkboxKey(box[3]), { state: box[2], line: line.replace(/\r$/, '') });
           }
         }
         let settled = 0;
@@ -346,13 +385,23 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
           if (!box) {
             return line;
           }
-          const state = settledStates.get(box[3].trim().toLowerCase());
-          if (!state) {
+          const key = checkboxKey(box[3]);
+          const kept = settledBoxes.get(key);
+          if (!kept) {
             return line;
           }
+          settledBoxes.delete(key);
           settled++;
-          return `${box[1]}${state}${box[3]}`;
+          return `${box[1]}${kept.state}${box[3]}`;
         });
+        // A settled box the new text leaves out is put back as it was, so
+        // the amend can't silently erase it.
+        const dropped = [...settledBoxes.values()].map((box) => box.line);
+        if (dropped.length > 0) {
+          const eol = body.some((line) => line.endsWith('\r')) ? '\r' : '';
+          body.splice(settledInsertIndex(body), 0, ...dropped.map((line) => line + eol));
+          settled += dropped.length;
+        }
 
         const stamp = amendedAt || `${localDate()} ${localTime()}`;
         const entry = [lines[from], ''];
