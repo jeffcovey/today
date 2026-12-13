@@ -616,7 +616,7 @@ describe('amendRoleEntry', () => {
     expect(result).toMatchObject({ ok: true, settled: 1 });
     const block = secretaryBlock();
     const amended = block.slice(block.indexOf('### 04:07'), block.indexOf('### 08:05'));
-    expect(amended).toContain('**Nothing to do: Jeff declined Billie\'s greeting.**\n- [-] → Jeff: Send Billie a birthday greeting\n\n> [!info]- Details');
+    expect(amended).toContain('**Nothing to do: Jeff declined Billie\'s greeting.**\n\n- [-] → Jeff: Send Billie a birthday greeting\n\n> [!info]- Details');
     // The open box was the role's own; leaving it out removes it.
     expect(amended).not.toContain('Buy the tickets');
   });
@@ -637,8 +637,99 @@ describe('amendRoleEntry', () => {
     expect(result).toMatchObject({ ok: true, settled: 2 });
     const block = secretaryBlock();
     const amended = block.slice(block.indexOf('### 04:07'), block.indexOf('### 08:05'));
-    expect(amended).toContain('- [x] → Jeff: Buy the tickets\n- [ ] → Jeff: A new item\n- [-] → Jeff: Send Billie a birthday greeting ❌ 2026-10-14');
+    expect(amended).toContain('- [x] → Jeff: Buy the tickets ✅ 2026-10-14\n- [ ] → Jeff: A new item\n- [-] → Jeff: Send Billie a birthday greeting ❌ 2026-10-14');
     expect(amended).not.toContain('- [ ] → Jeff: Buy the tickets');
+  });
+
+  function replaceOld04(lines) {
+    const content = fs.readFileSync(filePath, 'utf8');
+    const start = content.indexOf('*', content.indexOf('**Status:**', content.indexOf('<!-- ROLE:secretary:START -->')) + 12);
+    const end = content.indexOf('-> secretary:');
+    fs.writeFileSync(filePath, content.slice(0, start) + lines.join('\n') + '\n\n' + content.slice(end));
+  }
+
+  function amended04() {
+    const block = secretaryBlock();
+    return block.slice(block.indexOf('### 04:07'), block.indexOf('### 08:05'));
+  }
+
+  test('keeps every settled box when two share the same text', () => {
+    replaceOld04([
+      '**Call Pat.**',
+      '',
+      '- [x] → Jeff: Call Pat ✅ 2026-10-13',
+      '- [-] → Jeff: Call Pat ❌ 2026-10-14'
+    ]);
+
+    expect(amendRoleEntry(filePath, 'secretary', '04:07', '**Nothing left.**', { amendedAt: '2026-10-16 10:00' }))
+      .toMatchObject({ ok: true, settled: 2 });
+    expect(amended04()).toContain('- [x] → Jeff: Call Pat ✅ 2026-10-13\n- [-] → Jeff: Call Pat ❌ 2026-10-14');
+
+    expect(amendRoleEntry(filePath, 'secretary', '04:07', [
+      '**Pat again.**',
+      '',
+      '- [ ] → Jeff: Call Pat',
+      '- [ ] → Jeff: Call Pat'
+    ].join('\n'), { amendedAt: '2026-10-16 11:00' })).toMatchObject({ ok: true, settled: 2 });
+    expect(amended04()).toContain('- [x] → Jeff: Call Pat ✅ 2026-10-13\n- [-] → Jeff: Call Pat ❌ 2026-10-14');
+    expect(amended04()).not.toContain('- [ ] → Jeff: Call Pat');
+  });
+
+  test('does not turn a fenced example box into a task, and keeps restored boxes out of a fenced block', () => {
+    replaceOld04([
+      '**Example.**',
+      '',
+      '```markdown',
+      '- [x] example',
+      '```',
+      '',
+      '- [x] → Jeff: Real item ✅ 2026-10-14'
+    ]);
+
+    const result = amendRoleEntry(filePath, 'secretary', '04:07', [
+      '```text',
+      'a fenced note',
+      '',
+      'with a blank line',
+      '```',
+      '',
+      '> [!info]- Details',
+      '>',
+      '> detail'
+    ].join('\n'), { amendedAt: '2026-10-16 10:00' });
+
+    expect(result).toMatchObject({ ok: true, settled: 1 });
+    const amended = amended04();
+    expect(amended).not.toContain('- [x] example');
+    expect(amended).toContain('with a blank line\n```\n\n- [x] → Jeff: Real item ✅ 2026-10-14\n\n> [!info]- Details');
+  });
+
+  test('puts back an indented settled sub-task as a top-level box after a blank line', () => {
+    replaceOld04([
+      '**Parent.**',
+      '',
+      '- [ ] → Jeff: Parent',
+      '    - [x] sub ✅ 2026-10-14'
+    ]);
+
+    expect(amendRoleEntry(filePath, 'secretary', '04:07', '**Headline only.**', { amendedAt: '2026-10-16 10:00' }))
+      .toMatchObject({ ok: true, settled: 1 });
+    expect(amended04()).toContain('**Headline only.**\n\n- [x] sub ✅ 2026-10-14\n');
+  });
+
+  test('keeps the state of a settled item repeated inside a callout instead of duplicating it', () => {
+    const result = amendRoleEntry(filePath, 'secretary', '04:07', [
+      '**Corrected.**',
+      '',
+      '> [!info]- Details',
+      '>',
+      '> - [ ] → Jeff: Send Billie a birthday greeting'
+    ].join('\n'), { amendedAt: '2026-10-16 10:00' });
+
+    expect(result).toMatchObject({ ok: true, settled: 1 });
+    const amended = amended04();
+    expect(amended).toContain('> - [-] → Jeff: Send Billie a birthday greeting');
+    expect(amended.match(/Send Billie a birthday greeting/g)).toHaveLength(1);
   });
 
   test('preserves settled states across replacement states and CRLF diary lines', () => {

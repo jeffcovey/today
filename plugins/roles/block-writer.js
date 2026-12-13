@@ -253,35 +253,44 @@ function localDate(date = new Date()) {
   return date.toLocaleDateString('en-CA', { timeZone: tz });
 }
 
-// The text that identifies a checkbox item, without the completion or
-// cancellation date that ticking it adds (`✅ 2026-12-12`, `❌ 2026-12-12`).
+// Completion or cancellation dates that ticking a box adds at its end
+// (`✅ 2026-12-12`, `❌ 2026-12-12`).
+const CHECKBOX_DATES_RE = /(?:\s+[✅❌]\s*\d{4}-\d{2}-\d{2})+\s*$/u;
+// Callout or blockquote markers before a line's own text.
+const QUOTE_PREFIX_RE = /^((?:[ \t]*>[ \t]?)*)(.*)$/s;
+
+// The text that identifies a checkbox item, without its dates.
 function checkboxKey(rest) {
   return rest
     .replace(/^\]\s*/, '')
-    .replace(/(?:\s+[✅❌]\s*\d{4}-\d{2}-\d{2})+\s*$/u, '')
+    .replace(/\r$/, '')
+    .replace(CHECKBOX_DATES_RE, '')
     .trim()
     .toLowerCase();
 }
 
 // Where to put back settled boxes the new text left out: after the
 // checkboxes that follow the headline, or right after the headline
-// paragraph, so they stay outside any callout.
+// paragraph, so they stay outside any callout and any fenced block.
 function settledInsertIndex(body) {
-  const isBlank = (line) => line.trim() === '';
-  let index = body.findIndex((line) => !isBlank(line));
+  const fenced = linesInsideFences(body);
+  const isBlank = (i) => !fenced[i] && body[i].trim() === '';
+  const isBox = (i) => !fenced[i] && CHECKBOX_RE.test(body[i]);
+  const isQuote = (i) => !fenced[i] && /^\s*>/.test(body[i]);
+  let index = body.findIndex((line, i) => !isBlank(i));
   if (index === -1) {
     return body.length;
   }
-  while (index < body.length && !isBlank(body[index]) && !CHECKBOX_RE.test(body[index]) && !/^\s*>/.test(body[index])) {
+  while (index < body.length && !isBlank(index) && !isBox(index) && !isQuote(index)) {
     index++;
   }
   let next = index;
-  while (next < body.length && isBlank(body[next])) {
+  while (next < body.length && isBlank(next)) {
     next++;
   }
-  if (next < body.length && CHECKBOX_RE.test(body[next])) {
+  if (next < body.length && isBox(next)) {
     index = next;
-    while (index < body.length && CHECKBOX_RE.test(body[index])) {
+    while (index < body.length && isBox(index)) {
       index++;
     }
   }
@@ -370,36 +379,67 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
           statusKey = oldStatus ? statusKeyFromLabel(oldStatus[1]) : undefined;
         }
 
-        // Settled boxes in the old text, keyed by item text. The user's
+        // Settled boxes in the old text, by item text, in order. The user's
         // record of what was done or declined must outlive any rewrite.
-        const settledBoxes = new Map();
-        for (const line of old) {
-          const box = line.match(CHECKBOX_RE);
+        // A box inside a fenced example is text, not a task.
+        const oldInsideFences = regionInsideFences.slice(0, old.length);
+        const settledBoxes = [];
+        old.forEach((line, index) => {
+          const box = oldInsideFences[index] ? null : line.match(CHECKBOX_RE);
           if (box && box[2] !== ' ') {
-            settledBoxes.set(checkboxKey(box[3]), { state: box[2], line: line.replace(/\r$/, '') });
+            const plain = line.replace(/\r$/, '');
+            settledBoxes.push({
+              key: checkboxKey(box[3]),
+              state: box[2],
+              dates: (plain.match(CHECKBOX_DATES_RE) || [''])[0],
+              line: plain.trimStart(),
+              used: false
+            });
           }
-        }
+        });
         let settled = 0;
-        const body = text.trim().split('\n').map((line) => {
-          const box = line.match(CHECKBOX_RE);
+        const newLines = text.trim().split('\n');
+        const newInsideFences = linesInsideFences(newLines);
+        const body = newLines.map((line, index) => {
+          if (newInsideFences[index]) {
+            return line;
+          }
+          // A repeated item keeps its state even inside a callout.
+          const [, quote, rest] = line.match(QUOTE_PREFIX_RE);
+          const box = rest.match(CHECKBOX_RE);
           if (!box) {
             return line;
           }
           const key = checkboxKey(box[3]);
-          const kept = settledBoxes.get(key);
+          const kept = settledBoxes.find((candidate) => !candidate.used && candidate.key === key);
           if (!kept) {
             return line;
           }
-          settledBoxes.delete(key);
+          kept.used = true;
           settled++;
-          return `${box[1]}${kept.state}${box[3]}`;
+          const cr = box[3].endsWith('\r') ? '\r' : '';
+          let itemText = box[3].replace(/\r$/, '');
+          if (kept.dates && !CHECKBOX_DATES_RE.test(itemText)) {
+            itemText = itemText.replace(/\s+$/, '') + kept.dates;
+          }
+          return `${quote}${box[1]}${kept.state}${itemText}${cr}`;
         });
-        // A settled box the new text leaves out is put back as it was, so
-        // the amend can't silently erase it.
-        const dropped = [...settledBoxes.values()].map((box) => box.line);
+        // A settled box the new text leaves out is put back as it was (as a
+        // top-level item, since its parent may be gone), so the amend can't
+        // silently erase it.
+        const dropped = settledBoxes.filter((box) => !box.used).map((box) => box.line);
         if (dropped.length > 0) {
           const eol = body.some((line) => line.endsWith('\r')) ? '\r' : '';
-          body.splice(settledInsertIndex(body), 0, ...dropped.map((line) => line + eol));
+          const at = settledInsertIndex(body);
+          const touches = (i) => i >= 0 && i < body.length && body[i].trim() !== '' && !CHECKBOX_RE.test(body[i]);
+          const insert = dropped.map((line) => line + eol);
+          if (touches(at - 1)) {
+            insert.unshift(eol);
+          }
+          if (touches(at)) {
+            insert.push(eol);
+          }
+          body.splice(at, 0, ...insert);
           settled += dropped.length;
         }
 
