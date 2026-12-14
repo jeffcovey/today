@@ -208,8 +208,11 @@ plugins/roles/report.js secretary --date 2026-10-15 --amend 16:10 "**Nothing to 
 The entry is found by its `### HH:MM` heading inside the role's own block
 (missing or ambiguous is an error). Its text is replaced; the user's reply
 paragraphs inside it are kept verbatim after the new text; a checkbox the
-user ticked or that was cancelled keeps its state when the new text repeats
-the item; the status line is kept unless `--status` is given; and the entry
+user ticked or that was cancelled keeps its state and its ✅/❌ date when the
+new text repeats the item (matched without the date, in or out of a
+callout), and is put back unchanged, as a top-level box under the headline,
+when the new text leaves it out (right after the headline paragraph,
+before any list, callout or code block); the status line is kept unless `--status` is given; and the entry
 gains a `*Amended <date> <time>.*` line so the record shows it changed.
 Those are the only permitted mutations of existing block content. User
 replies are never rewritten, and freehand edits of earlier entries
