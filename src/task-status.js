@@ -36,15 +36,20 @@ export function taskStatusOfLine(line) {
 }
 
 /**
- * The status an edit asks for. `status` wins when given; older callers that
- * only send `completed` still get Completed or Todo.
+ * The status an edit asks for. `status` wins when given. Older callers (an
+ * Edit Task tab loaded before the picker existed) send only `completed`:
+ * true means Completed, and false unticks a Completed task but leaves an
+ * In Progress or Canceled one as it is, since that tab couldn't show those.
+ * @param {{status?: string, completed?: boolean|string}} request
+ * @param {string|null} currentStatus - the line's status now
  * @returns {string|null} a status value, or null when `status` isn't one
  */
-export function requestedTaskStatus({ status, completed } = {}) {
+export function requestedTaskStatus({ status, completed } = {}, currentStatus = null) {
   if (status !== undefined && status !== null && status !== '') {
     return BY_VALUE.has(status) ? status : null;
   }
-  return completed === true || completed === 'true' ? 'done' : 'todo';
+  if (completed === true || completed === 'true') return 'done';
+  return currentStatus === 'in_progress' || currentStatus === 'cancelled' ? currentStatus : 'todo';
 }
 
 /** The checkbox for a status, such as "[x]". */

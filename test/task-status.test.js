@@ -44,6 +44,13 @@ describe('requestedTaskStatus', () => {
     expect(requestedTaskStatus({})).toBe('todo');
   });
 
+  test('a tab that only sends completed: false keeps In Progress and Canceled', () => {
+    expect(requestedTaskStatus({ completed: false }, 'in_progress')).toBe('in_progress');
+    expect(requestedTaskStatus({ completed: false }, 'cancelled')).toBe('cancelled');
+    expect(requestedTaskStatus({ completed: false }, 'done')).toBe('todo');
+    expect(requestedTaskStatus({ completed: true }, 'cancelled')).toBe('done');
+  });
+
   test('an unknown status is refused', () => {
     expect(requestedTaskStatus({ status: 'paused' })).toBeNull();
   });

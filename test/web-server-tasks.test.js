@@ -734,6 +734,29 @@ describe('Task Edit API', () => {
       expect(taskLine).not.toContain('✅');
     });
 
+    test('should keep a canceled task canceled when an older tab sends only completed: false', async () => {
+      const running = await isServerConfiguredForTests();
+      if (!running) return;
+
+      expect((await editStatus('cancelled')).ok).toBe(true);
+      const cancelledLine = await readTaskLine(TEST_LINE);
+
+      const response = await fetchWithAuth(`${BASE_URL}/task/edit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filePath: TEST_FILE,
+          lineNumber: TEST_LINE,
+          title: 'Test task for toggle testing',
+          completed: false
+        })
+      });
+      expect(response.ok).toBe(true);
+      const taskLine = await readTaskLine(TEST_LINE);
+      expect(taskLine).toMatch(/^- \[-\] /);
+      expect(taskLine).toContain(cancelledLine.match(/❌ \d{4}-\d{2}-\d{2}/)[0]);
+    });
+
     test('should refuse an unknown status', async () => {
       const running = await isServerConfiguredForTests();
       if (!running) return;

@@ -8196,11 +8196,6 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
     if (!title || !title.trim()) {
       return res.status(400).json({ error: 'Task title is required' });
     }
-    const newStatus = requestedTaskStatus({ status, completed });
-    if (!newStatus) {
-      return res.status(400).json({ error: 'Unknown task status' });
-    }
-
     const filePath = path.join(VAULT_PATH, file);
 
     // Security: prevent directory traversal
@@ -8218,6 +8213,11 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
 
     if (!EDITABLE_TASK_LINE.test(taskLine)) {
       return res.status(400).json({ error: 'Not a task line' });
+    }
+
+    const newStatus = requestedTaskStatus({ status, completed }, taskStatusOfLine(taskLine));
+    if (!newStatus) {
+      return res.status(400).json({ error: 'Unknown task status' });
     }
 
     // Preserve leading whitespace / blockquote prefix
@@ -8285,7 +8285,8 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
       const db = getReadOnlyDatabase();
       const dbFilePath = path.join('vault', file);
       const taskId = `markdown-tasks/local:${dbFilePath}:${line}`;
-      const dbStatus = { todo: 'open', in_progress: 'in_progress', done: 'done', cancelled: 'cancelled' }[newStatus];
+      // In Progress is still open work, so it stays in open-task lists
+      const dbStatus = { todo: 'open', in_progress: 'open', done: 'done', cancelled: 'cancelled' }[newStatus];
       if (isCompleted) {
         const today = getTodayDate();
         db.prepare('UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?').run(dbStatus, today, taskId);
@@ -8628,7 +8629,8 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
     let rawStartDate = null;
     let rawTags = [];
     // The checkbox on disk (Todo, In Progress, Completed or Canceled). The
-    // database only knows open and done, so the file decides when it can.
+    // file decides when it can: the markdown-tasks sync reads only [ ] and
+    // [x] lines, so the database can't tell In Progress or Canceled apart.
     let rawStatus = null;
 
     // For markdown tasks, always parse the raw line from the file so the edit form
@@ -8721,7 +8723,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
 
     // Status the edit form starts on: the file's checkbox, else the database's
     const currentStatus = rawStatus
-      || ({ done: 'done', completed: 'done', cancelled: 'cancelled', in_progress: 'in_progress' }[task.status] || 'todo');
+      || ({ done: 'done', completed: 'done', cancelled: 'cancelled' }[task.status] || 'todo');
 
     // Build body content based on whether this is an editable markdown task
     let bodyContent;
