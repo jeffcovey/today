@@ -25,7 +25,7 @@ import { formatDate } from './date-utils.js';
 // routes can't drift on which tokens end the rule — a mismatch here silently
 // breaks recurring-task regeneration (see issue #358). Alternation, not a
 // character class, so multi-code-unit emoji (📅 🛫) match correctly.
-export const RECURRENCE_TERMINATOR_TOKENS = ['⏳', '📅', '🛫', '✅', '➕'];
+export const RECURRENCE_TERMINATOR_TOKENS = ['⏳', '📅', '🛫', '✅', '❌', '➕'];
 export const RECURRENCE_TERMINATOR_PATTERN = `${RECURRENCE_TERMINATOR_TOKENS.join('|')}|#`;
 
 const TASK_LINE = /^(?:\s*>)*\s*- \[[ xX]\]/;

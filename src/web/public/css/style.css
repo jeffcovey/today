@@ -2840,3 +2840,31 @@ body.console-frame .console-terminal {
   border-radius: 0;
   border: none;
 }
+
+/* Status picker on the Edit Task page (issue #800). MDB fills a checked
+   outline button with a near-white tint that reads as unselected, so the
+   chosen status is filled the way the home tabs are: white ink on
+   --today-button-bg. */
+.task-status-group .btn-check:checked + .btn,
+.task-status-group .btn-check:checked + .btn:hover {
+  border-color: var(--today-button-bg);
+  background-color: var(--today-button-bg);
+  color: #ffffff;
+}
+
+.task-status-group .btn-check:focus-visible + .btn {
+  outline: 2px solid var(--today-accent);
+  outline-offset: 2px;
+}
+
+/* Four buttons share a phone's width: drop the icons and shrink the text so
+   each label stays on one or two lines. */
+@media (max-width: 575.98px) {
+  .task-status-group .btn {
+    font-size: 0.7rem;
+  }
+
+  .task-status-group .btn i {
+    display: none;
+  }
+}

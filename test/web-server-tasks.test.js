@@ -675,6 +675,96 @@ describe('Task Edit API', () => {
 
       expect([302, 401, 403]).toContain(response.status);
     });
+
+    // Issue #800: Todo, In Progress, Completed and Canceled
+    async function editStatus(status, extra = {}) {
+      return fetchWithAuth(`${BASE_URL}/task/edit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filePath: TEST_FILE,
+          lineNumber: TEST_LINE,
+          title: 'Test task for toggle testing',
+          status,
+          ...extra
+        })
+      });
+    }
+
+    test('should set In Progress with no closing date', async () => {
+      const running = await isServerConfiguredForTests();
+      if (!running) return;
+
+      const response = await editStatus('in_progress');
+      expect(response.ok).toBe(true);
+
+      const taskLine = await readTaskLine(TEST_LINE);
+      expect(taskLine).toMatch(/^- \[\/\] Test task for toggle testing/);
+      expect(taskLine).not.toContain('✅');
+      expect(taskLine).not.toContain('❌');
+    });
+
+    test('should set Canceled with a cancelled date, then edit the canceled task', async () => {
+      const running = await isServerConfiguredForTests();
+      if (!running) return;
+
+      expect((await editStatus('cancelled')).ok).toBe(true);
+      let taskLine = await readTaskLine(TEST_LINE);
+      expect(taskLine).toMatch(/^- \[-\] Test task for toggle testing/);
+      const cancelledDate = taskLine.match(/❌ (\d{4}-\d{2}-\d{2})/)[1];
+
+      // Saving again keeps the canceled task's date (it used to be refused as "Not a task line")
+      expect((await editStatus('cancelled', { priority: 'high' })).ok).toBe(true);
+      taskLine = await readTaskLine(TEST_LINE);
+      expect(taskLine).toContain(`❌ ${cancelledDate}`);
+      expect(taskLine.match(/❌/g)).toHaveLength(1);
+      expect(taskLine).toContain('⏫');
+    });
+
+    test('should drop the done date when moving from Completed to Todo', async () => {
+      const running = await isServerConfiguredForTests();
+      if (!running) return;
+
+      expect((await editStatus('done')).ok).toBe(true);
+      expect(await readTaskLine(TEST_LINE)).toMatch(/^- \[x\] .*✅ \d{4}-\d{2}-\d{2}$/);
+
+      expect((await editStatus('todo')).ok).toBe(true);
+      const taskLine = await readTaskLine(TEST_LINE);
+      expect(taskLine).toMatch(/^- \[ \] /);
+      expect(taskLine).not.toContain('✅');
+    });
+
+    test('should keep a canceled task canceled when an older tab sends only completed: false', async () => {
+      const running = await isServerConfiguredForTests();
+      if (!running) return;
+
+      expect((await editStatus('cancelled')).ok).toBe(true);
+      const cancelledLine = await readTaskLine(TEST_LINE);
+
+      const response = await fetchWithAuth(`${BASE_URL}/task/edit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filePath: TEST_FILE,
+          lineNumber: TEST_LINE,
+          title: 'Test task for toggle testing',
+          completed: false
+        })
+      });
+      expect(response.ok).toBe(true);
+      const taskLine = await readTaskLine(TEST_LINE);
+      expect(taskLine).toMatch(/^- \[-\] /);
+      expect(taskLine).toContain(cancelledLine.match(/❌ \d{4}-\d{2}-\d{2}/)[0]);
+    });
+
+    test('should refuse an unknown status', async () => {
+      const running = await isServerConfiguredForTests();
+      if (!running) return;
+
+      const response = await editStatus('paused');
+      expect(response.status).toBe(400);
+      expect(await readTaskLine(TEST_LINE)).toMatch(/^- \[ \] Test task for toggle testing/);
+    });
   });
 });
 
@@ -843,5 +933,28 @@ describe('Task Detail Page - Date Display', () => {
     expect(detailResp.ok).toBe(true);
     const html = await detailResp.text();
     expect(html).toContain('2099-09-01');
+  });
+
+  test('should start the status picker on the task\'s state in the file', async () => {
+    const running = await isServerConfiguredForTests();
+    if (!running) return;
+
+    const editResp = await fetchWithAuth(`${BASE_URL}/task/edit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filePath: TEST_FILE,
+        lineNumber: TEST_LINE,
+        title: 'Test task for toggle testing',
+        status: 'in_progress'
+      })
+    });
+    expect(editResp.ok).toBe(true);
+
+    const detailResp = await fetchWithAuth(`${BASE_URL}/task/${encodeURIComponent(TASK_ID)}`);
+    expect(detailResp.ok).toBe(true);
+    const html = await detailResp.text();
+    expect(html).toMatch(/id="taskStatus-in_progress" value="in_progress" autocomplete="off" checked/);
+    expect(html).not.toMatch(/id="taskStatus-todo" value="todo" autocomplete="off" checked/);
   });
 });

@@ -41,6 +41,7 @@ import { getMarkdownFileCache } from './markdown-file-cache.js';
 import { getAbsoluteVaultPath, getAppDirectory, getConfig, getFocusPresets, getPublicBaseUrl, getVaultPath } from './config.js';
 import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-utils.js';
 import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
+import { EDITABLE_TASK_LINE, TASK_STATUSES, checkboxForStatus, closingDateToken, requestedTaskStatus, taskStatusOfLine } from './task-status.js';
 import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
 import { createAiCommitMessageHandler } from './git-ai-commit-message-route.js';
 import { claudeConfigEnvArgs, findRemoteSessionUrl, pageSessionName } from './claude-page-session.js';
@@ -8186,7 +8187,7 @@ app.post('/task/postpone', authMiddleware, async (req, res) => {
 
 app.post('/task/edit', authMiddleware, async (req, res) => {
   try {
-    const { filePath: file, lineNumber: line, title, priority, dueDate, scheduledDate, startDate, tags, completed } = req.body;
+    const { filePath: file, lineNumber: line, title, priority, dueDate, scheduledDate, startDate, tags, completed, status } = req.body;
     debug(`[TASK] Editing task - file: ${file}, line: ${line}`);
 
     if (!file || !line) {
@@ -8195,7 +8196,6 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
     if (!title || !title.trim()) {
       return res.status(400).json({ error: 'Task title is required' });
     }
-
     const filePath = path.join(VAULT_PATH, file);
 
     // Security: prevent directory traversal
@@ -8211,15 +8211,20 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Task line not found' });
     }
 
-    if (!taskLine.match(/^(?:\s*>)*\s*- \[[ xX]\]/)) {
+    if (!EDITABLE_TASK_LINE.test(taskLine)) {
       return res.status(400).json({ error: 'Not a task line' });
+    }
+
+    const newStatus = requestedTaskStatus({ status, completed }, taskStatusOfLine(taskLine));
+    if (!newStatus) {
+      return res.status(400).json({ error: 'Unknown task status' });
     }
 
     // Preserve leading whitespace / blockquote prefix
     const prefixMatch = taskLine.match(/^((?:\s*>)*\s*)/);
     const prefix = prefixMatch ? prefixMatch[1] : '';
 
-    const checkbox = completed === true || completed === 'true' ? '[x]' : '[ ]';
+    const checkbox = checkboxForStatus(newStatus);
 
     const priorityEmojis = { highest: '🔺', high: '⏫', medium: '🔼', low: '🔽', lowest: '⏬' };
     const priorityEmoji = priority && priorityEmojis[priority] ? priorityEmojis[priority] : '';
@@ -8234,17 +8239,9 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
     const creationMatch = taskLine.match(/➕\s*(\d{4}-\d{2}-\d{2})/);
     const creationDate = creationMatch ? `➕ ${creationMatch[1]}` : '';
 
-    // Handle completion date
-    let completionDate = '';
-    const isCompleted = completed === true || completed === 'true';
-    if (isCompleted) {
-      const existingCompletion = taskLine.match(/✅\s*(\d{4}-\d{2}-\d{2})/);
-      if (existingCompletion) {
-        completionDate = `✅ ${existingCompletion[1]}`;
-      } else {
-        completionDate = `✅ ${getTodayDate()}`;
-      }
-    }
+    // ✅ for Completed, ❌ for Canceled; Todo and In Progress carry neither
+    const completionDate = closingDateToken(newStatus, taskLine, getTodayDate());
+    const isCompleted = newStatus === 'done';
 
     // Normalise tags input (array or comma/space-separated string)
     let tagList = [];
@@ -8288,12 +8285,13 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
       const db = getReadOnlyDatabase();
       const dbFilePath = path.join('vault', file);
       const taskId = `markdown-tasks/local:${dbFilePath}:${line}`;
-      const newStatus = isCompleted ? 'done' : 'open';
+      // In Progress is still open work, so it stays in open-task lists
+      const dbStatus = { todo: 'open', in_progress: 'open', done: 'done', cancelled: 'cancelled' }[newStatus];
       if (isCompleted) {
         const today = getTodayDate();
-        db.prepare('UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?').run(newStatus, today, taskId);
+        db.prepare('UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?').run(dbStatus, today, taskId);
       } else {
-        db.prepare('UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?').run(newStatus, taskId);
+        db.prepare('UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?').run(dbStatus, taskId);
       }
     } catch (dbError) {
       console.error('[TASK] Failed to update database after edit:', dbError.message);
@@ -8630,6 +8628,10 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
     let rawScheduledDate = null;
     let rawStartDate = null;
     let rawTags = [];
+    // The checkbox on disk (Todo, In Progress, Completed or Canceled). The
+    // file decides when it can: the markdown-tasks sync reads only [ ] and
+    // [x] lines, so the database can't tell In Progress or Canceled apart.
+    let rawStatus = null;
 
     // For markdown tasks, always parse the raw line from the file so the edit form
     // reflects the current on-disk state (dates/tags may have been edited since the
@@ -8647,7 +8649,9 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
           const lines = content.split('\n');
           const taskLine = lines[lineNumber - 1];
 
-          if (taskLine && /^\s*- \[[ xX-]\]/.test(taskLine)) {
+          if (taskLine && EDITABLE_TASK_LINE.test(taskLine)) {
+            rawStatus = taskStatusOfLine(taskLine);
+
             // Extract dates (always needed so the edit form shows current values)
             const dueDateMatch = taskLine.match(/📅\s*(\d{4}-\d{2}-\d{2})/);
             const scheduledDateMatch = taskLine.match(/⏳\s*(\d{4}-\d{2}-\d{2})/);
@@ -8664,15 +8668,12 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
             if (!task) {
               // Extract task text (remove checkbox and metadata)
               let title = taskLine
-                .replace(/^\s*- \[[ xX-]\]\s*/, '')  // Remove checkbox
+                .replace(/^(?:\s*>)*\s*- \[[ xX/-]\]\s*/, '')  // Remove checkbox
                 .replace(/[⏫🔼🔽⏬🔺]\s*/g, '')     // Remove priority icons
-                .replace(/[➕⏳📅🛫✅]\s*\d{4}-\d{2}-\d{2}/g, '')  // Remove dates
+                .replace(/(?:➕|⏳|📅|🛫|✅|❌)\s*\d{4}-\d{2}-\d{2}/gu, '')  // Remove dates
                 .replace(/🔁\s+\S+(?:\s+\S+)*/g, '')  // Remove recurrence
                 .replace(/#[\w/-]+/g, '')            // Remove tags
                 .trim();
-
-              // Check completion status
-              const isCompleted = /^\s*- \[[xX]\]/.test(taskLine);
 
               // Extract priority
               let priority = null;
@@ -8686,7 +8687,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
               task = {
                 id: taskId,
                 title: title || '(empty task)',
-                status: isCompleted ? 'done' : 'open',
+                status: rawStatus === 'done' ? 'done' : 'open',
                 priority,
                 source: 'markdown-tasks/local',
                 description: null,
@@ -8720,6 +8721,10 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
 
     const esc = escapeHtmlEntities;
 
+    // Status the edit form starts on: the file's checkbox, else the database's
+    const currentStatus = rawStatus
+      || ({ done: 'done', completed: 'done', cancelled: 'cancelled' }[task.status] || 'todo');
+
     // Build body content based on whether this is an editable markdown task
     let bodyContent;
     if (isMarkdownTask) {
@@ -8736,9 +8741,11 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
 
           <!-- Status -->
           <div class="mb-3">
-            <div class="form-check">
-              <input class="form-check-input" type="checkbox" id="taskCompleted" name="completed" value="true" ${task.status === 'done' ? 'checked' : ''}>
-              <label class="form-check-label fw-semibold" for="taskCompleted">Completed</label>
+            <div class="form-label fw-semibold" id="taskStatusLabel">Status</div>
+            <div class="btn-group w-100 task-status-group" role="radiogroup" aria-labelledby="taskStatusLabel">
+              ${TASK_STATUSES.map(s => `
+              <input type="radio" class="btn-check" name="status" id="taskStatus-${s.value}" value="${s.value}" autocomplete="off" ${s.value === currentStatus ? 'checked' : ''}>
+              <label class="btn btn-outline-primary flex-fill px-1" for="taskStatus-${s.value}"><i class="${s.icon} me-1"></i>${s.label}</label>`).join('')}
             </div>
           </div>
 
@@ -8831,7 +8838,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
           scheduledDate: form.scheduledDate.value || null,
           startDate: form.startDate.value || null,
           tags: form.tags.value.trim() || null,
-          completed: form.completed.checked
+          status: form.status.value
         };
         try {
           const resp = await fetch('/task/edit', {
