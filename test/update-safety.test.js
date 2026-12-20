@@ -148,6 +148,27 @@ describe('update safety', () => {
       );
       expect(errorSpy.mock.calls.flat().join('\n')).not.toContain('npm rebuild');
     });
+
+    test('fails clearly when the rebuild command itself fails', () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const exec = jest.fn(() => {
+        throw new Error('rebuild exited with code 1');
+      });
+      class FakeDatabase {
+        constructor() {
+          throw new Error('native binding unavailable');
+        }
+      }
+
+      expect(ensureBetterSqliteBinding(projectRoot, exec, () => FakeDatabase)).toBe(false);
+      expect(errorSpy).toHaveBeenCalledWith(
+        '❌ Failed to rebuild better-sqlite3:', 'rebuild exited with code 1'
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('delete node_modules/better-sqlite3, then run npm install')
+      );
+      expect(errorSpy.mock.calls.flat().join('\n')).not.toContain('npm rebuild');
+    });
   });
 
   test('silently skips a directory outside a Git worktree', () => {
