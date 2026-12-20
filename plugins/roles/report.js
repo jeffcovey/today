@@ -23,6 +23,7 @@ import { colors } from '../../src/cli-utils.js';
 import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 import { appendRoleReport, amendRoleEntry, setRoleCheckboxState, rolesPluginEnabled, ROLE_STATUSES, MAX_REPORT_LENGTH } from './block-writer.js';
 import { minimalDailyPlan, rolePlanFile, todayDateString } from './plan-file.js';
+import { chiefRoleName, loadPushoverKeys, wouldNotify, notifyRoleReport, notifyStatusesProblem, pushoverUnconfigured } from './notify.js';
 
 async function readStdin() {
   let data = '';
@@ -34,6 +35,17 @@ async function readStdin() {
 
 function collect(value, previous) {
   return previous.concat([value]);
+}
+
+// Whether a send that did not go out needs no warning. Never throws: the
+// report is already written, and a config problem must not fail it.
+
+function quietlyUnconfigured() {
+  try {
+    return pushoverUnconfigured();
+  } catch {
+    return false;
+  }
 }
 
 program
@@ -101,6 +113,9 @@ program
       ].filter(Boolean);
       const keptSuffix = kept.length > 0 ? ` (kept ${kept.join(' and ')})` : '';
       console.log(colors.green('✓') + ` Amended ${role} entry ${amended.line} in ${filePath}${keptSuffix}`);
+      if (wouldNotify(role, options.status)) {
+        console.error(colors.yellow('!') + ' An amend sends no notification: to escalate, write a new entry with this status');
+      }
       return;
     }
 
@@ -121,6 +136,23 @@ program
     ].filter(Boolean);
     const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
     console.log(colors.green('✓') + ` Added ${role} report to ${filePath}${suffix}`);
+
+    // Only the chief's needs-attention and blocked reports notify (see
+    // notify.js). The report is already written, so a failure here is a note,
+    // not an error.
+    if (wouldNotify(role, options.status)) {
+      const keysProblem = await loadPushoverKeys();
+      if (keysProblem) console.error(colors.yellow('!') + ` ${keysProblem}`);
+    }
+    const settingProblem = role === chiefRoleName() ? notifyStatusesProblem() : null;
+    if (settingProblem) console.error(colors.yellow('!') + ` ${settingProblem}`);
+    const notified = await notifyRoleReport({ role, status: options.status, text, date });
+    if (notified.sent) {
+      console.log(colors.green('✓') + ' Sent a Pushover notification');
+    } else if (notified.reason !== 'not a notifying report' && !quietlyUnconfigured()) {
+      const detail = notified.detail ? ` (${notified.detail})` : '';
+      console.error(colors.yellow('!') + ` Pushover notification failed: ${notified.reason}${detail}`);
+    }
   });
 
 program.parse();

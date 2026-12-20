@@ -48,6 +48,11 @@ How it works:
   or a bank import merged into a scheduled or manual entry
 - YNAB's delta feed also reports the hidden half of a matched import (its
   import_payee_name is a JSON blob); those records are dropped, not stored
+- Each sync records how many rows it leaves cached for each budget. If a later
+  sync finds fewer (a wiped table, a restored or replaced database), it re-reads
+  the retention window and every scheduled transaction in full, since a delta
+  sync would never bring the lost rows back. Every sync, including one that
+  fails, is reported as incremental, so the loader never wipes the cache itself
 - Each sync also stores every open account's live balance from YNAB (the
   /accounts endpoint) in the account_balances table, replacing the previous
   snapshot. bin/finance accounts shows these; a transaction sum over the
@@ -103,5 +108,5 @@ api_token = { type = "string", default = "", description = "YNAB Personal Access
 budget_ids = { type = "string", default = "", description = "Only sync these budgets (single-line values are comma-separated; multi-line values are one rule per line; wrap names containing commas in CSV-style double quotes or put them on their own line; blank = all). Prefer exclude_budget_ids so new budgets are picked up automatically" }
 exclude_budget_ids = { type = "string", default = "", description = "Never sync these budgets (single-line values are comma-separated; multi-line values are one rule per line; wrap names containing commas in CSV-style double quotes or put them on their own line), e.g. an archived budget" }
 retention_days = { type = "number", default = 365, description = "Days of transaction history to keep in the database" }
-full_refresh_hours = { type = "number", default = 24, description = "Hours between full re-reads of the retention window. Delta sync misses transactions YNAB drops without a deletion record (merged imports, re-posted pending charges); a full refresh removes them from the cache. 0 = only on first sync" }
+full_refresh_hours = { type = "number", default = 24, description = "Hours between full re-reads of the retention window. Delta sync misses transactions YNAB drops without a deletion record (merged imports, re-posted pending charges); a full refresh removes them from the cache. 0 = only on first sync or when cached rows have been lost" }
 precedence = { type = "number", default = 100, description = "Higher wins when two finance sources hold the same transaction. A live API outranks a point-in-time export" }

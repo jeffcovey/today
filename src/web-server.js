@@ -41,8 +41,10 @@ import { getMarkdownFileCache } from './markdown-file-cache.js';
 import { getAbsoluteVaultPath, getAppDirectory, getConfig, getFocusPresets, getPublicBaseUrl, getVaultPath } from './config.js';
 import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-utils.js';
 import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
+import { EDITABLE_TASK_LINE, TASK_STATUSES, checkboxForStatus, closingDateToken, requestedTaskStatus, taskStatusOfLine } from './task-status.js';
 import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
 import { createAiCommitMessageHandler } from './git-ai-commit-message-route.js';
+import { claudeConfigEnvArgs, findRemoteSessionUrl, pageSessionName } from './claude-page-session.js';
 import { runTrackCommand } from './track-command.js';
 import {
   getDateComponents as getPlanDateComponents,
@@ -102,6 +104,7 @@ import { readTasks, withLazyTasks } from './dataview-tasks.js';
 import { isPostponable, postponeTaskLine } from './task-postpone.js';
 import { injectRoleReplyForms, saveRoleReply, ROLE_REPLY_ENDPOINT } from '../plugins/roles/web-reply.js';
 import { roleBlocksToCards } from '../plugins/roles/web-cards.js';
+import { collapseCompletedToday, taskCountAttr } from './completed-today.js';
 import { CANCELLED_CHECKBOX_ATTRS, enableTaskCheckboxes, isCancelledTaskLine, markTaskListItems } from './task-checkboxes.js';
 import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
@@ -720,7 +723,10 @@ function getAIAssistantPanel(placeholderText = 'Ask me anything...', urlPath = '
         <button class="toggle-btn desktop-only ms-auto" onclick="toggleAIAssistant()" title="Collapse">
           <i class="fas fa-chevron-right" id="toggleIcon"></i>
         </button>
-      </div>
+      </div>${sessionToggleBtn ? `
+      <a class="claude-remote-link d-none" id="claudeRemoteLink" href="#" target="_blank" rel="noopener" title="Open this page's Claude session in Claude Code">
+        <i class="fas fa-up-right-from-square me-1"></i>Open session in Claude Code
+      </a>` : ''}
       <div class="chat-container" id="chatContainer">
         <div class="chat-messages" id="chatMessages">
           <div class="text-center text-muted p-3">
@@ -4981,6 +4987,11 @@ function renderTasksQueryListHtml(queryResult, { embed = false } = {}) {
   return tasksHtml;
 }
 
+// The source of a rendered code block, from marked's escaped <code> text
+function decodeCodeText(text) {
+  return text.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&#x27;/g, "'");
+}
+
 async function renderTasksQueryResult(query, urlPath, { embed = false } = {}) {
   const queryResult = await executeTasksQuery(query, buildTasksQueryContext(urlPath));
   // Query results are inserted after the page-wide emoji conversion has run.
@@ -5070,6 +5081,10 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   // Role-agent sections (in daily plans; older diaries) render as cards (plugins/roles/web-cards.js)
   content = roleBlocksToCards(content);
 
+  // A daily plan's Completed Today list folds into one line with its count,
+  // except on an embed: the TRMNL display can't open a fold
+  if (!options.embed) content = collapseCompletedToday(content);
+
   // Don't process collapsible sections here - we'll do it after markdown rendering
 
   const lines = content.split('\n');
@@ -5147,7 +5162,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
         type: match[1],
         modifier: match[2],
         title: match[3],
-        query: match[4],
+        query: decodeCodeText(match[4]),
         additionalContent: match[5]
       });
     }
@@ -5158,7 +5173,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
 
       // Execute the tasks query, or leave a placeholder the browser fills in
       const tasksResultHtml = options.deferBlocks
-        ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime))
+        ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime), { countsTasks: true })
         : await renderTasksQueryResult(query, urlPath, { embed: options.embed });
 
       // Build the callout HTML
@@ -5167,8 +5182,11 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
       const openAttr = isCollapsed ? '' : ' open';
       const calloutTitle = title.trim() || calloutType.charAt(0).toUpperCase() + calloutType.slice(1);
 
+      // A folded list says how many tasks it hides
+      const countAttr = taskCountAttr({ collapsed: isCollapsed, deferred: options.deferBlocks, resultHtml: tasksResultHtml });
+
       const replacement = `<details${openAttr} class="task-section callout-${calloutType}">
-<summary>${calloutTitle}</summary>
+<summary${countAttr}>${calloutTitle}</summary>
 <div class="section-content">
 ${tasksResultHtml}
 ${additionalContent.trim()}
@@ -5211,7 +5229,7 @@ ${cleanContent}
     while ((match = tasksCodeBlockRegex.exec(htmlContent)) !== null) {
       matches.push({
         fullMatch: match[0],
-        query: match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&#x27;/g, "'")
+        query: decodeCodeText(match[1])
       });
     }
 
@@ -5916,6 +5934,8 @@ ${cleanContent}
               // A redirect means the session expired and we got the login page
               if (response.redirected) { location.reload(); return; }
               block.innerHTML = await response.text();
+              // An error or reload notice is not an empty list
+              if (response.ok) updateTaskCount(block);
               restoreDeferredDetailsState(block, deferredDetailsState.get(key));
             } catch (error) {
               console.error('Error loading deferred block:', error);
@@ -6348,25 +6368,27 @@ app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res
   const { urlPath } = req.body || {};
   if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
 
-  // Stable session name: human-readable prefix + 8-char hash avoids collisions between
-  // paths that share their first N characters or differ only in directory depth.
-  const hash = crypto.createHash('sha256').update(urlPath).digest('hex').slice(0, 8);
-  const baseName = urlPath
-    .replace(/^\/+/, '')
-    .replace(/\.[^./]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 20);
-  const sessionName = `page-${baseName || 'doc'}-${hash}`;
+  const sessionName = pageSessionName(urlPath);
   const sessQ = shellQuote(sessionName);
 
   // Each page gets its own tmux session so its current-window selection is never
   // shared with another page's terminal.
-  const todayCommand = `bin/today --no-sync ${shellQuote(`I'm looking at the page /${urlPath.replace(/^\/+/, '')}`)}`;
+  // Claude gets this server's config folder, so the remote link route finds its records.
+  const envArgs = claudeConfigEnvArgs().map(shellQuote).join(' ');
+  const todayCommand = `env ${envArgs} bin/today --no-sync ${shellQuote(`I'm looking at the page /${urlPath.replace(/^\/+/, '')}`)}`;
   const command = `if tmux has-session -t ${sessQ} 2>/dev/null; then tmux attach-session -t ${sessQ}; else tmux new-session -d -s ${sessQ} -n ${sessQ} ${shellQuote(todayCommand)} && tmux attach-session -t ${sessQ}; fi`;
 
   res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
+});
+
+// The claude.ai link to a page's Claude Code session, while that session is
+// running with Remote Control on; url is null otherwise. The panel polls this.
+app.get('/api/claude-session/remote', authMiddleware, (req, res) => {
+  if (!claudeSessionEnabled()) return res.status(404).json({ error: 'Claude Code sessions are switched off.' });
+  const { urlPath } = req.query;
+  if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
+  res.set('Cache-Control', 'no-store');
+  res.json({ url: findRemoteSessionUrl(pageSessionName(urlPath)) });
 });
 
 app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
@@ -8165,7 +8187,7 @@ app.post('/task/postpone', authMiddleware, async (req, res) => {
 
 app.post('/task/edit', authMiddleware, async (req, res) => {
   try {
-    const { filePath: file, lineNumber: line, title, priority, dueDate, scheduledDate, startDate, tags, completed } = req.body;
+    const { filePath: file, lineNumber: line, title, priority, dueDate, scheduledDate, startDate, tags, completed, status } = req.body;
     debug(`[TASK] Editing task - file: ${file}, line: ${line}`);
 
     if (!file || !line) {
@@ -8174,7 +8196,6 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
     if (!title || !title.trim()) {
       return res.status(400).json({ error: 'Task title is required' });
     }
-
     const filePath = path.join(VAULT_PATH, file);
 
     // Security: prevent directory traversal
@@ -8190,15 +8211,20 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Task line not found' });
     }
 
-    if (!taskLine.match(/^(?:\s*>)*\s*- \[[ xX]\]/)) {
+    if (!EDITABLE_TASK_LINE.test(taskLine)) {
       return res.status(400).json({ error: 'Not a task line' });
+    }
+
+    const newStatus = requestedTaskStatus({ status, completed }, taskStatusOfLine(taskLine));
+    if (!newStatus) {
+      return res.status(400).json({ error: 'Unknown task status' });
     }
 
     // Preserve leading whitespace / blockquote prefix
     const prefixMatch = taskLine.match(/^((?:\s*>)*\s*)/);
     const prefix = prefixMatch ? prefixMatch[1] : '';
 
-    const checkbox = completed === true || completed === 'true' ? '[x]' : '[ ]';
+    const checkbox = checkboxForStatus(newStatus);
 
     const priorityEmojis = { highest: '🔺', high: '⏫', medium: '🔼', low: '🔽', lowest: '⏬' };
     const priorityEmoji = priority && priorityEmojis[priority] ? priorityEmojis[priority] : '';
@@ -8213,17 +8239,9 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
     const creationMatch = taskLine.match(/➕\s*(\d{4}-\d{2}-\d{2})/);
     const creationDate = creationMatch ? `➕ ${creationMatch[1]}` : '';
 
-    // Handle completion date
-    let completionDate = '';
-    const isCompleted = completed === true || completed === 'true';
-    if (isCompleted) {
-      const existingCompletion = taskLine.match(/✅\s*(\d{4}-\d{2}-\d{2})/);
-      if (existingCompletion) {
-        completionDate = `✅ ${existingCompletion[1]}`;
-      } else {
-        completionDate = `✅ ${getTodayDate()}`;
-      }
-    }
+    // ✅ for Completed, ❌ for Canceled; Todo and In Progress carry neither
+    const completionDate = closingDateToken(newStatus, taskLine, getTodayDate());
+    const isCompleted = newStatus === 'done';
 
     // Normalise tags input (array or comma/space-separated string)
     let tagList = [];
@@ -8267,12 +8285,13 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
       const db = getReadOnlyDatabase();
       const dbFilePath = path.join('vault', file);
       const taskId = `markdown-tasks/local:${dbFilePath}:${line}`;
-      const newStatus = isCompleted ? 'done' : 'open';
+      // In Progress is still open work, so it stays in open-task lists
+      const dbStatus = { todo: 'open', in_progress: 'open', done: 'done', cancelled: 'cancelled' }[newStatus];
       if (isCompleted) {
         const today = getTodayDate();
-        db.prepare('UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?').run(newStatus, today, taskId);
+        db.prepare('UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?').run(dbStatus, today, taskId);
       } else {
-        db.prepare('UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?').run(newStatus, taskId);
+        db.prepare('UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?').run(dbStatus, taskId);
       }
     } catch (dbError) {
       console.error('[TASK] Failed to update database after edit:', dbError.message);
@@ -8609,6 +8628,10 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
     let rawScheduledDate = null;
     let rawStartDate = null;
     let rawTags = [];
+    // The checkbox on disk (Todo, In Progress, Completed or Canceled). The
+    // file decides when it can: the markdown-tasks sync reads only [ ] and
+    // [x] lines, so the database can't tell In Progress or Canceled apart.
+    let rawStatus = null;
 
     // For markdown tasks, always parse the raw line from the file so the edit form
     // reflects the current on-disk state (dates/tags may have been edited since the
@@ -8626,7 +8649,9 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
           const lines = content.split('\n');
           const taskLine = lines[lineNumber - 1];
 
-          if (taskLine && /^\s*- \[[ xX-]\]/.test(taskLine)) {
+          if (taskLine && EDITABLE_TASK_LINE.test(taskLine)) {
+            rawStatus = taskStatusOfLine(taskLine);
+
             // Extract dates (always needed so the edit form shows current values)
             const dueDateMatch = taskLine.match(/📅\s*(\d{4}-\d{2}-\d{2})/);
             const scheduledDateMatch = taskLine.match(/⏳\s*(\d{4}-\d{2}-\d{2})/);
@@ -8643,15 +8668,12 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
             if (!task) {
               // Extract task text (remove checkbox and metadata)
               let title = taskLine
-                .replace(/^\s*- \[[ xX-]\]\s*/, '')  // Remove checkbox
+                .replace(/^(?:\s*>)*\s*- \[[ xX/-]\]\s*/, '')  // Remove checkbox
                 .replace(/[⏫🔼🔽⏬🔺]\s*/g, '')     // Remove priority icons
-                .replace(/[➕⏳📅🛫✅]\s*\d{4}-\d{2}-\d{2}/g, '')  // Remove dates
+                .replace(/(?:➕|⏳|📅|🛫|✅|❌)\s*\d{4}-\d{2}-\d{2}/gu, '')  // Remove dates
                 .replace(/🔁\s+\S+(?:\s+\S+)*/g, '')  // Remove recurrence
                 .replace(/#[\w/-]+/g, '')            // Remove tags
                 .trim();
-
-              // Check completion status
-              const isCompleted = /^\s*- \[[xX]\]/.test(taskLine);
 
               // Extract priority
               let priority = null;
@@ -8665,7 +8687,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
               task = {
                 id: taskId,
                 title: title || '(empty task)',
-                status: isCompleted ? 'done' : 'open',
+                status: rawStatus === 'done' ? 'done' : 'open',
                 priority,
                 source: 'markdown-tasks/local',
                 description: null,
@@ -8699,6 +8721,10 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
 
     const esc = escapeHtmlEntities;
 
+    // Status the edit form starts on: the file's checkbox, else the database's
+    const currentStatus = rawStatus
+      || ({ done: 'done', completed: 'done', cancelled: 'cancelled' }[task.status] || 'todo');
+
     // Build body content based on whether this is an editable markdown task
     let bodyContent;
     if (isMarkdownTask) {
@@ -8715,9 +8741,11 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
 
           <!-- Status -->
           <div class="mb-3">
-            <div class="form-check">
-              <input class="form-check-input" type="checkbox" id="taskCompleted" name="completed" value="true" ${task.status === 'done' ? 'checked' : ''}>
-              <label class="form-check-label fw-semibold" for="taskCompleted">Completed</label>
+            <div class="form-label fw-semibold" id="taskStatusLabel">Status</div>
+            <div class="btn-group w-100 task-status-group" role="radiogroup" aria-labelledby="taskStatusLabel">
+              ${TASK_STATUSES.map(s => `
+              <input type="radio" class="btn-check" name="status" id="taskStatus-${s.value}" value="${s.value}" autocomplete="off" ${s.value === currentStatus ? 'checked' : ''}>
+              <label class="btn btn-outline-primary flex-fill px-1" for="taskStatus-${s.value}"><i class="${s.icon} me-1"></i>${s.label}</label>`).join('')}
             </div>
           </div>
 
@@ -8810,7 +8838,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
           scheduledDate: form.scheduledDate.value || null,
           startDate: form.startDate.value || null,
           tags: form.tags.value.trim() || null,
-          completed: form.completed.checked
+          status: form.status.value
         };
         try {
           const resp = await fetch('/task/edit', {

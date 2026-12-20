@@ -91,7 +91,7 @@ export function nodeInstallScript() {
 
 /**
  * Shell command that installs production dependencies in deployPath and
- * rebuilds native addons (better-sqlite3, canvas, node-pty) when the Node
+ * rebuilds native addons (such as canvas and node-pty) when the Node
  * ABI differs from the one they were last built for. `npm install` does not
  * recompile addons whose versions are unchanged, so without this a server
  * whose Node was upgraded by setup would load addons built for the old Node

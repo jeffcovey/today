@@ -253,13 +253,52 @@ function localDate(date = new Date()) {
   return date.toLocaleDateString('en-CA', { timeZone: tz });
 }
 
+// Completion or cancellation dates that ticking a box adds at its end
+// (`✅ 2026-12-12`, `❌ 2026-12-12`).
+const CHECKBOX_DATES_RE = /(?:\s+[✅❌]\s*\d{4}-\d{2}-\d{2})+\s*$/u;
+// Callout or blockquote markers before a line's own text.
+const QUOTE_PREFIX_RE = /^((?:[ \t]*>[ \t]?)*)(.*)$/s;
+
+// The text that identifies a checkbox item, without its dates.
+function checkboxKey(rest) {
+  return rest
+    .replace(/^\]\s*/, '')
+    .replace(/\r$/, '')
+    .replace(CHECKBOX_DATES_RE, '')
+    .trim()
+    .toLowerCase();
+}
+
+// Where to put back settled boxes the new text left out: right after the
+// headline paragraph, before anything else (a list, a callout, a fenced
+// block), so they never land inside or between another structure.
+function settledInsertIndex(body) {
+  const fenced = linesInsideFences(body);
+  const structure = /^\s*(?:>|[-*+]\s|\d+[.)]\s)/;
+  let index = body.findIndex((line) => line.trim() !== '');
+  if (index === -1) {
+    return body.length;
+  }
+  while (index < body.length && !fenced[index] && body[index].trim() !== '' && !structure.test(body[index])) {
+    index++;
+  }
+  // When checkboxes follow the headline, join them at the top of that list.
+  let next = index;
+  while (next < body.length && body[next].trim() === '') {
+    next++;
+  }
+  return next < body.length && !fenced[next] && CHECKBOX_RE.test(body[next]) ? next : index;
+}
+
 /**
  * Replace the text of one of the role's own earlier entries (`### HH:MM`)
  * in place, so an outdated headline or a wrong fact stops being repeated.
  *
  * What the user wrote survives: reply paragraphs inside the entry are kept
- * verbatim, after the new text, and a checkbox the user ticked or that was
- * cancelled keeps its state when the new text repeats the item. The entry
+ * verbatim, after the new text. A checkbox the user ticked or that was
+ * cancelled keeps its state when the new text repeats the item (matched
+ * without its ✅/❌ date), and is put back unchanged when the new text
+ * leaves it out. The entry
  * is stamped "*Amended <date> <time>.*" so the record shows it changed.
  * Without `status`, the entry's existing status line is kept.
  *
@@ -333,26 +372,71 @@ export function amendRoleEntry(filePath, role, time, text, { status, amendedAt }
           statusKey = oldStatus ? statusKeyFromLabel(oldStatus[1]) : undefined;
         }
 
-        const settledStates = new Map();
-        for (const line of old) {
-          const box = line.match(CHECKBOX_RE);
+        // Settled boxes in the old text, by item text, in order. The user's
+        // record of what was done or declined must outlive any rewrite.
+        // A box inside a fenced example is text, not a task.
+        const oldInsideFences = regionInsideFences.slice(0, old.length);
+        const settledBoxes = [];
+        old.forEach((line, index) => {
+          // A box inside a callout counts too (one this function kept
+          // there, or one the user ticked in Obsidian).
+          const rest = line.match(QUOTE_PREFIX_RE)[2];
+          const box = oldInsideFences[index] ? null : rest.match(CHECKBOX_RE);
           if (box && box[2] !== ' ') {
-            settledStates.set(box[3].trim().toLowerCase(), box[2]);
+            const plain = rest.replace(/\r$/, '');
+            settledBoxes.push({
+              key: checkboxKey(box[3]),
+              state: box[2],
+              dates: (plain.match(CHECKBOX_DATES_RE) || [''])[0],
+              line: plain.trimStart(),
+              used: false
+            });
           }
-        }
+        });
         let settled = 0;
-        const body = text.trim().split('\n').map((line) => {
-          const box = line.match(CHECKBOX_RE);
+        const newLines = text.trim().split('\n');
+        const newInsideFences = linesInsideFences(newLines);
+        const body = newLines.map((line, index) => {
+          if (newInsideFences[index]) {
+            return line;
+          }
+          // A repeated item keeps its state even inside a callout.
+          const [, quote, rest] = line.match(QUOTE_PREFIX_RE);
+          const box = rest.match(CHECKBOX_RE);
           if (!box) {
             return line;
           }
-          const state = settledStates.get(box[3].trim().toLowerCase());
-          if (!state) {
+          const key = checkboxKey(box[3]);
+          const kept = settledBoxes.find((candidate) => !candidate.used && candidate.key === key);
+          if (!kept) {
             return line;
           }
+          kept.used = true;
           settled++;
-          return `${box[1]}${state}${box[3]}`;
+          const cr = box[3].endsWith('\r') ? '\r' : '';
+          // The state and its date come from the old box, together.
+          const itemText = box[3].replace(/\r$/, '').replace(CHECKBOX_DATES_RE, '').replace(/\s+$/, '') + kept.dates;
+          return `${quote}${box[1]}${kept.state}${itemText}${cr}`;
         });
+        // A settled box the new text leaves out is put back as it was (as a
+        // top-level item, since its parent may be gone), so the amend can't
+        // silently erase it. One that was inside a callout comes back at the
+        // top level too, where the task list can see it.
+        const dropped = settledBoxes.filter((box) => !box.used).map((box) => box.line);
+        if (dropped.length > 0) {
+          const eol = body.some((line) => line.endsWith('\r')) ? '\r' : '';
+          const at = settledInsertIndex(body);
+          const touches = (i) => i >= 0 && i < body.length && body[i].trim() !== '' && !CHECKBOX_RE.test(body[i]);
+          const insert = dropped.map((line) => line + eol);
+          if (touches(at - 1)) {
+            insert.unshift(eol);
+          }
+          if (touches(at)) {
+            insert.push(eol);
+          }
+          body.splice(at, 0, ...insert);
+          settled += dropped.length;
+        }
 
         const stamp = amendedAt || `${localDate()} ${localTime()}`;
         const entry = [lines[from], ''];

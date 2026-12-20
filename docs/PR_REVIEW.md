@@ -1,21 +1,24 @@
 # Pull request review
 
-Claude reviews and fixes pull requests on a schedule. The owner merges.
+Claude reviews and fixes pull requests: first the session that opened one, then
+a scheduled pass for anything left. The owner merges.
 
 | Piece | What it does |
 | --- | --- |
 | [`REVIEW.md`](../REVIEW.md) | What a review looks for |
 | `.claude/skills/pr-review` | One review round, by a fresh agent |
-| `.claude/skills/pr-pass` | The scheduled run: review, fix, repeat |
+| `.claude/skills/pr-pass` | The scheduled run: review, fix, repeat, for PRs no session is working |
 | `bin/pr-ready` | Whether a PR is ready; `src/pr-ready.js` defines the rule |
 
 ## Life of a PR
 
 1. Open it as ready for review. Drafts are left alone.
-2. The next pass reviews it and posts `Claude review: <base>..<head> — …`.
-3. A separate agent fixes or answers the findings, failed checks, conflicts, and
-   threads, and another round reviews those fixes. That follow-up round counts
-   only confirmed findings, so the rounds settle.
+2. The session that opened it runs a review round at once (see below); without
+   one, the next pass does. A round posts `Claude review: <base>..<head> — …`.
+3. The findings, failed checks, conflicts, and threads are fixed or answered (by
+   that session, or by a separate fixer agent in the pass), and another round
+   reviews those fixes. That follow-up round counts only confirmed findings, so
+   the rounds settle.
 4. When it is green, up to date, and fully reviewed, it gets the
    `ready-to-merge` label. `bin/pr-ready` is the authority; the label is as old
    as the last pass.
@@ -23,10 +26,46 @@ Claude reviews and fixes pull requests on a schedule. The owner merges.
    `Claude needs Jeff at <sha>:` and waits for a reply or a push. A handoff
    that only asks whether to review again does not count.
 
-Sessions that open a PR keep watching it, but leave review fixes to the pass, or
-the two fix the same findings twice. Label a PR `hands-off` while working on it
-yourself, and remove the label after. It keeps the pass away, and the pass
-takes `ready-to-merge` off it, since the new commits are not reviewed. Only PRs by the owner, and
+### The session that opens a PR
+
+A session that opens a PR works it to READY itself, without waiting for the
+next pass:
+
+1. Label the PR `hands-off`.
+2. Run `pr-review` rounds. The reviewer is still a fresh subagent that did not
+   write the code.
+3. Fix or answer every counted finding, failed check, and conflict, following
+   **The fixer's brief** in `.claude/skills/pr-pass/SKILL.md` in full (no
+   `--no-verify` or force-push, a test that fails without each fix, a reply to
+   every finding, no private data, and the rest), with three exceptions:
+   - work where the session already is: its own checkout or worktree. The
+     brief's worktree rules (a fresh `mktemp -d` one, "never touch the main
+     checkout", "remove the worktree when done") do not apply. Its warning
+     about `.claude/worktrees/` does: Jest ignores tests there, so run
+     `npm test` and push from somewhere else;
+   - where the brief falls back to a `claude/` branch or a `Claude needs Jeff`
+     handoff, stop and tell the user instead;
+   - the `hands-off` label you placed in this session is not a reason to stop.
+     A head that is not your last push is: someone else is working on the PR,
+     so stop, leave the label on, and tell the user. If you cannot tell whose
+     label or push it is (a resumed session, say), treat it as someone else's.
+4. Repeat until `bin/pr-ready <N>` says READY, then remove `hands-off`.
+
+A session that stops before READY for any other reason removes the label too, so
+the pass can carry on from there. A session that dies first (a crash, a full context, a closed
+window) leaves the label behind, and the pass skips the PR from then on. Find
+such PRs with `gh pr list --label hands-off`, and remove the label to hand one
+back.
+
+The `ready-to-merge` label comes from the pass, not the session. The pass leaves
+alone a PR pushed to or commented on by `jeffcovey` in the last 30 minutes, and
+sessions push and comment as that account, so the label arrives with the first
+pass at least 30 minutes after the session's last push or comment.
+
+The `hands-off` label is what keeps a session and the pass from fixing the same
+findings twice: the pass leaves the PR alone, and takes `ready-to-merge` off it,
+since the new commits are not reviewed. Label a PR `hands-off` whenever you work
+on it yourself, and remove the label after. Only PRs by the owner, and
 Dependabot's, are worked on.
 
 ## Setting up the Routine

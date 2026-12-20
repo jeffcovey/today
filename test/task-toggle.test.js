@@ -140,6 +140,10 @@ describe('getRecurrenceRule', () => {
     expect(getRecurrenceRule('- [ ] A 🔁 every week #tag')).toBe('every week');
     expect(getRecurrenceRule('- [ ] A')).toBeNull();
   });
+
+  test('stops at a cancelled date, so re-saving a canceled task keeps one ❌ (issue #800)', () => {
+    expect(getRecurrenceRule('- [-] Water 🔁 every week ❌ 2026-12-16')).toBe('every week');
+  });
 });
 
 describe('calculateNextRecurrence', () => {

@@ -425,6 +425,13 @@ details.task-section summary::-webkit-details-marker {
   margin-right: 0.5rem;
 }
 
+/* How many tasks a folded callout hides; empty until a deferred list loads */
+details.task-section > summary[data-task-count]:not([data-task-count=""])::after {
+  content: " (" attr(data-task-count) ")";
+  color: var(--today-muted-text, inherit);
+  font-weight: normal;
+}
+
 /* Role-agent sections in a diary, laid out as cards (plugins/roles/web-cards.js) */
 .role-staff-head {
   display: flex;
@@ -987,6 +994,24 @@ html[data-theme="dark"] .editor-toolbar {
   max-height: 600px;
   display: flex;
   flex-direction: column;
+}
+
+.claude-remote-link {
+  display: block;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.85rem;
+  color: var(--today-link);
+  text-decoration: none;
+  border-bottom: 1px solid var(--today-border);
+}
+
+.claude-remote-link:hover,
+.claude-remote-link:focus-visible {
+  text-decoration: underline;
+}
+
+.claude-remote-link.d-none {
+  display: none !important;
 }
 
 .claude-session-loading {
@@ -2814,4 +2839,32 @@ body.console-frame .console-main {
 body.console-frame .console-terminal {
   border-radius: 0;
   border: none;
+}
+
+/* Status picker on the Edit Task page (issue #800). MDB fills a checked
+   outline button with a near-white tint that reads as unselected, so the
+   chosen status is filled the way the home tabs are: white ink on
+   --today-button-bg. */
+.task-status-group .btn-check:checked + .btn,
+.task-status-group .btn-check:checked + .btn:hover {
+  border-color: var(--today-button-bg);
+  background-color: var(--today-button-bg);
+  color: #ffffff;
+}
+
+.task-status-group .btn-check:focus-visible + .btn {
+  outline: 2px solid var(--today-accent);
+  outline-offset: 2px;
+}
+
+/* Four buttons share a phone's width: drop the icons and shrink the text so
+   each label stays on one or two lines. */
+@media (max-width: 575.98px) {
+  .task-status-group .btn {
+    font-size: 0.7rem;
+  }
+
+  .task-status-group .btn i {
+    display: none;
+  }
 }

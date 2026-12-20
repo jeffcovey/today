@@ -208,8 +208,11 @@ plugins/roles/report.js secretary --date 2026-10-15 --amend 16:10 "**Nothing to 
 The entry is found by its `### HH:MM` heading inside the role's own block
 (missing or ambiguous is an error). Its text is replaced; the user's reply
 paragraphs inside it are kept verbatim after the new text; a checkbox the
-user ticked or that was cancelled keeps its state when the new text repeats
-the item; the status line is kept unless `--status` is given; and the entry
+user ticked or that was cancelled keeps its state and its ✅/❌ date when the
+new text repeats the item (matched without the date, in or out of a
+callout), and is put back unchanged, as a top-level box under the headline,
+when the new text leaves it out (right after the headline paragraph,
+before any list, callout or code block); the status line is kept unless `--status` is given; and the entry
 gains a `*Amended <date> <time>.*` line so the record shows it changed.
 Those are the only permitted mutations of existing block content. User
 replies are never rewritten, and freehand edits of earlier entries
@@ -235,6 +238,27 @@ day), and writes atomically with compare-and-swap retries. Statuses: `ok`, `bloc
 `--check "<text>"` / `--cancel "<text>"` flip one open checkbox in the
 role's own block, and `--amend <HH:MM>` rewrites one of the role's own
 entries in place (see **Snapshots and checkboxes**).
+
+When the chief of staff appends an entry with status `needs-attention` or
+`blocked`, the writer also sends a Pushover notification. Its message is the
+entry's headline: the first line of text the web view shows for it (parsed with
+`marked`, as the page is; raw HTML blocks are skipped, since reports are
+markdown), or a generic line if there is none. It links to that
+day's plan in the web view. The chief passes the status with `--status`, as
+step 4 of its SKILL.md says. A vault whose roles were installed earlier keeps
+its own chief SKILL.md, since installing vault files never overwrites one: copy
+that `--status` paragraph from
+`plugins/roles/vault/roles/chief-of-staff/SKILL.md` into it, or the chief
+reports without a status and nothing is sent. It uses the
+`[notifications.pushover]` setup and the `TODAY_PUSHOVER_*` keys, from the
+environment or, when neither is there, from the encrypted `.env`. The link to
+the plan appears only when the report is written on a deployment with a
+configured public domain, and never where the web view would refuse the
+plan's path. Other roles, `ok` and `quiet` entries, and `--amend` never
+notify; the chief escalates with a new entry, not an amend. The roles
+plugin's `notify_statuses` setting changes which statuses notify; `[]` turns
+notifications off. A failed send, or a half setup (only one of the two keys),
+is reported as a warning and never fails the report, which is already written.
 
 ## Reading the past: plugins/roles/history.js
 
@@ -273,8 +297,9 @@ identified by its process start time, so a reused process ID is not mistaken for
 it; where that cannot be read (macOS outside a container, or a read that fails
 while the run is still alive), a run counts as going for at most an hour. A run that hangs holds up later ones until it is stopped. When the plugin is first enabled, it waits
 for the next run time rather than starting a run at once. Settings:
-`run_times`, `roles_directory` (default `roles`), and `chief_role` (default
-`chief-of-staff`).
+`run_times`, `roles_directory` (default `roles`), `chief_role` (default
+`chief-of-staff`), and `notify_statuses` (default `["needs-attention",
+"blocked"]`; see **Writing reports**).
 
 Only the chief of staff is started by the plugin; every other role runs as a
 subagent of its session.

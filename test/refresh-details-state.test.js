@@ -14,14 +14,16 @@ const {
   restoreDetailsState,
   deferredBlocksByKey,
   captureDeferredDetailsState,
-  restoreDeferredDetailsState
+  restoreDeferredDetailsState,
+  updateTaskCount
 } = new Function(
   `${helperSource}; return {
     captureDetailsState,
     restoreDetailsState,
     deferredBlocksByKey,
     captureDeferredDetailsState,
-    restoreDeferredDetailsState
+    restoreDeferredDetailsState,
+    updateTaskCount
   };`
 )();
 
@@ -78,10 +80,11 @@ function makeDeferredLoader(fetch) {
     'fetch',
     'restoreDeferredDetailsState',
     'deferredBlocksByKey',
+    'updateTaskCount',
     'console',
     'location',
     `${loaderSource}; return loadDeferredBlocks;`
-  )(fetch, restoreDeferredDetailsState, deferredBlocksByKey, console, {});
+  )(fetch, restoreDeferredDetailsState, deferredBlocksByKey, updateTaskCount, console, {});
 }
 
 describe('callout state across a content refresh', () => {
@@ -161,5 +164,50 @@ describe('callout state across a content refresh', () => {
     expect(load).toBeGreaterThan(restore);
     expect(insert).toBeGreaterThan(-1);
     expect(restoreBlock).toBeGreaterThan(insert);
+  });
+});
+
+describe('the count on a folded tasks callout', () => {
+  // A deferred block inside a folded callout whose summary carries data-task-count
+  function countedBlock({ countsTasks = true } = {}) {
+    const summary = { dataset: { taskCount: '' } };
+    const details = { querySelector: () => summary };
+    const block = {
+      dataset: { deferredSrc: '/_block?path=page.md&id=tasks', ...(countsTasks ? { countsTasks: '' } : {}) },
+      items: [],
+      closest: () => details,
+      querySelectorAll: selector => (selector === 'li' ? block.items : [])
+    };
+    Object.defineProperty(block, 'innerHTML', {
+      set(html) { block.items = html.match(/<li\b/g) || []; }
+    });
+    const root = { querySelectorAll: selector => (selector === '.deferred-block[data-deferred-src]' ? [block] : []) };
+    return { root, summary };
+  }
+
+  const respond = (body, ok = true) => async () => ({ ok, redirected: false, text: async () => body });
+
+  test('is filled in with the number of tasks once the list loads', async () => {
+    const { root, summary } = countedBlock();
+    await makeDeferredLoader(respond('<ul><li>a</li><li>b</li></ul>'))(root);
+    expect(summary.dataset.taskCount).toBe('2');
+  });
+
+  test('says 0 for an empty list', async () => {
+    const { root, summary } = countedBlock();
+    await makeDeferredLoader(respond('<p class="text-muted">No matching tasks</p>'))(root);
+    expect(summary.dataset.taskCount).toBe('0');
+  });
+
+  test('stays empty when the section could not load', async () => {
+    const { root, summary } = countedBlock();
+    await makeDeferredLoader(respond('<p>This section has changed. Reload</p>', false))(root);
+    expect(summary.dataset.taskCount).toBe('');
+  });
+
+  test('ignores other blocks inside the callout', async () => {
+    const { root, summary } = countedBlock({ countsTasks: false });
+    await makeDeferredLoader(respond('<ul><li>a</li></ul>'))(root);
+    expect(summary.dataset.taskCount).toBe('');
   });
 });
