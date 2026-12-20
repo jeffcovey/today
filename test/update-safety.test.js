@@ -143,6 +143,10 @@ describe('update safety', () => {
       expect(errorSpy).toHaveBeenCalledWith(
         '❌ better-sqlite3 is still not loadable after rebuilding.'
       );
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('delete node_modules/better-sqlite3, then run npm install')
+      );
+      expect(errorSpy.mock.calls.flat().join('\n')).not.toContain('npm rebuild');
     });
   });
 

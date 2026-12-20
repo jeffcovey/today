@@ -120,7 +120,7 @@ describe('db-health', () => {
       expect(dataFiles().filter(f => f.includes('backup'))).toEqual([]);
 
       const printed = console.log.mock.calls.flat().join('\n');
-      expect(printed).toContain('npm ci');
+      expect(printed).toContain('delete node_modules/better-sqlite3, then run npm install');
 
       driverError = null;
       expect(canary()).toBe('still here');
@@ -165,8 +165,8 @@ describe('db-health', () => {
       const result = await ensureHealthyDatabase({ verbose: true });
       expect(result.success).toBe(false);
       expect(result.recreated).toBe(false);
-      // The rebuild hint is only for a driver that failed to load
-      expect(console.log.mock.calls.flat().join('\n')).not.toContain('npm rebuild');
+      // The reinstall hint is only for a driver that failed to load
+      expect(console.log.mock.calls.flat().join('\n')).not.toContain('native module failed to load');
 
       driverError = null;
       expect(canary()).toBe('still here');
