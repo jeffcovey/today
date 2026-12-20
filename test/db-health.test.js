@@ -120,7 +120,7 @@ describe('db-health', () => {
       expect(dataFiles().filter(f => f.includes('backup'))).toEqual([]);
 
       const printed = console.log.mock.calls.flat().join('\n');
-      expect(printed).toContain('npm rebuild better-sqlite3');
+      expect(printed).toContain('npm ci');
 
       driverError = null;
       expect(canary()).toBe('still here');

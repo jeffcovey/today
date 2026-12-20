@@ -421,7 +421,7 @@ export async function ensureHealthyDatabase(options = {}) {
   if (health.unavailable && !forceRecreate) {
     error(`Cannot open database: ${health.reason}`);
     if (health.driverError) {
-      log('   The better-sqlite3 native module failed to load. Try: npm rebuild better-sqlite3');
+      log('   The better-sqlite3 native module failed to load. Reinstall dependencies on a supported platform: npm ci');
     }
     log(`   ${DB_PATH} was left untouched`);
     return { success: false, recreated: false, message: `Cannot open database: ${health.reason}` };
