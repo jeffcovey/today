@@ -164,6 +164,10 @@ describe('update safety', () => {
       expect(errorSpy).toHaveBeenCalledWith(
         '❌ Failed to rebuild better-sqlite3:', 'rebuild exited with code 1'
       );
+      // A failed rebuild stops there, without claiming that a rebuild ran
+      expect(errorSpy).not.toHaveBeenCalledWith(
+        '❌ better-sqlite3 is still not loadable after rebuilding.'
+      );
       expect(errorSpy).toHaveBeenCalledWith(
         expect.stringContaining('delete node_modules/better-sqlite3, then run npm install')
       );
