@@ -3,6 +3,9 @@ import { createRequire } from 'module';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { isAbsolute, join, resolve } from 'path';
 
+const REINSTALL_HINT = 'Reinstall it on a supported platform: delete node_modules/better-sqlite3, '
+  + 'then run npm install (npm install --production on a deployed server).';
+
 function getGitPath(projectRoot, pathName, execSync) {
   const gitPath = execSync(`git rev-parse --git-path ${pathName}`, {
     cwd: projectRoot,
@@ -41,19 +44,22 @@ export function ensureBetterSqliteBinding(projectRoot, execSync, loadDatabase = 
 
   if (bindingLoads()) return true;
 
+  // A rebuild compiles or downloads the binding on better-sqlite3 12.x. From
+  // 13.x the package ships prebuilt binaries and the rebuild does nothing, so
+  // when it doesn't help, the user is told to reinstall the package.
   console.error('⚠️  better-sqlite3 is not loadable. Rebuilding its native binding...');
   try {
     execSync('npm rebuild better-sqlite3', { cwd: projectRoot, stdio: 'inherit' });
   } catch (error) {
     console.error('❌ Failed to rebuild better-sqlite3:', error.message);
-    console.error('   Please run: npm rebuild better-sqlite3');
+    console.error(`   ${REINSTALL_HINT}`);
     return false;
   }
 
   if (bindingLoads()) return true;
 
   console.error('❌ better-sqlite3 is still not loadable after rebuilding.');
-  console.error('   Please run: npm rebuild better-sqlite3');
+  console.error(`   ${REINSTALL_HINT}`);
   return false;
 }
 
