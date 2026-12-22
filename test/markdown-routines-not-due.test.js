@@ -277,5 +277,18 @@ history:
     expect(after).toContain('  - date: 2020-02-01\n');
     expect(entries.map(e => e.date)).toContain('2020-02-01');
   });
+
+  test('a trailing comment is kept, and an impossible date is left alone', () => {
+    const { entries, after } = runFile(routine({
+      recurrence: 'monthly on the first day',
+      history: '  - date: 2020-03-01 # late\n    completed: 2\n    total: 2\n  - date: 2020-02-30\n    completed: 2\n    total: 2\n',
+      flag: false,
+      box: ' ',
+      scheduled: '2099-01-01'
+    }));
+    expect(after).toContain('  - date: 2020-04-01 # late\n');
+    expect(after).toContain('  - date: 2020-02-30\n');
+    expect(entries.map(e => e.date)).toContain('2020-04-01');
+  });
 });
 

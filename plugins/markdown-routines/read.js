@@ -313,10 +313,13 @@ function shiftHistoryToDueDates(history, parsed, todayStr, nextStepDate) {
   // - a newer entry already took that date, the same case further back.
   const taken = new Set();
   return history.map(h => {
-    // A date that isn't YYYY-MM-DD is left as it is
-    if (!h || typeof h.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(h.date)) return h;
-    const date = new TZDate(h.date + 'T00:00:00', configuredTimezone);
-    if (Number.isNaN(date.getTime())) return h;
+    if (!h || typeof h.date !== 'string') return h;
+    // The parser keeps trailing spaces and comments: read the date before
+    // them. One that isn't a real YYYY-MM-DD date is left as it is.
+    const token = h.date.trim().replace(/\s+#.*$/, '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(token)) return h;
+    const date = new TZDate(token + 'T00:00:00', configuredTimezone);
+    if (Number.isNaN(date.getTime()) || formatDate(date) !== token) return h;
     const due = formatDate(getNextPeriodStart(parsed, getCurrentPeriodStart(parsed, date)));
     const stays = due > todayStr || (nextStepDate && due >= nextStepDate) || taken.has(due);
     const moved = stays ? h : { ...h, date: due };
@@ -344,7 +347,11 @@ function markHistoryDue(content, history) {
     // on that line or a continuation line
     if (/^\s+-\s/.test(line)) entry = history[i++];
     const date = line.match(/^(\s+(?:-\s+)?date:\s*)(\S+)(.*)$/);
-    if (date && entry && typeof entry.date === 'string') lines[n] = date[1] + entry.date + date[3];
+    // Replace only the date itself, and only with a moved (clean) date
+    if (date && entry && typeof entry.date === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && entry.date !== date[2]) {
+      lines[n] = date[1] + entry.date + date[3];
+    }
   }
   lines.push('history_dates: due');
   return '---\n' + lines.join('\n') + '\n---' + content.slice(match[0].length);
