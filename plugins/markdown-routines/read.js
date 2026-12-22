@@ -304,17 +304,20 @@ function historyNeedsShift(parsed) {
   return true;
 }
 
-function shiftHistoryToDueDates(history, parsed, todayStr) {
-  // Newest first, as the history is kept. An entry stays where it is if its
-  // next period hasn't come yet (written by hand for its own period), or if a
-  // newer entry already took that date: a reset that fell on a due day filed
-  // that entry under the right date already.
+function shiftHistoryToDueDates(history, parsed, todayStr, nextStepDate) {
+  // Newest first, as the history is kept. An entry stays where it is if:
+  // - its next period hasn't come yet (written by hand for its own period);
+  // - its next period is on or after the steps' scheduled date: a one-early
+  //   entry's next period is a due date already past, so this one was filed
+  //   right, by a reset that fell on a due day;
+  // - a newer entry already took that date, the same case further back.
   const taken = new Set();
   return history.map(h => {
     if (!h || typeof h.date !== 'string') return h;
     const date = new TZDate(h.date + 'T00:00:00', configuredTimezone);
     const due = formatDate(getNextPeriodStart(parsed, getCurrentPeriodStart(parsed, date)));
-    const moved = due > todayStr || taken.has(due) ? h : { ...h, date: due };
+    const stays = due > todayStr || (nextStepDate && due >= nextStepDate) || taken.has(due);
+    const moved = stays ? h : { ...h, date: due };
     taken.add(moved.date);
     return moved;
   });
@@ -326,19 +329,20 @@ function shiftHistoryToDueDates(history, parsed, todayStr) {
 function markHistoryDue(content, history) {
   const match = content.match(/^---\n([\s\S]*?)\n---/);
   if (!match) return content;
-  const lines = match[1].split('\n');
+  const lines = match[1].split('\n').filter(line => !/^history_dates:/.test(line));
   let inHistory = false;
   let i = 0;
+  let entry = null;
   for (let n = 0; n < lines.length; n++) {
     const line = lines[n];
     if (/^history:/.test(line)) { inHistory = true; continue; }
     if (inHistory && /^[^\s#]/.test(line)) inHistory = false;
     if (!inHistory) continue;
-    if (!/^\s+-\s/.test(line)) continue;
-    // Each item line is one parsed history entry, in order
-    const entry = history[i++];
-    const item = line.match(/^(\s+-\s+date:\s*)(\S+)(.*)$/);
-    if (item && entry && typeof entry.date === 'string') lines[n] = item[1] + entry.date + item[3];
+    // Each item line starts one parsed history entry, in order; its date is
+    // on that line or a continuation line
+    if (/^\s+-\s/.test(line)) entry = history[i++];
+    const date = line.match(/^(\s+(?:-\s+)?date:\s*)(\S+)(.*)$/);
+    if (date && entry && typeof entry.date === 'string') lines[n] = date[1] + entry.date + date[3];
   }
   lines.push('history_dates: due');
   return '---\n' + lines.join('\n') + '\n---' + content.slice(match[0].length);
@@ -359,14 +363,16 @@ function processRoutine(filePath, today) {
   const fileRelToVault = path.relative(vaultBase, path.resolve(projectRoot, filePath)).split(path.sep).join('/');
   const parsed = parseRecurrence(recurrence);
   let history = frontMatter.history || [];
-  const migrateHistory = frontMatter.history_dates !== 'due';
-  if (migrateHistory && historyNeedsShift(parsed)) {
-    history = shiftHistoryToDueDates(history, parsed, getTodayStr());
-  }
 
   // Find all tasks
   const tasks = findTasks(body);
   const totalTasks = tasks.length;
+
+  const migrateHistory = frontMatter.history_dates !== 'due';
+  if (migrateHistory && historyNeedsShift(parsed)) {
+    const stepDates = tasks.map(t => t.scheduledDate).filter(Boolean).sort();
+    history = shiftHistoryToDueDates(history, parsed, getTodayStr(), stepDates[0] || null);
+  }
 
   if (totalTasks === 0) {
     return {

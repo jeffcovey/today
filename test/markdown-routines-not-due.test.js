@@ -231,5 +231,38 @@ history:
     const { after } = runFile(old);
     expect(after).toBe(old.replace('2020-01-01', '2020-02-01').replace('    total: 2\n---', '    total: 2\nhistory_dates: due\n---'));
   });
+
+  test('the newest entry stays when it was filed on its due date', () => {
+    // Tuesday 2020-01-07's run was filed right, by a reset on a due day:
+    // its next period is the steps' scheduled date, Thursday the 9th. That
+    // day's reset now adds the 9th, with no duplicate.
+    const { after } = runFile(routine({
+      recurrence: 'weekly on Tuesday and Thursday',
+      history: '  - date: 2020-01-07\n    completed: 2\n    total: 2\n',
+      flag: false,
+      box: ' ',
+      scheduled: '2020-01-09'
+    }));
+    expect(after).toContain('history:\n  - date: 2020-01-09\n    completed: 0\n    total: 2\n  - date: 2020-01-07\n    completed: 2\n');
+  });
+
+  test('a date on a continuation line moves too, and the flag is not doubled', () => {
+    const old = `---
+name: Review
+recurrence: monthly on the first day
+history_dates: old
+history:
+  - completed: 2
+    date: 2020-01-01
+    total: 2
+---
+
+- [ ] Step one ⏳ 2099-01-01
+`;
+    const { after } = runFile(old);
+    expect(after).toContain('    date: 2020-02-01\n');
+    expect(after.match(/^history_dates:/gm)).toEqual(['history_dates:']);
+    expect(after).toContain('history_dates: due');
+  });
 });
 

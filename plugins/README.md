@@ -243,6 +243,8 @@ The read command reads data and outputs JSON. It can be written in any language.
 
 The `id` field should uniquely identify entries and encode location information (e.g., `filepath:lineNum`) for incremental updates.
 
+For `habits` plugins, an incremental read with `files_processed` replaces every stored row of each `habit_id` it returns, so it must return all of a habit's rows, not only the changed ones.
+
 Optional `metadata` keys for read commands:
 - `message`: surfaced in sync output on success
 - `hint`: additional context shown with `message`

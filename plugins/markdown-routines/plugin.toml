@@ -26,10 +26,14 @@ counts a monthly review only in the week it was due. On a day a non-daily
 routine isn't due, its row for that day is 'skipped'.
 
 Older history named the period before the due one. The first sync moves those
-dates forward one period and adds `history_dates: due` to the file. A routine
-due on consecutive days (on weekdays, on weekends) keeps its dates, and so
-does an entry whose next period hasn't come yet. Entries written by hand may
-need checking.
+dates forward one period and adds `history_dates: due` to the file. These keep
+their dates, because the old code filed them right or they were written by hand:
+- every entry of a routine due on consecutive days (daily, on weekdays, on
+  weekends) or on the last day of the month
+- an entry whose next period hasn't come yet, or is on or after the steps'
+  scheduled date
+- an entry whose next period a newer entry already has
+Entries written by hand may still need checking.
 
 Recurrence patterns supported:
 - daily
