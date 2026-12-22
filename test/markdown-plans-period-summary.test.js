@@ -4,7 +4,7 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import {
   childSummaries, completedTasksInPeriodQuery, diaryForGaps, diaryInPeriodQuery, expectedChildPeriods,
-  formatSummaryContext, shortestPeriodsFirst, summaryPrompt, timeByActivityQuery, waitingForChildSummaries,
+  formatSummaryContext, lastDayCovered, shortestPeriodsFirst, summaryPrompt, timeByActivityQuery, waitingForChildSummaries,
   COMPLETED_TASK_LIMIT,
 } from '../plugins/markdown-plans/period-summary.js';
 
@@ -80,6 +80,21 @@ describe('childSummaries', () => {
   });
 });
 
+describe('lastDayCovered', () => {
+  test('a day or week covers through its own end', () => {
+    expect(lastDayCovered('day', '2026-12-31', '2026-12-31')).toBe('2026-12-31');
+    expect(lastDayCovered('week', '2026-12-28', '2027-01-03')).toBe('2027-01-03');
+  });
+
+  test('a month, quarter or year covers through its last week', () => {
+    expect(lastDayCovered('month', '2026-12-01', '2026-12-31')).toBe('2027-01-03');
+    expect(lastDayCovered('quarter', '2026-10-01', '2026-12-31')).toBe('2027-01-03');
+    expect(lastDayCovered('year', '2026-01-01', '2026-12-31')).toBe('2027-01-03');
+    // March 2030 ends on a Sunday, so its last week ends with it.
+    expect(lastDayCovered('month', '2030-03-01', '2030-03-31')).toBe('2030-03-31');
+  });
+});
+
 describe('shortestPeriodsFirst', () => {
   test('weeks before months before quarters before years, whatever the names', () => {
     expect(shortestPeriodsFirst([
@@ -95,32 +110,39 @@ describe('waitingForChildSummaries', () => {
 
   test('waits while an existing child plan has a blank summary that may still be written', () => {
     const children = [day('2030-03-09', 'Done.'), day('2030-03-10', '')];
-    expect(waitingForChildSummaries({ children, today: '2030-03-11' })).toBe(true);
-    expect(waitingForChildSummaries({ children, today: '2030-03-17' })).toBe(true);
+    expect(waitingForChildSummaries({ children, childType: 'day', today: '2030-03-11' })).toBe(true);
+    expect(waitingForChildSummaries({ children, childType: 'day', today: '2030-03-17' })).toBe(true);
   });
 
   test('stops waiting once every blank child is past the grace period, so the diary can stand in', () => {
     const children = [day('2030-03-09', 'Done.'), day('2030-03-10', '')];
-    expect(waitingForChildSummaries({ children, today: '2030-03-18' })).toBe(false);
+    expect(waitingForChildSummaries({ children, childType: 'day', today: '2030-03-18' })).toBe(false);
   });
 
   test("counts from each blank child's end, so an early blank day doesn't hold the week longer than its own window", () => {
     const children = [day('2030-03-04', ''), day('2030-03-10', 'Done.')];
-    expect(waitingForChildSummaries({ children, today: '2030-03-11' })).toBe(true);
-    expect(waitingForChildSummaries({ children, today: '2030-03-12' })).toBe(false);
+    expect(waitingForChildSummaries({ children, childType: 'day', today: '2030-03-11' })).toBe(true);
+    expect(waitingForChildSummaries({ children, childType: 'day', today: '2030-03-12' })).toBe(false);
   });
 
   test("a month waits for a last week that ends after the month does", () => {
     // December 2026 ends Thursday Dec 31; its last week runs Dec 28 – Jan 3.
     const weeks = [{ start: '2026-12-21', end: '2026-12-27', summary: 'Done.', hasPlan: true },
       { start: '2026-12-28', end: '2027-01-03', summary: '', hasPlan: true }];
-    expect(waitingForChildSummaries({ children: weeks, today: '2027-01-08' })).toBe(true);
-    expect(waitingForChildSummaries({ children: weeks, today: '2027-01-11' })).toBe(false);
+    expect(waitingForChildSummaries({ children: weeks, childType: 'week', today: '2027-01-08' })).toBe(true);
+    expect(waitingForChildSummaries({ children: weeks, childType: 'week', today: '2027-01-11' })).toBe(false);
+  });
+
+  test('a quarter waits for a last month whose last week ends after the quarter does', () => {
+    const months = [{ start: '2026-11-01', end: '2026-11-30', summary: 'Done.', hasPlan: true },
+      { start: '2026-12-01', end: '2026-12-31', summary: '', hasPlan: true }];
+    expect(waitingForChildSummaries({ children: months, childType: 'month', today: '2027-01-10' })).toBe(true);
+    expect(waitingForChildSummaries({ children: months, childType: 'month', today: '2027-01-11' })).toBe(false);
   });
 
   test("doesn't wait for children with no plan file, which nothing will summarize", () => {
     const children = [day('2030-03-09', 'Done.'), day('2030-03-10', '', false)];
-    expect(waitingForChildSummaries({ children, today: '2030-03-11' })).toBe(false);
+    expect(waitingForChildSummaries({ children, childType: 'day', today: '2030-03-11' })).toBe(false);
   });
 });
 

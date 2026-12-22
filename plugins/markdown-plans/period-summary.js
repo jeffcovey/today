@@ -27,10 +27,10 @@ export const DIARY_ENTRY_LIMIT = 60;
 export const DIARY_ENTRY_CHARS = 400;
 
 /**
- * How many days after a child period ends its blank summary may still be
- * filled in. Daily summaries are generated for each of the past 7 days, and
- * a week waits the same 7 days past its own last blank day, so a parent that
- * waits 7 days past each blank child's end never runs ahead of the child.
+ * How many days after its last day a blank summary may still be filled in.
+ * Daily summaries are generated for each of the past 7 days, and each longer
+ * period waits on its children the same way, so a period's summary can
+ * change until 7 days after the last day it covers (see lastDayCovered()).
  */
 export const CHILD_SUMMARY_GRACE_DAYS = 7;
 
@@ -138,14 +138,34 @@ export function childSummaries({ plansDir, planType, start, end }) {
 }
 
 /**
- * Whether a period's summary should wait for its children: some child plan
- * exists with a blank summary that may still be filled in, because that
- * child ended within the last `graceDays` days. The wait runs from each
- * child's own end, not the parent's: a month's last week can end after the
- * month does, and the month must not be written while that week still waits.
+ * The last day whose daily summary feeds a period's summary. A day or week
+ * covers through its own end; a month also covers the rest of its last week,
+ * which can run up to 3 days into the next month; a quarter or year covers
+ * whatever its last month does.
  */
-export function waitingForChildSummaries({ children, today, graceDays = CHILD_SUMMARY_GRACE_DAYS }) {
-  return children.some((c) => c.hasPlan && !c.summary && dayNumber(today) - dayNumber(c.end) <= graceDays);
+export function lastDayCovered(type, start, end) {
+  const childType = CHILD_TYPE[type];
+  if (!childType || childType === 'day') return end;
+  const last = expectedChildPeriods(childType, start, end).at(-1);
+  return last ? lastDayCovered(childType, last.start, last.end) : end;
+}
+
+/**
+ * Whether a period's summary should wait for its children: some child plan
+ * exists with a blank summary that may still be filled in, because the last
+ * day that child covers is within the last `graceDays` days. Counting from
+ * what each child covers, not from the parent's end, keeps a month from
+ * being written while its last week still waits, and a quarter from being
+ * written while its last month does.
+ *
+ * @param {object} opts
+ * @param {Array} opts.children - from childSummaries().
+ * @param {string} opts.childType - CHILD_TYPE of the parent.
+ * @param {string} opts.today - YYYY-MM-DD.
+ */
+export function waitingForChildSummaries({ children, childType, today, graceDays = CHILD_SUMMARY_GRACE_DAYS }) {
+  return children.some((c) => c.hasPlan && !c.summary
+    && dayNumber(today) - dayNumber(lastDayCovered(childType, c.start, c.end)) <= graceDays);
 }
 
 const PERIOD_RANK = { day: 0, week: 1, month: 2, quarter: 3, year: 4 };

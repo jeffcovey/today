@@ -35,7 +35,7 @@ import { getTimezone } from '../../src/config.js';
 import { getLocalDayUTCRange } from '../../src/date-utils.js';
 import { completedTasksQuery, completedTasksSection, formatPlanningSection, groundRules } from './planning-prompt.js';
 import {
-  childSummaries, completedTasksInPeriodQuery, diaryForGaps, diaryInPeriodQuery, formatSummaryContext, summaryPrompt,
+  CHILD_TYPE, childSummaries, completedTasksInPeriodQuery, diaryForGaps, diaryInPeriodQuery, formatSummaryContext, summaryPrompt,
   shortestPeriodsFirst, timeByActivityQuery, waitingForChildSummaries,
 } from './period-summary.js';
 import { setFrontmatterField } from '../../src/plan-summaries.js';
@@ -3757,7 +3757,7 @@ async function generatePlanSummary(planPath, planType, startDate, endDate, today
   const end = formatDateStr(endDate);
 
   const children = childSummaries({ plansDir, planType, start, end });
-  if (waitingForChildSummaries({ children, today: todayStr })) {
+  if (waitingForChildSummaries({ children, childType: CHILD_TYPE[planType], today: todayStr })) {
     return { skip: 'waiting for child summaries' };
   }
 
