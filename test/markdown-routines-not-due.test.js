@@ -264,5 +264,18 @@ history:
     expect(after.match(/^history_dates:/gm)).toEqual(['history_dates:']);
     expect(after).toContain('history_dates: due');
   });
+
+  test('a history date that is not YYYY-MM-DD is left alone, and rows still come', () => {
+    const { entries, after } = runFile(routine({
+      recurrence: 'monthly on the first day',
+      history: '  - date: 2020-1-5\n    completed: 2\n    total: 2\n  - date: 2020-01-01\n    completed: 2\n    total: 2\n',
+      flag: false,
+      box: ' ',
+      scheduled: '2099-01-01'
+    }));
+    expect(after).toContain('  - date: 2020-1-5\n');
+    expect(after).toContain('  - date: 2020-02-01\n');
+    expect(entries.map(e => e.date)).toContain('2020-02-01');
+  });
 });
 

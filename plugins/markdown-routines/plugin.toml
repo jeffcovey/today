@@ -33,7 +33,10 @@ their dates, because the old code filed them right or they were written by hand:
 - an entry whose next period hasn't come yet, or is on or after the steps'
   scheduled date
 - an entry whose next period a newer entry already has
-Entries written by hand may still need checking.
+Entries written by hand may still need checking, and so may entries written
+after a gap in syncing: a reset that fell on a due day after a whole missed
+period filed its entry right, but the file can't tell it from a one-early one,
+so it moves a period late.
 
 Recurrence patterns supported:
 - daily

@@ -313,8 +313,10 @@ function shiftHistoryToDueDates(history, parsed, todayStr, nextStepDate) {
   // - a newer entry already took that date, the same case further back.
   const taken = new Set();
   return history.map(h => {
-    if (!h || typeof h.date !== 'string') return h;
+    // A date that isn't YYYY-MM-DD is left as it is
+    if (!h || typeof h.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(h.date)) return h;
     const date = new TZDate(h.date + 'T00:00:00', configuredTimezone);
+    if (Number.isNaN(date.getTime())) return h;
     const due = formatDate(getNextPeriodStart(parsed, getCurrentPeriodStart(parsed, date)));
     const stays = due > todayStr || (nextStepDate && due >= nextStepDate) || taken.has(due);
     const moved = stays ? h : { ...h, date: due };
@@ -370,8 +372,9 @@ function processRoutine(filePath, today) {
 
   const migrateHistory = frontMatter.history_dates !== 'due';
   if (migrateHistory && historyNeedsShift(parsed)) {
-    const stepDates = tasks.map(t => t.scheduledDate).filter(Boolean).sort();
-    history = shiftHistoryToDueDates(history, parsed, getTodayStr(), stepDates[0] || null);
+    // The same step date the reset reads
+    const stepDate = tasks.find(t => t.scheduledDate)?.scheduledDate || null;
+    history = shiftHistoryToDueDates(history, parsed, getTodayStr(), stepDate);
   }
 
   if (totalTasks === 0) {
