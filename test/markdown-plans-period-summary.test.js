@@ -3,9 +3,35 @@ import os from 'os';
 import path from 'path';
 import Database from 'better-sqlite3';
 import {
-  childSummaries, completedTasksInPeriodQuery, diaryInPeriodQuery, formatSummaryContext,
-  summaryPrompt, timeByActivityQuery, COMPLETED_TASK_LIMIT,
+  childSummaries, completedTasksInPeriodQuery, diaryForGaps, diaryInPeriodQuery, expectedChildPeriods,
+  formatSummaryContext, shortestPeriodsFirst, summaryPrompt, timeByActivityQuery, waitingForChildSummaries,
+  COMPLETED_TASK_LIMIT,
 } from '../plugins/markdown-plans/period-summary.js';
+
+describe('expectedChildPeriods', () => {
+  test('a week is its seven days', () => {
+    const days = expectedChildPeriods('day', '2030-03-04', '2030-03-10');
+    expect(days.map(d => d.start)).toEqual(['2030-03-04', '2030-03-05', '2030-03-06', '2030-03-07', '2030-03-08', '2030-03-09', '2030-03-10']);
+    expect(days[0].label).toBe('Monday, March 4, 2030');
+  });
+
+  test('a month holds the weeks with four or more of their days in it', () => {
+    // March 2030 starts on a Friday: the week of Feb 25 has only 3 days in March.
+    const weeks = expectedChildPeriods('week', '2030-03-01', '2030-03-31');
+    expect(weeks.map(w => w.start)).toEqual(['2030-03-04', '2030-03-11', '2030-03-18', '2030-03-25']);
+    expect(weeks[0].label).toBe('Week of Mar 4 – Mar 10, 2030');
+    // December 2026 starts on a Tuesday: the week of Nov 30 has 6 days in December.
+    expect(expectedChildPeriods('week', '2026-12-01', '2026-12-31')[0].start).toBe('2026-11-30');
+  });
+
+  test('a quarter is its months and a year its quarters', () => {
+    expect(expectedChildPeriods('month', '2030-10-01', '2030-12-31').map(m => [m.label, m.end]))
+      .toEqual([['October 2030', '2030-10-31'], ['November 2030', '2030-11-30'], ['December 2030', '2030-12-31']]);
+    expect(expectedChildPeriods('quarter', '2030-01-01', '2030-12-31').map(q => [q.label, q.start, q.end]))
+      .toEqual([['Q1 2030', '2030-01-01', '2030-03-31'], ['Q2 2030', '2030-04-01', '2030-06-30'],
+        ['Q3 2030', '2030-07-01', '2030-09-30'], ['Q4 2030', '2030-10-01', '2030-12-31']]);
+  });
+});
 
 describe('childSummaries', () => {
   let dir;
@@ -13,39 +39,69 @@ describe('childSummaries', () => {
 
   beforeAll(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'period-summary-'));
-    write('2026_Q4_12_W51_00.md', 'week_summary: the week itself');
-    write('2026_Q4_12_W51_14.md', 'daily_summary: "Monday: worked on the site."');
-    write('2026_Q4_12_W51_15.md', 'daily_summary:');
-    write('2026_Q4_12_W51_20.md', 'daily_summary: Sunday rest.');
-    write('2026_Q4_12_W50_13.md', 'daily_summary: The Sunday before.');
-    write('2026_Q4_12_W52_21.md', 'daily_summary: The Monday after.');
-    write('2026_Q4_12_W49_00.md', 'week_summary: Week 49.');
-    write('2026_Q4_12_W01_00.md', 'week_summary: Next year\'s week 1, filed under December.');
+    write('2030_Q1_03_W10_00.md', 'week_summary: the week itself');
+    write('2030_Q1_03_W10_04.md', 'daily_summary: "Monday: wrote the newsletter."');
+    write('2030_Q1_03_W10_05.md', 'daily_summary:');
+    write('2030_Q1_03_W10_10.md', 'daily_summary: Sunday rest.');
+    write('2030_Q1_03_W09_03.md', 'daily_summary: The Sunday before.');
+    write('2030_Q1_03_W11_11.md', 'daily_summary: The Monday after.');
     write('notes.md', 'daily_summary: not a plan');
   });
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  test('a week gets its own daily plans, in order, with blank ones kept as empty', () => {
-    const days = childSummaries({ plansDir: dir, planType: 'week', start: '2026-12-14', end: '2026-12-20' });
-    expect(days.map(d => [d.start, d.summary])).toEqual([
-      ['2026-12-14', 'Monday: worked on the site.'],
-      ['2026-12-15', ''],
-      ['2026-12-20', 'Sunday rest.'],
+  test('every day of the week, with days that have no plan marked as missing', () => {
+    const days = childSummaries({ plansDir: dir, planType: 'week', start: '2030-03-04', end: '2030-03-10' });
+    expect(days.map(d => [d.start, d.summary, d.hasPlan])).toEqual([
+      ['2030-03-04', 'Monday: wrote the newsletter.', true],
+      ['2030-03-05', '', true],
+      ['2030-03-06', '', false],
+      ['2030-03-07', '', false],
+      ['2030-03-08', '', false],
+      ['2030-03-09', '', false],
+      ['2030-03-10', 'Sunday rest.', true],
     ]);
-    expect(days[0].label).toBe('Monday, December 14, 2026');
   });
 
-  test('a month gets the weeks with most of their days in it', () => {
-    // W49 runs Nov 30 – Dec 6: six of its seven days are in December.
-    const weeks = childSummaries({ plansDir: dir, planType: 'month', start: '2026-12-01', end: '2026-12-31' });
-    expect(weeks.map(w => w.summary)).toEqual(['Week 49.', 'the week itself']);
-    const november = childSummaries({ plansDir: dir, planType: 'month', start: '2026-11-01', end: '2026-11-30' });
-    expect(november).toEqual([]);
+  test('a month uses the week plans it holds', () => {
+    const weeks = childSummaries({ plansDir: dir, planType: 'month', start: '2030-03-01', end: '2030-03-31' });
+    expect(weeks.map(w => [w.start, w.summary])).toEqual([
+      ['2030-03-04', 'the week itself'], ['2030-03-11', ''], ['2030-03-18', ''], ['2030-03-25', ''],
+    ]);
   });
 
-  test('a missing directory or a daily plan has no children', () => {
-    expect(childSummaries({ plansDir: path.join(dir, 'nope'), planType: 'week', start: '2026-12-14', end: '2026-12-20' })).toEqual([]);
-    expect(childSummaries({ plansDir: dir, planType: 'day', start: '2026-12-14', end: '2026-12-14' })).toEqual([]);
+  test('a missing directory leaves every child missing; a daily plan has no children', () => {
+    const days = childSummaries({ plansDir: path.join(dir, 'nope'), planType: 'week', start: '2030-03-04', end: '2030-03-10' });
+    expect(days).toHaveLength(7);
+    expect(days.every(d => !d.hasPlan && d.summary === '')).toBe(true);
+    expect(childSummaries({ plansDir: dir, planType: 'day', start: '2030-03-04', end: '2030-03-04' })).toEqual([]);
+  });
+});
+
+describe('shortestPeriodsFirst', () => {
+  test('weeks before months before quarters before years, whatever the names', () => {
+    expect(shortestPeriodsFirst([
+      '2030_00.md', '2030_Q1_00.md', '2030_Q1_03_00.md', '2030_Q1_03_W11_00.md', '2030_Q1_03_W10_00.md', 'notes.md',
+    ])).toEqual([
+      '2030_Q1_03_W10_00.md', '2030_Q1_03_W11_00.md', '2030_Q1_03_00.md', '2030_Q1_00.md', '2030_00.md', 'notes.md',
+    ]);
+  });
+});
+
+describe('waitingForChildSummaries', () => {
+  const blankPlan = [{ hasPlan: true, summary: 'Done.' }, { hasPlan: true, summary: '' }];
+
+  test('waits while an existing child plan has a blank summary that may still be written', () => {
+    expect(waitingForChildSummaries({ children: blankPlan, end: '2030-03-10', today: '2030-03-11' })).toBe(true);
+    expect(waitingForChildSummaries({ children: blankPlan, end: '2030-03-10', today: '2030-03-17' })).toBe(true);
+  });
+
+  test('stops waiting after the grace period, so the diary can stand in', () => {
+    expect(waitingForChildSummaries({ children: blankPlan, end: '2030-03-10', today: '2030-03-18' })).toBe(false);
+  });
+
+  test("doesn't wait for children with no plan file, which nothing will summarize", () => {
+    const noPlan = [{ hasPlan: true, summary: 'Done.' }, { hasPlan: false, summary: '' }];
+    expect(waitingForChildSummaries({ children: noPlan, end: '2030-03-10', today: '2030-03-11' })).toBe(false);
   });
 });
 
@@ -57,31 +113,31 @@ describe('period queries', () => {
     CREATE TABLE diary (date TEXT, text TEXT);
   `);
   const task = db.prepare('INSERT INTO tasks VALUES (?, ?, ?, ?)');
-  task.run('Clean the vault', 'completed', '2026-12-14T23:59:59', null);
-  task.run('Clean the vault', 'completed', '2026-12-15T23:59:59', null);
-  task.run('Make up the back room', 'completed', '2026-12-16T10:00:00', null);
-  task.run('Before the week', 'completed', '2026-12-13T23:59:59', null);
-  task.run('After the week', 'completed', '2026-12-21T00:00:00', null);
+  task.run('Water the ferns', 'completed', '2030-03-04T23:59:59', null);
+  task.run('Water the ferns', 'completed', '2030-03-05T23:59:59', null);
+  task.run('Mail the package', 'completed', '2030-03-06T10:00:00', null);
+  task.run('Before the week', 'completed', '2030-03-03T23:59:59', null);
+  task.run('After the week', 'completed', '2030-03-11T00:00:00', null);
   // Only synced during the week: an open task must not count.
-  task.run('Contact Vince', 'open', null, '2026-12-16T12:00:00');
+  task.run('Call Pat', 'open', null, '2030-03-06T12:00:00');
   const log = db.prepare('INSERT INTO time_logs VALUES (?, ?, ?)');
   // 8 PM Sunday Eastern is Monday in UTC; it still belongs to Sunday.
-  log.run('Zazen #topic/meditation', '2026-12-20T20:00:00-05:00', 45);
-  log.run('Zazen #topic/meditation', '2026-12-14T08:00:00-05:00', 30);
-  log.run('Hosting #topic/hosting', '2026-12-16T10:00:00-05:00', 120);
-  log.run('Hosting #topic/hosting', '2026-12-21T10:00:00-05:00', 600);
-  log.run('Running', '2026-12-16T11:00:00-05:00', null);
+  log.run('Reading #topic/reading', '2030-03-10T20:00:00-05:00', 45);
+  log.run('Reading #topic/reading', '2030-03-04T08:00:00-05:00', 30);
+  log.run('Gardening #topic/home', '2030-03-06T10:00:00-05:00', 120);
+  log.run('Gardening #topic/home', '2030-03-11T10:00:00-05:00', 600);
+  log.run('Running', '2030-03-06T11:00:00-05:00', null);
   const entry = db.prepare('INSERT INTO diary VALUES (?, ?)');
-  entry.run('2026-12-15T11:26:00', 'Flashcards.');
-  entry.run('2026-12-14T09:52:00', 'Power out again.');
-  entry.run('2026-12-22T09:00:00', 'Too late.');
+  entry.run('2030-03-05T11:00:00', 'Second entry.');
+  entry.run('2030-03-04T09:00:00', `First entry. ${'x'.repeat(1000)}`);
+  entry.run('2030-03-12T09:00:00', 'Too late.');
 
-  const range = { start: '2026-12-14', end: '2026-12-20' };
+  const range = { start: '2030-03-04', end: '2030-03-10' };
 
   test('completed tasks are only those completed in the period, most repeated first', () => {
     expect(db.prepare(completedTasksInPeriodQuery(range)).all()).toEqual([
-      { title: 'Clean the vault', times: 2 },
-      { title: 'Make up the back room', times: 1 },
+      { title: 'Water the ferns', times: 2 },
+      { title: 'Mail the package', times: 1 },
     ]);
   });
 
@@ -91,63 +147,92 @@ describe('period queries', () => {
 
   test('time is grouped by activity on the local date it started', () => {
     expect(db.prepare(timeByActivityQuery(range)).all()).toEqual([
-      { description: 'Hosting #topic/hosting', minutes: 120 },
-      { description: 'Zazen #topic/meditation', minutes: 75 },
+      { description: 'Gardening #topic/home', minutes: 120 },
+      { description: 'Reading #topic/reading', minutes: 75 },
     ]);
   });
 
-  test('diary entries in the period, oldest first', () => {
-    expect(db.prepare(diaryInPeriodQuery(range)).all().map(d => d.text)).toEqual(['Power out again.', 'Flashcards.']);
+  test('diary entries in the period, oldest first, cut short in SQL', () => {
+    const rows = db.prepare(diaryInPeriodQuery({ ...range, chars: 20 })).all();
+    expect(rows.map(d => d.text)).toEqual(['First entry. xxxxxxx', 'Second entry.']);
+  });
+});
+
+describe('diaryForGaps', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({ date: `2030-03-${String(i + 1).padStart(2, '0')}T09:00:00`, text: `Day ${i + 1}` }));
+
+  test('keeps only entries on days with no summary', () => {
+    const { entries, total } = diaryForGaps(rows, [{ start: '2030-03-02', end: '2030-03-03' }, { start: '2030-03-09', end: '2030-03-09' }]);
+    expect(entries.map(e => e.text)).toEqual(['Day 2', 'Day 3', 'Day 9']);
+    expect(total).toBe(3);
+  });
+
+  test('a long list is sampled across the whole period, not cut to the oldest', () => {
+    const { entries, total } = diaryForGaps(rows, [{ start: '2030-03-01', end: '2030-03-10' }], 5);
+    expect(entries.map(e => e.text)).toEqual(['Day 1', 'Day 3', 'Day 5', 'Day 7', 'Day 9']);
+    expect(total).toBe(10);
   });
 });
 
 describe('formatSummaryContext', () => {
   const children = [
-    { label: 'Monday, December 14, 2026', start: '2026-12-14', summary: 'Fixed the site.' },
-    { label: 'Tuesday, December 15, 2026', start: '2026-12-15', summary: '' },
+    { label: 'Monday, March 4, 2030', start: '2030-03-04', summary: 'Wrote the newsletter.' },
+    { label: 'Tuesday, March 5, 2030', start: '2030-03-05', summary: '' },
   ];
 
-  test('lists the written child summaries and says how many are missing', () => {
+  test('lists the written child summaries and names the days that have none', () => {
     const text = formatSummaryContext({ planType: 'week', children });
-    expect(text).toBe('DAILY SUMMARIES (1 of 2 have no summary):\n- Monday, December 14, 2026: Fixed the site.');
+    expect(text).toBe('DAILY SUMMARIES (1 of 2 have none: Tuesday, March 5, 2030):\n- Monday, March 4, 2030: Wrote the newsletter.');
   });
 
   test('tasks show repeats, time is totalled by activity without topic tags', () => {
     const text = formatSummaryContext({
       planType: 'week',
-      completedTasks: [{ title: 'Clean the vault', times: 3 }, { title: 'Call Walgreens', times: 1 }],
+      completedTasks: [{ title: 'Water the ferns', times: 3 }, { title: 'Mail the package', times: 1 }],
       timeLogs: [
-        { description: '🧹 House Cleaning #topic/home', minutes: 120 },
-        { description: '🧹 House Cleaning #topic/home_household', minutes: 30 },
-        { description: 'Zazen #topic/meditation', minutes: 45 },
+        { description: '🌱 Gardening #topic/home', minutes: 120 },
+        { description: '🌱 Gardening #topic/home_household', minutes: 30 },
+        { description: 'Reading #topic/reading', minutes: 45 },
       ],
     });
-    expect(text).toContain('- Clean the vault (×3)\n- Call Walgreens');
-    expect(text).toContain('TIME TRACKED (3.3h in all):\n- 🧹 House Cleaning: 2.5h\n- Zazen: 0.8h');
+    expect(text).toContain('- Water the ferns (×3)\n- Mail the package');
+    expect(text).toContain('TIME TRACKED (3.3h in all):\n- 🌱 Gardening: 2.5h\n- Reading: 0.8h');
   });
 
-  test('a cut task list says only part of it is shown', () => {
+  test('a cut task list lists only the limit and says so', () => {
     const many = Array.from({ length: COMPLETED_TASK_LIMIT + 1 }, (_, i) => ({ title: `Task ${i}`, times: 1 }));
     const text = formatSummaryContext({ planType: 'week', completedTasks: many });
     expect(text).toContain(`only the ${COMPLETED_TASK_LIMIT} most repeated are listed`);
-    expect(text).not.toContain(`Task ${COMPLETED_TASK_LIMIT}\n`);
+    expect(text.split('\n').filter(l => l.startsWith('- Task '))).toHaveLength(COMPLETED_TASK_LIMIT);
+    expect(text.endsWith(`- Task ${COMPLETED_TASK_LIMIT - 1}`)).toBe(true);
   });
 
-  test('diary entries are flattened and trimmed', () => {
-    const text = formatSummaryContext({ planType: 'week', diary: [{ date: '2026-12-15T11:26:00', text: 'Line one\n\nline two' }] });
-    expect(text).toBe('DIARY ENTRIES (for the days with no summary):\n- 2026-12-15: Line one line two');
+  test('diary entries are flattened, and a sample says it is one', () => {
+    const one = formatSummaryContext({ planType: 'week', diary: [{ date: '2030-03-05T11:00:00', text: 'Line one\n\nline two' }] });
+    expect(one).toBe('DIARY ENTRIES (for the days with no summary):\n- 2030-03-05: Line one line two');
+    const sampled = formatSummaryContext({ planType: 'week', diary: [{ date: '2030-03-05', text: 'x' }], diaryTotal: 30 });
+    expect(sampled).toContain('a sample of 1 of 30 spread across those days');
+  });
+
+  test('when no child summaries were written, the context says so', () => {
+    const text = formatSummaryContext({
+      planType: 'month',
+      children: [{ label: 'Week of Mar 4 – Mar 10, 2030', summary: '' }],
+      completedTasks: [{ title: 'Mail the package', times: 1 }],
+    });
+    expect(text.startsWith('WEEKLY SUMMARIES: none were written for this period.\n\nTASKS COMPLETED')).toBe(true);
   });
 
   test('nothing to go on gives an empty context', () => {
-    expect(formatSummaryContext({ planType: 'week', children: [{ label: 'x', start: '2026-12-14', summary: '' }] })).toBe('');
+    expect(formatSummaryContext({ planType: 'week', children: [{ label: 'x', start: '2030-03-04', summary: '' }] })).toBe('');
   });
 });
 
 describe('summaryPrompt', () => {
-  const prompt = summaryPrompt({ planType: 'week', periodDesc: 'the week of December 14 - December 20, 2026', context: 'DAILY SUMMARIES:\n- x' });
+  const prompt = summaryPrompt({ planType: 'week', periodDesc: 'the week of March 4 - March 10, 2030', context: 'DAILY SUMMARIES:\n- x' });
 
   test('asks for a first-person summary grounded in the data', () => {
-    expect(prompt).toMatch(/^Write a 4-6 sentence summary of the week of December 14 - December 20, 2026/);
+    expect(prompt).toMatch(/^Write a 4-6 sentence summary of the week of March 4 - March 10, 2030/);
     expect(prompt).toContain('in the first person');
     expect(prompt).toContain('State only facts that appear in the data above');
     expect(prompt).toContain('The daily summaries are the most reliable source');
@@ -156,6 +241,12 @@ describe('summaryPrompt', () => {
   });
 
   test('a month builds on weekly summaries', () => {
-    expect(summaryPrompt({ planType: 'month', periodDesc: 'December 2026', context: '' })).toContain('The weekly summaries are the most reliable source');
+    expect(summaryPrompt({ planType: 'month', periodDesc: 'March 2030', context: '' })).toContain('The weekly summaries are the most reliable source');
+  });
+
+  test('with no child summaries it says so instead of pointing to them', () => {
+    const bare = summaryPrompt({ planType: 'week', periodDesc: 'the week', context: 'TASKS COMPLETED:\n- x', hasChildSummaries: false });
+    expect(bare).toContain('There are no daily summaries for this period');
+    expect(bare).not.toContain('most reliable source');
   });
 });

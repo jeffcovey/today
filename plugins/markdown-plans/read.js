@@ -20,7 +20,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import { schemas, getPluginTypes } from '../../src/plugin-schemas.js';
 import { createCompletion, getFeatureAIOptions, isAIAvailable } from '../../src/ai-provider.js';
 
@@ -35,7 +35,8 @@ import { getTimezone } from '../../src/config.js';
 import { getLocalDayUTCRange } from '../../src/date-utils.js';
 import { completedTasksQuery, completedTasksSection, formatPlanningSection, groundRules } from './planning-prompt.js';
 import {
-  childSummaries, completedTasksInPeriodQuery, diaryInPeriodQuery, formatSummaryContext, summaryPrompt, timeByActivityQuery,
+  childSummaries, completedTasksInPeriodQuery, diaryForGaps, diaryInPeriodQuery, formatSummaryContext, summaryPrompt,
+  shortestPeriodsFirst, timeByActivityQuery, waitingForChildSummaries,
 } from './period-summary.js';
 import { setFrontmatterField } from '../../src/plan-summaries.js';
 
@@ -3723,57 +3724,60 @@ function getPlanSummaryStatus(planPath, planType) {
 }
 
 /**
- * Run a read-only query against the Today database. Returns [] when the
- * database or table is missing or the query fails.
+ * Run a read-only query against the Today database. Returns [] when there is
+ * no database yet; throws when the query fails, so a summary is never built
+ * from data that silently went missing.
  */
 function queryDatabase(query) {
   const dbPath = path.join(projectRoot, '.data/today.db');
   if (!fs.existsSync(dbPath)) return [];
-  try {
-    const result = execSync(`sqlite3 -json "${dbPath}" "${query.replace(/"/g, '\\"')}"`, {
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    return JSON.parse(result || '[]');
-  } catch {
-    return [];
-  }
+  const result = execFileSync('sqlite3', ['-json', dbPath, query], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return JSON.parse(result || '[]');
 }
 
 /**
  * Generate a summary for a past plan period using AI.
  *
  * Built from the summaries one level down (see period-summary.js), the tasks
- * completed in the period and the time tracked, plus diary entries for days
- * whose summary is missing. Returns null when there's nothing to go on.
+ * completed in the period and the time tracked, plus diary entries for the
+ * children with no summary.
+ *
+ * @returns {Promise<{summary: string} | {skip: string}>}
  */
-async function generatePlanSummary(planPath, planType, startDate, endDate, onAiCall) {
+async function generatePlanSummary(planPath, planType, startDate, endDate, todayStr, onAiCall) {
   if (!(await isAIAvailable(planAI()))) {
-    return null;
+    return { skip: 'AI unavailable' };
   }
 
   const start = formatDateStr(startDate);
   const end = formatDateStr(endDate);
 
   const children = childSummaries({ plansDir, planType, start, end });
-  const completedTasks = queryDatabase(completedTasksInPeriodQuery({ start, end }));
-  const timeLogs = queryDatabase(timeByActivityQuery({ start, end }));
-
-  // Diary entries stand in for children with no summary, so a missing daily
-  // summary doesn't leave a hole the model fills by guessing.
-  let diary = [];
-  const gaps = children.length ? children.filter(c => !c.summary) : [{ start, end }];
-  if (gaps.length) {
-    const entries = queryDatabase(diaryInPeriodQuery({ start, end }));
-    diary = entries.filter(e => {
-      const day = String(e.date).slice(0, 10);
-      return gaps.some(g => day >= g.start && day <= g.end);
-    }).slice(0, 40);
+  if (waitingForChildSummaries({ children, end, today: todayStr })) {
+    return { skip: 'waiting for child summaries' };
   }
 
-  const context = formatSummaryContext({ planType, children, completedTasks, timeLogs, diary });
+  let completedTasks, timeLogs, diary = [], diaryTotal = 0;
+  try {
+    completedTasks = queryDatabase(completedTasksInPeriodQuery({ start, end }));
+    timeLogs = queryDatabase(timeByActivityQuery({ start, end }));
+    // Diary entries stand in for children with no summary (or no plan), so
+    // a gap doesn't leave a hole the model fills by guessing.
+    const gaps = children.length ? children.filter(c => !c.summary) : [{ start, end }];
+    if (gaps.length) {
+      ({ entries: diary, total: diaryTotal } = diaryForGaps(queryDatabase(diaryInPeriodQuery({ start, end })), gaps));
+    }
+  } catch (e) {
+    return { skip: `database query failed: ${String(e.stderr || e.message).trim().split('\n')[0]}` };
+  }
+
+  const context = formatSummaryContext({ planType, children, completedTasks, timeLogs, diary, diaryTotal });
   if (!context.trim()) {
-    return null;
+    return { skip: 'no data' };
   }
 
   const periodDesc = {
@@ -3783,7 +3787,8 @@ async function generatePlanSummary(planPath, planType, startDate, endDate, onAiC
     week: `the week of ${startDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })} - ${endDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}`,
   }[planType];
 
-  const prompt = summaryPrompt({ planType, periodDesc, context });
+  const hasChildSummaries = children.some(c => c.summary);
+  const prompt = summaryPrompt({ planType, periodDesc, context, hasChildSummaries });
 
   try {
     if (onAiCall) onAiCall();
@@ -3793,9 +3798,9 @@ async function generatePlanSummary(planPath, planType, startDate, endDate, onAiC
       maxTokens: 700,
       temperature: 0.3,
     });
-    return response ? response.trim() : null;
+    return response && response.trim() ? { summary: response.trim() } : { skip: 'empty AI response' };
   } catch (e) {
-    return null;
+    return { skip: 'AI call failed' };
   }
 }
 
@@ -3854,7 +3859,9 @@ async function suggestMissingSummaries(today) {
     return results;
   }
 
-  const files = fs.readdirSync(plansDir).filter(f => f.endsWith('.md'));
+  // Shortest periods first: each summary is built from the ones below it,
+  // so weeks must be written before their month, months before their quarter.
+  const files = shortestPeriodsFirst(fs.readdirSync(plansDir).filter(f => f.endsWith('.md')));
   const todayStr = formatDateStr(today);
 
   for (const file of files) {
@@ -3901,7 +3908,7 @@ async function suggestMissingSummaries(today) {
     }
 
     // Generate summary
-    const summary = await generatePlanSummary(filePath, planType, dates.startDate, dates.endDate, recordAiCall);
+    const { summary, skip } = await generatePlanSummary(filePath, planType, dates.startDate, dates.endDate, todayStr, recordAiCall);
 
     if (summary) {
       const updated = updatePlanWithSummary(filePath, planType, summary);
@@ -3913,7 +3920,7 @@ async function suggestMissingSummaries(today) {
         });
       }
     } else {
-      results.skipped.push({ file, type: planType, reason: 'no data or AI unavailable' });
+      results.skipped.push({ file, type: planType, reason: skip });
     }
   }
 
@@ -4163,14 +4170,6 @@ async function main() {
       }));
     }
 
-    // Generate summaries for past plans that don't have them
-    const summarySuggestions = await suggestMissingSummaries(today);
-    if (summarySuggestions.suggested.length > 0) {
-      metadata.summaries_suggested = summarySuggestions.suggested.map(s => ({
-        file: s.file,
-        type: s.type,
-      }));
-    }
   }
 
   // Link today's plan to Obsidian daily note
@@ -4241,6 +4240,20 @@ async function main() {
           date: dayInfo.dateStr,
         });
       }
+    }
+
+    // Generate summaries for past weeks, months, quarters and years that
+    // don't have them. After the daily summaries, which they're built from.
+    const summarySuggestions = await suggestMissingSummaries(today);
+    if (summarySuggestions.suggested.length > 0) {
+      metadata.summaries_suggested = summarySuggestions.suggested.map(s => ({
+        file: s.file,
+        type: s.type,
+      }));
+    }
+    const summaryFailures = summarySuggestions.skipped.filter(s => s.reason?.startsWith('database query failed'));
+    if (summaryFailures.length > 0) {
+      metadata.summaries_failed = summaryFailures;
     }
 
     // Generate suggestions for tomorrow's plan if needed
