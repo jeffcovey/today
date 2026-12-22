@@ -9,11 +9,13 @@ import path from 'path';
 
 const pluginPath = path.resolve('plugins/markdown-routines/read.js');
 
-function runRoutine(scheduled, { checkFirst = false } = {}) {
+function runRoutine(scheduled, { checkFirst = false, secondScheduled = scheduled } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'routines-'));
   fs.mkdirSync(path.join(root, 'routines'));
-  // A period that didn't start today, whatever today is
-  const recurrence = new Date().getDate() === 15 ? 'monthly on the first day' : 'monthly on the 15th';
+  // The plugin counts days in its configured zone: make that UTC, and pick a
+  // period that didn't start today, whatever today is there.
+  fs.writeFileSync(path.join(root, 'config.toml'), 'timezone = "UTC"\n');
+  const recurrence = new Date().getUTCDate() === 15 ? 'monthly on the first day' : 'monthly on the 15th';
   const box = checkFirst ? 'x' : ' ';
   fs.writeFileSync(path.join(root, 'routines', 'review.md'), `---
 name: Review
@@ -22,14 +24,14 @@ history:
 ---
 
 - [${box}] Step one ⏳ ${scheduled}
-- [ ] Step two ⏳ ${scheduled}
+- [ ] Step two ⏳ ${secondScheduled}
 `);
   try {
     const out = execFileSync('node', [pluginPath], {
       env: {
         ...process.env,
         PROJECT_ROOT: root,
-        CONFIG_PATH: path.join(root, 'none.toml'),
+        CONFIG_PATH: path.join(root, 'config.toml'),
         PLUGIN_CONFIG: JSON.stringify({ routines_directory: 'routines' }),
         READ_ONLY: 'true',
         FILE_FILTER: ''
@@ -54,5 +56,9 @@ describe('markdown-routines: a routine that is not due today', () => {
 
   test('steps scheduled for today or earlier: still pending', () => {
     expect(runRoutine('2000-01-01').status).toBe('pending');
+  });
+
+  test('first step postponed but another open step due: pending', () => {
+    expect(runRoutine('2099-01-01', { secondScheduled: '2000-01-01' }).status).toBe('pending');
   });
 });
