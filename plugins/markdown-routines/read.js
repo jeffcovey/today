@@ -421,6 +421,14 @@ function processRoutine(filePath, today) {
       } else {
         todayStatus = 'pending';
       }
+    } else {
+      // Not due today: the steps are scheduled for a later day and none is
+      // done yet (e.g. a monthly review on the 20th, its steps set for the
+      // 1st). Report 'skipped' so weekly habit stats don't count it as missed.
+      const currentScheduled = currentTasks.find(t => t.scheduledDate)?.scheduledDate;
+      if (currentCompleted === 0 && currentScheduled && currentScheduled > todayStr) {
+        todayStatus = 'skipped';
+      }
     }
   }
 
