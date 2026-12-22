@@ -278,17 +278,42 @@ history:
     expect(entries.map(e => e.date)).toContain('2020-02-01');
   });
 
-  test('a trailing comment is kept, and an impossible date is left alone', () => {
+  test('a trailing comment is kept with the moved date', () => {
     const { entries, after } = runFile(routine({
       recurrence: 'monthly on the first day',
-      history: '  - date: 2020-03-01 # late\n    completed: 2\n    total: 2\n  - date: 2020-02-30\n    completed: 2\n    total: 2\n',
+      history: '  - date: 2020-03-01 # late\n    completed: 2\n    total: 2\n',
       flag: false,
       box: ' ',
       scheduled: '2099-01-01'
     }));
     expect(after).toContain('  - date: 2020-04-01 # late\n');
-    expect(after).toContain('  - date: 2020-02-30\n');
     expect(entries.map(e => e.date)).toContain('2020-04-01');
+  });
+
+  test('an impossible date is left alone', () => {
+    const { after } = runFile(routine({
+      recurrence: 'monthly on the first day',
+      history: '  - date: 2020-02-30\n    completed: 2\n    total: 2\n',
+      flag: false,
+      box: ' ',
+      scheduled: '2099-01-01'
+    }));
+    expect(after).toContain('  - date: 2020-02-30\n');
+  });
+
+  test('an entry that stays with a comment still holds its date', () => {
+    // The commented entry stays (its next period is the steps' date); the
+    // older one would move onto that commented date, so it stays too
+    const { entries } = runFile(routine({
+      recurrence: 'monthly on the first day',
+      history: '  - date: 2020-03-01 # x\n    completed: 2\n    total: 2\n  - date: 2020-02-01\n    completed: 1\n    total: 2\n',
+      flag: false,
+      box: ' ',
+      scheduled: '2020-04-01'
+    }), { readOnly: true });
+    const feb = entries.find(e => e.date === '2020-02-01');
+    expect(feb && feb.status).toBe('partial');
+    expect(entries.filter(e => e.date === '2020-03-01')).toEqual([]);
   });
 });
 

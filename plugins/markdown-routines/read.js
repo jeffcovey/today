@@ -323,7 +323,7 @@ function shiftHistoryToDueDates(history, parsed, todayStr, nextStepDate) {
     const due = formatDate(getNextPeriodStart(parsed, getCurrentPeriodStart(parsed, date)));
     const stays = due > todayStr || (nextStepDate && due >= nextStepDate) || taken.has(due);
     const moved = stays ? h : { ...h, date: due };
-    taken.add(moved.date);
+    taken.add(stays ? token : due);
     return moved;
   });
 }
