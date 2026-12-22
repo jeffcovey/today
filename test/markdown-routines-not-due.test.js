@@ -188,4 +188,48 @@ describe('markdown-routines: history dates', () => {
     expect(after).toContain('  - date: 2020-01-06\n');
     expect(after).toContain('history_dates: due');
   });
+
+  test('monthly on the last day keeps its dates', () => {
+    const { after } = runFile(routine({
+      recurrence: 'monthly on the last day',
+      history: '  - date: 2020-03-31\n    completed: 2\n    total: 2\n  - date: 2020-02-29\n    completed: 1\n    total: 2\n',
+      flag: false,
+      box: ' ',
+      scheduled: '2099-01-31'
+    }));
+    expect(after).toContain('  - date: 2020-03-31\n    completed: 2');
+    expect(after).toContain('  - date: 2020-02-29\n    completed: 1');
+  });
+
+  test('an entry does not move onto a date a newer entry took', () => {
+    // 2020-01-07 is a Tuesday: the newer entry was Thursday's run, filed
+    // under Tuesday; the older one was Tuesday's, filed right on its day
+    const { after } = runFile(routine({
+      recurrence: 'weekly on Tuesday and Thursday',
+      history: '  - date: 2020-01-07\n    completed: 2\n    total: 2\n  - date: 2020-01-07\n    completed: 1\n    total: 2\n',
+      flag: false,
+      box: ' ',
+      scheduled: '2099-01-01'
+    }));
+    expect(after).toContain('  - date: 2020-01-09\n    completed: 2\n    total: 2\n  - date: 2020-01-07\n    completed: 1');
+  });
+
+  test('moving dates without a reset keeps the rest of the front matter', () => {
+    const old = `---
+name: Review
+recurrence: monthly on the first day
+review-notes: keep me
+# a comment
+history:
+  - date: 2020-01-01
+    completed: 2
+    total: 2
+---
+
+- [ ] Step one ⏳ 2099-01-01
+`;
+    const { after } = runFile(old);
+    expect(after).toBe(old.replace('2020-01-01', '2020-02-01').replace('    total: 2\n---', '    total: 2\nhistory_dates: due\n---'));
+  });
 });
+

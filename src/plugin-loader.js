@@ -1598,6 +1598,13 @@ function insertEntries(db, tableName, pluginType, entries, sourceId, filesProces
       for (const file of filesProcessed) {
         deleteRowsForFile(db, tableName, sourceId, file);
       }
+    } else if (pluginType === 'habits' && filesProcessed && filesProcessed.length > 0) {
+      // A file-based habits plugin re-emits every row of each habit in the
+      // files it processed: replace those habits' rows, so a row it no longer
+      // emits (a date that moved, say) doesn't linger until a full sync.
+      const habitIds = [...new Set(entries.map(e => e.habit_id).filter(Boolean))];
+      const del = db.prepare(`DELETE FROM ${tableName} WHERE source = ? AND habit_id = ?`);
+      for (const habitId of habitIds) del.run(sourceId, habitId);
     } else if (!filesProcessed || pluginType === 'events') {
       // Full sync: delete all entries for this source
       db.prepare(`DELETE FROM ${tableName} WHERE source = ?`).run(sourceId);

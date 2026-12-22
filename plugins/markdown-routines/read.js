@@ -10,10 +10,14 @@
  *
  * On sync:
  * - If scheduled date is in the past and we're in a new period:
- *   - Record completion stats to history
+ *   - Record completion stats to history, under the date the steps were due
  *   - Reset all tasks to unchecked
- *   - Update scheduled dates to current period
- * - Output entries for the habits table
+ *   - Update scheduled dates to the next due date
+ * - Output entries for the habits table: today's, and one per history entry
+ *   on its due date
+ *
+ * A file without `history_dates: due` has history from before due dates were
+ * used; the first sync moves it forward one period (historyNeedsShift).
  */
 
 import fs from 'fs';
@@ -288,6 +292,9 @@ function calculateStreak(history, todayStr) {
 // and not others, so its history is left as it is.
 function historyNeedsShift(parsed) {
   if (parsed.type === 'daily') return false;
+  // The last day of the month was its own period start already: the old
+  // day-before lookup gave back the due date.
+  if (parsed.type === 'monthly' && parsed.lastDay) return false;
   if (parsed.type === 'weekly') {
     const days = new Set(parsed.days);
     for (const d of days) {
@@ -298,14 +305,43 @@ function historyNeedsShift(parsed) {
 }
 
 function shiftHistoryToDueDates(history, parsed, todayStr) {
+  // Newest first, as the history is kept. An entry stays where it is if its
+  // next period hasn't come yet (written by hand for its own period), or if a
+  // newer entry already took that date: a reset that fell on a due day filed
+  // that entry under the right date already.
+  const taken = new Set();
   return history.map(h => {
     if (!h || typeof h.date !== 'string') return h;
     const date = new TZDate(h.date + 'T00:00:00', configuredTimezone);
     const due = formatDate(getNextPeriodStart(parsed, getCurrentPeriodStart(parsed, date)));
-    // An entry whose next period hasn't come yet was written by hand for its
-    // own period: leave it.
-    return due > todayStr ? h : { ...h, date: due };
+    const moved = due > todayStr || taken.has(due) ? h : { ...h, date: due };
+    taken.add(moved.date);
+    return moved;
   });
+}
+
+// Write moved history dates and `history_dates: due` into the front matter
+// as it stands, so a file not due for a reset keeps everything the simple
+// parser doesn't model (comments, other keys).
+function markHistoryDue(content, history) {
+  const match = content.match(/^---\n([\s\S]*?)\n---/);
+  if (!match) return content;
+  const lines = match[1].split('\n');
+  let inHistory = false;
+  let i = 0;
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n];
+    if (/^history:/.test(line)) { inHistory = true; continue; }
+    if (inHistory && /^[^\s#]/.test(line)) inHistory = false;
+    if (!inHistory) continue;
+    if (!/^\s+-\s/.test(line)) continue;
+    // Each item line is one parsed history entry, in order
+    const entry = history[i++];
+    const item = line.match(/^(\s+-\s+date:\s*)(\S+)(.*)$/);
+    if (item && entry && typeof entry.date === 'string') lines[n] = item[1] + entry.date + item[3];
+  }
+  lines.push('history_dates: due');
+  return '---\n' + lines.join('\n') + '\n---' + content.slice(match[0].length);
 }
 
 // Process a single routine file
@@ -398,8 +434,11 @@ function processRoutine(filePath, today) {
     modified = true;
   }
 
-  // Write back if modified, or to record that the history is in due dates
-  if (!readOnly && migrateHistory) modified = true;
+  // Record that the history is in due dates. A reset rewrites the front
+  // matter anyway; otherwise edit the dates and the flag into it in place.
+  if (!modified && !readOnly && migrateHistory) {
+    writeFileAtomicCAS(filePath, markHistoryDue(content, history), content);
+  }
   if (modified) {
     const newFrontMatter = {
       ...frontMatter,
