@@ -27,9 +27,10 @@ export const DIARY_ENTRY_LIMIT = 60;
 export const DIARY_ENTRY_CHARS = 400;
 
 /**
- * How many days after a period ends its summary waits for missing child
- * summaries. Daily summaries are filled in for the past 7 days, so after
- * that a blank one will stay blank and the diary stands in for it.
+ * How many days after a child period ends its blank summary may still be
+ * filled in. Daily summaries are generated for each of the past 7 days, and
+ * a week waits the same 7 days past its own last blank day, so a parent that
+ * waits 7 days past each blank child's end never runs ahead of the child.
  */
 export const CHILD_SUMMARY_GRACE_DAYS = 7;
 
@@ -121,7 +122,11 @@ export function childSummaries({ plansDir, planType, start, end }) {
     } catch {
       continue;
     }
-    plans.set(period.start, { label: period.label, summary: readSummary(content, field) });
+    // Two files can cover the same period (a week filed under two months):
+    // keep one that has a summary.
+    const summary = readSummary(content, field);
+    if (plans.get(period.start)?.summary && !summary) continue;
+    plans.set(period.start, { label: period.label, summary });
   }
 
   return expectedChildPeriods(childType, start, end).map((p) => {
@@ -134,12 +139,13 @@ export function childSummaries({ plansDir, planType, start, end }) {
 
 /**
  * Whether a period's summary should wait for its children: some child plan
- * exists with a blank summary that may still be filled in, because the
- * period ended within the last `graceDays` days.
+ * exists with a blank summary that may still be filled in, because that
+ * child ended within the last `graceDays` days. The wait runs from each
+ * child's own end, not the parent's: a month's last week can end after the
+ * month does, and the month must not be written while that week still waits.
  */
-export function waitingForChildSummaries({ children, end, today, graceDays = CHILD_SUMMARY_GRACE_DAYS }) {
-  if (dayNumber(today) - dayNumber(end) > graceDays) return false;
-  return children.some((c) => c.hasPlan && !c.summary);
+export function waitingForChildSummaries({ children, today, graceDays = CHILD_SUMMARY_GRACE_DAYS }) {
+  return children.some((c) => c.hasPlan && !c.summary && dayNumber(today) - dayNumber(c.end) <= graceDays);
 }
 
 const PERIOD_RANK = { day: 0, week: 1, month: 2, quarter: 3, year: 4 };

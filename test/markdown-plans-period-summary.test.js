@@ -46,6 +46,9 @@ describe('childSummaries', () => {
     write('2030_Q1_03_W09_03.md', 'daily_summary: The Sunday before.');
     write('2030_Q1_03_W11_11.md', 'daily_summary: The Monday after.');
     write('notes.md', 'daily_summary: not a plan');
+    // The same week filed under two months, one copy blank.
+    write('2030_Q1_03_W13_00.md', 'week_summary: the last week of March');
+    write('2030_Q2_04_W13_00.md', 'week_summary:');
   });
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -65,7 +68,7 @@ describe('childSummaries', () => {
   test('a month uses the week plans it holds', () => {
     const weeks = childSummaries({ plansDir: dir, planType: 'month', start: '2030-03-01', end: '2030-03-31' });
     expect(weeks.map(w => [w.start, w.summary])).toEqual([
-      ['2030-03-04', 'the week itself'], ['2030-03-11', ''], ['2030-03-18', ''], ['2030-03-25', ''],
+      ['2030-03-04', 'the week itself'], ['2030-03-11', ''], ['2030-03-18', ''], ['2030-03-25', 'the last week of March'],
     ]);
   });
 
@@ -88,20 +91,36 @@ describe('shortestPeriodsFirst', () => {
 });
 
 describe('waitingForChildSummaries', () => {
-  const blankPlan = [{ hasPlan: true, summary: 'Done.' }, { hasPlan: true, summary: '' }];
+  const day = (end, summary, hasPlan = true) => ({ start: end, end, summary, hasPlan });
 
   test('waits while an existing child plan has a blank summary that may still be written', () => {
-    expect(waitingForChildSummaries({ children: blankPlan, end: '2030-03-10', today: '2030-03-11' })).toBe(true);
-    expect(waitingForChildSummaries({ children: blankPlan, end: '2030-03-10', today: '2030-03-17' })).toBe(true);
+    const children = [day('2030-03-09', 'Done.'), day('2030-03-10', '')];
+    expect(waitingForChildSummaries({ children, today: '2030-03-11' })).toBe(true);
+    expect(waitingForChildSummaries({ children, today: '2030-03-17' })).toBe(true);
   });
 
-  test('stops waiting after the grace period, so the diary can stand in', () => {
-    expect(waitingForChildSummaries({ children: blankPlan, end: '2030-03-10', today: '2030-03-18' })).toBe(false);
+  test('stops waiting once every blank child is past the grace period, so the diary can stand in', () => {
+    const children = [day('2030-03-09', 'Done.'), day('2030-03-10', '')];
+    expect(waitingForChildSummaries({ children, today: '2030-03-18' })).toBe(false);
+  });
+
+  test("counts from each blank child's end, so an early blank day doesn't hold the week longer than its own window", () => {
+    const children = [day('2030-03-04', ''), day('2030-03-10', 'Done.')];
+    expect(waitingForChildSummaries({ children, today: '2030-03-11' })).toBe(true);
+    expect(waitingForChildSummaries({ children, today: '2030-03-12' })).toBe(false);
+  });
+
+  test("a month waits for a last week that ends after the month does", () => {
+    // December 2026 ends Thursday Dec 31; its last week runs Dec 28 – Jan 3.
+    const weeks = [{ start: '2026-12-21', end: '2026-12-27', summary: 'Done.', hasPlan: true },
+      { start: '2026-12-28', end: '2027-01-03', summary: '', hasPlan: true }];
+    expect(waitingForChildSummaries({ children: weeks, today: '2027-01-08' })).toBe(true);
+    expect(waitingForChildSummaries({ children: weeks, today: '2027-01-11' })).toBe(false);
   });
 
   test("doesn't wait for children with no plan file, which nothing will summarize", () => {
-    const noPlan = [{ hasPlan: true, summary: 'Done.' }, { hasPlan: false, summary: '' }];
-    expect(waitingForChildSummaries({ children: noPlan, end: '2030-03-10', today: '2030-03-11' })).toBe(false);
+    const children = [day('2030-03-09', 'Done.'), day('2030-03-10', '', false)];
+    expect(waitingForChildSummaries({ children, today: '2030-03-11' })).toBe(false);
   });
 });
 

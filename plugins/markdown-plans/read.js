@@ -3757,7 +3757,7 @@ async function generatePlanSummary(planPath, planType, startDate, endDate, today
   const end = formatDateStr(endDate);
 
   const children = childSummaries({ plansDir, planType, start, end });
-  if (waitingForChildSummaries({ children, end, today: todayStr })) {
+  if (waitingForChildSummaries({ children, today: todayStr })) {
     return { skip: 'waiting for child summaries' };
   }
 
