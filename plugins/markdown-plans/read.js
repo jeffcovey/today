@@ -34,6 +34,10 @@ import { updateTomorrowPlan } from './plan-updates.js';
 import { getTimezone } from '../../src/config.js';
 import { getLocalDayUTCRange } from '../../src/date-utils.js';
 import { completedTasksQuery, completedTasksSection, formatPlanningSection, groundRules } from './planning-prompt.js';
+import {
+  childSummaries, completedTasksInPeriodQuery, diaryInPeriodQuery, formatSummaryContext, summaryPrompt, timeByActivityQuery,
+} from './period-summary.js';
+import { setFrontmatterField } from '../../src/plan-summaries.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -3719,18 +3723,59 @@ function getPlanSummaryStatus(planPath, planType) {
 }
 
 /**
- * Generate a summary for a past plan period using AI
+ * Run a read-only query against the Today database. Returns [] when the
+ * database or table is missing or the query fails.
+ */
+function queryDatabase(query) {
+  const dbPath = path.join(projectRoot, '.data/today.db');
+  if (!fs.existsSync(dbPath)) return [];
+  try {
+    const result = execSync(`sqlite3 -json "${dbPath}" "${query.replace(/"/g, '\\"')}"`, {
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    return JSON.parse(result || '[]');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Generate a summary for a past plan period using AI.
+ *
+ * Built from the summaries one level down (see period-summary.js), the tasks
+ * completed in the period and the time tracked, plus diary entries for days
+ * whose summary is missing. Returns null when there's nothing to go on.
  */
 async function generatePlanSummary(planPath, planType, startDate, endDate, onAiCall) {
-  // Check if AI is available
   if (!(await isAIAvailable(planAI()))) {
     return null;
   }
 
-  // Get relevant data for this period from all database tables
-  const data = getDataForPeriod(startDate, endDate);
+  const start = formatDateStr(startDate);
+  const end = formatDateStr(endDate);
 
-  // Format period description
+  const children = childSummaries({ plansDir, planType, start, end });
+  const completedTasks = queryDatabase(completedTasksInPeriodQuery({ start, end }));
+  const timeLogs = queryDatabase(timeByActivityQuery({ start, end }));
+
+  // Diary entries stand in for children with no summary, so a missing daily
+  // summary doesn't leave a hole the model fills by guessing.
+  let diary = [];
+  const gaps = children.length ? children.filter(c => !c.summary) : [{ start, end }];
+  if (gaps.length) {
+    const entries = queryDatabase(diaryInPeriodQuery({ start, end }));
+    diary = entries.filter(e => {
+      const day = String(e.date).slice(0, 10);
+      return gaps.some(g => day >= g.start && day <= g.end);
+    }).slice(0, 40);
+  }
+
+  const context = formatSummaryContext({ planType, children, completedTasks, timeLogs, diary });
+  if (!context.trim()) {
+    return null;
+  }
+
   const periodDesc = {
     year: `the year ${startDate.getFullYear()}`,
     quarter: `Q${getQuarter(startDate.getMonth() + 1)} ${startDate.getFullYear()} (${startDate.toLocaleDateString('en-US', { month: 'long' })} - ${endDate.toLocaleDateString('en-US', { month: 'long' })})`,
@@ -3738,141 +3783,15 @@ async function generatePlanSummary(planPath, planType, startDate, endDate, onAiC
     week: `the week of ${startDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })} - ${endDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}`,
   }[planType];
 
-  // Build context dynamically from all available data (same as theme generation)
-  let context = '';
-
-  const tableFormatters = {
-    projects: {
-      name: 'PROJECTS',
-      format: (rows) => rows.map(p => {
-        let line = `- ${p.title}`;
-        if (p.status === 'completed') line += ' [COMPLETED]';
-        if (p.progress) line += ` [${p.progress}%]`;
-        return line;
-      }).join('\n')
-    },
-    tasks: {
-      name: 'TASKS',
-      format: (rows) => {
-        const completed = rows.filter(t => t.status === 'completed').length;
-        const total = rows.length;
-        let result = `Completed ${completed}/${total} tasks`;
-        const highPriority = rows.filter(t => t.priority === 'high' || t.priority === 'highest');
-        if (highPriority.length > 0) {
-          result += '\nKey tasks: ' + highPriority.slice(0, 5).map(t => t.title || t.content).join(', ');
-        }
-        return result;
-      }
-    },
-    events: {
-      name: 'CALENDAR EVENTS',
-      format: (rows) => rows.slice(0, 10).map(e => {
-        const date = e.start_date ? new Date(e.start_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-        return `- ${date ? date + ': ' : ''}${e.title}`;
-      }).join('\n')
-    },
-    diary: {
-      name: 'DIARY ENTRIES',
-      format: (rows) => rows.slice(0, 8).map(d => {
-        const date = d.date ? new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-        const preview = (d.text || '').slice(0, 200).replace(/\n/g, ' ');
-        return `- ${date}: ${preview}...`;
-      }).join('\n')
-    },
-    time_logs: {
-      name: 'TIME TRACKED',
-      format: (rows) => {
-        const byDesc = {};
-        for (const t of rows) {
-          const desc = t.description || 'Untracked';
-          byDesc[desc] = (byDesc[desc] || 0) + (t.duration_minutes || 0);
-        }
-        const total = Object.values(byDesc).reduce((a, b) => a + b, 0);
-        return `Total: ${Math.round(total / 60)}h tracked\nTop activities:\n` +
-          Object.entries(byDesc)
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 8)
-            .map(([desc, mins]) => `- ${desc}: ${Math.round(mins / 60 * 10) / 10}h`)
-            .join('\n');
-      }
-    },
-    habits: {
-      name: 'HABITS',
-      format: (rows) => {
-        const byHabit = {};
-        for (const h of rows) {
-          if (!byHabit[h.title]) byHabit[h.title] = { completed: 0, total: 0 };
-          byHabit[h.title].total++;
-          if (h.status === 'completed') byHabit[h.title].completed++;
-        }
-        return Object.entries(byHabit)
-          .map(([title, stats]) => {
-            const pct = Math.round(stats.completed / stats.total * 100);
-            return `- ${title}: ${pct}% (${stats.completed}/${stats.total})`;
-          })
-          .join('\n');
-      }
-    },
-    health_metrics: {
-      name: 'HEALTH',
-      format: (rows) => {
-        const byMetric = {};
-        for (const h of rows) {
-          if (!byMetric[h.metric_name]) byMetric[h.metric_name] = { sum: 0, count: 0, units: h.units };
-          byMetric[h.metric_name].sum += h.value || 0;
-          byMetric[h.metric_name].count++;
-        }
-        return Object.entries(byMetric)
-          .slice(0, 6)
-          .map(([name, stats]) => {
-            const avg = Math.round(stats.sum / stats.count);
-            return `- ${name}: avg ${avg} ${stats.units || ''}`;
-          })
-          .join('\n');
-      }
-    }
-  };
-
-  // Format each table's data
-  for (const [tableName, rows] of Object.entries(data)) {
-    if (!rows || rows.length === 0) continue;
-
-    const formatter = tableFormatters[tableName];
-    if (formatter) {
-      const formatted = formatter.format(rows);
-      if (formatted && formatted.trim()) {
-        context += `\n\n${formatter.name}:\n${formatted}`;
-      }
-    }
-  }
-
-  if (!context.trim()) {
-    return null;
-  }
-
-  const sentenceCount = planType === 'week' ? '2-3' : (planType === 'month' ? '3-4' : '4-5');
-
-  const prompt = `Write a ${sentenceCount} sentence narrative summary of what happened during ${periodDesc}.
-
-This is a RETROSPECTIVE summary - describe what was accomplished, experienced, and notable about this period.
-Focus on:
-- Major accomplishments and completed work
-- Key events and experiences
-- Overall character/mood of the period
-- Any significant challenges or breakthroughs
-
-DATA FOR THIS PERIOD:
-${context}
-
-Write ONLY the summary, ${sentenceCount} sentences, nothing else. Be specific and personal, not generic.`;
+  const prompt = summaryPrompt({ planType, periodDesc, context });
 
   try {
     if (onAiCall) onAiCall();
     const response = await createCompletion({
       ...planAI(),
       messages: [{ role: 'user', content: prompt }],
-      maxTokens: 400,
-      temperature: 0.7,
+      maxTokens: 700,
+      temperature: 0.3,
     });
     return response ? response.trim() : null;
   } catch (e) {
@@ -3891,7 +3810,7 @@ function updatePlanWithSummary(planPath, planType, summary) {
   // return {} for it and we'd forge a new block, dropping every real field.
   if (!planFileIsIntact(content)) return false;
   const baseContent = content;
-  const { frontmatter, body } = parseFrontmatter(content);
+  const { frontmatter } = parseFrontmatter(content);
 
   const fieldMap = {
     year: 'year_summary',
@@ -3909,27 +3828,9 @@ function updatePlanWithSummary(planPath, planType, summary) {
   const isEmpty = trimmedSummary === '' || trimmedSummary === 'No daily summaries available for this week';
   if (!isEmpty) return false;
 
-  // Escape quotes in summary for YAML
-  const escapedSummary = summary.replace(/"/g, '\\"').replace(/\n/g, ' ');
-  frontmatter[summaryField] = escapedSummary;
-
-  // Rebuild the file
-  const yamlContent = Object.entries(frontmatter)
-    .map(([key, value]) => {
-      if (Array.isArray(value)) {
-        if (value.length === 0) {
-          return `${key}:\n  -`;
-        }
-        return `${key}:\n${value.map(v => `  - ${v || ''}`).join('\n')}`;
-      }
-      if (value === null || value === undefined) {
-        return `${key}:`;
-      }
-      return `${key}: ${value}`;
-    })
-    .join('\n');
-
-  content = `---\n${yamlContent}\n---\n${body}`;
+  // Set just this field as a quoted string; rebuilding the whole frontmatter
+  // wrote the summary unquoted, so a ": " in it broke the YAML.
+  content = setFrontmatterField(content, summaryField, summary.replace(/\s*\n\s*/g, ' ').trim());
   if (writeFileAtomicCAS(planPath, content, baseContent, 'utf-8').conflict) {
     return false;
   }
