@@ -50,8 +50,9 @@ RUN mkdir -p /root/.config/neomutt \
     && ln -sf /app/vault/today/neomuttrc /root/.config/neomutt/neomuttrc \
     && ln -sf /app/config/neomutt/mailcap /root/.mailcap
 
-# Copy package files
+# Copy package files, with the local packages they install from
 COPY package*.json ./
+COPY vendor/ ./vendor/
 
 # Install dependencies (with native module rebuild)
 RUN npm install --build-from-source
