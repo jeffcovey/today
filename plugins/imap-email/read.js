@@ -8,6 +8,8 @@
 // - Only fetches new messages on subsequent syncs
 // - Falls back to full sync if UIDVALIDITY changes (folder recreated)
 // - Clears stale DB entries for any folder whose UIDVALIDITY changed
+// - Reconciles each folder against its server UID list, so messages expunged or
+//   moved away (archived, filed by a server-side rule) leave the cache too
 // - CONDSTORE/QRESYNC: when server supports CONDSTORE, also tracks highestModseq
 //   and fetches flag changes (read/unread, flagged, etc.) for existing messages
 //
@@ -21,6 +23,8 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
+import { isWithinSyncWindow, reconcileFolder, searchSince } from './reconcile.js';
+import { getPendingBodies } from './body-queue.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,49 +66,6 @@ function isBackgroundFetcherRunning() {
   }
 
   return false;
-}
-
-// Get existing email data (including bodies) to avoid re-fetching and preserve content
-function getExistingEmailData(sourceId) {
-  const projectRoot = process.env.PROJECT_ROOT || process.cwd();
-  const dbPath = path.join(projectRoot, '.data', 'today.db');
-
-  try {
-    const db = new Database(dbPath, { readonly: true, timeout: 5000 });
-    db.pragma('busy_timeout = 5000');
-
-    // Get emails that already have bodies fetched, including their content
-    const existing = db.prepare(`
-      SELECT id, snippet, text_content, html_content, attachments
-      FROM email
-      WHERE source = ?
-        AND (json_extract(metadata, '$.needs_body') = false
-             OR text_content IS NOT NULL)
-    `).all(sourceId);
-
-    db.close();
-
-    // Return map of IDs (without source prefix) to their body content
-    // IDs in DB are like: "imap-email/icloud:INBOX:12345"
-    // We need to extract: "INBOX:12345"
-    const emailMap = new Map();
-    const prefix = sourceId + ':';
-    for (const row of existing) {
-      if (row.id.startsWith(prefix)) {
-        const localId = row.id.substring(prefix.length);
-        emailMap.set(localId, {
-          snippet: row.snippet,
-          text_content: row.text_content,
-          html_content: row.html_content,
-          attachments: row.attachments
-        });
-      }
-    }
-    return emailMap;
-  } catch (err) {
-    // Database might not exist yet on first run
-    return new Map();
-  }
 }
 
 // Get stored folder state from sync_metadata
@@ -245,18 +206,16 @@ const sinceDate = new Date();
 sinceDate.setDate(sinceDate.getDate() - daysToSync);
 
 const entries = [];
-const emailsNeedingBodies = []; // Track for background fetch
+let emailsNeedingBodies = []; // Track for background fetch
 const metadata = {
   folders_synced: [],
   total_fetched: 0,
+  total_expunged: 0,
   bodies_pending: 0,
-  bodies_skipped: 0,
+  skipped_outside_window: 0,
   errors: [],
   incremental: false
 };
-
-// Will be populated with emails that already have bodies fetched (Map of id -> body content)
-let existingEmails = new Map();
 
 // Folder state for incremental sync
 let previousFolderState = {};
@@ -273,6 +232,37 @@ function parseFlags(flagSet) {
     if (flagSet.has('\\Deleted')) flags.push('deleted');
   }
   return flags;
+}
+
+// Drop cached rows for messages no longer in this folder.
+//
+// A full sync reconciles the whole folder, which is the only way rows older
+// than the sync window ever get cleaned up. An incremental sync reconciles just
+// the window it covers: asking for every UID in a 150k-message archive on each
+// ten-minute run would not be worth what it buys.
+//
+// Callers must only reach here when UIDVALIDITY still matches. If it changed,
+// the folder has already been cleared and the cached UIDs describe a mailbox
+// that no longer exists.
+async function reconcileAgainstServer(folderPath, { full }) {
+  const projectRoot = process.env.PROJECT_ROOT || process.cwd();
+  const dbPath = path.join(projectRoot, '.data', 'today.db');
+
+  try {
+    // When windowed, ask for a wider span than we are willing to delete, so a
+    // message sitting on the boundary is never mistaken for one that has gone.
+    const serverUids = full
+      ? await client.search({ all: true }, { uid: true })
+      : await client.search({ since: searchSince(sinceDate) }, { uid: true });
+
+    return reconcileFolder(dbPath, sourceId, folderPath, serverUids, {
+      messageCount: Number(client.mailbox?.exists || 0),
+      deleteRowsSince: full ? null : sinceDate.toISOString()
+    });
+  } catch (err) {
+    console.error(`  Warning: could not reconcile ${folderPath}: ${err.message}`);
+    return 0;
+  }
 }
 
 async function syncFolder(folderPath, isIncremental, lastState) {
@@ -297,6 +287,13 @@ async function syncFolder(folderPath, isIncremental, lastState) {
       let fetchSearchCriteria;     // Object criteria for SEARCH+FETCH
       let fetchOptions = {};       // Extra fetch options (uid, changedSince)
       const pendingFlagUpdates = [];
+
+      // Messages can leave a folder without anything new arriving, so this has
+      // to run before the "no new" early return below, not alongside the fetch.
+      let expungedCount = 0;
+      if (lastState && lastState.uidValidity === currentUidValidity) {
+        expungedCount = await reconcileAgainstServer(folderPath, { full: !isIncremental });
+      }
 
       if (isIncremental && lastState && lastState.uidValidity === currentUidValidity) {
         // UIDVALIDITY matches - we can do incremental sync
@@ -323,18 +320,24 @@ async function syncFolder(folderPath, isIncremental, lastState) {
           console.error(`  📁 ${folderPath} (CONDSTORE, modseq changed)...`);
         } else if (hasNewMessages) {
           // No CONDSTORE (or modseq unchanged - fallback): fetch only new messages by UID
-          fetchSearchCriteria = { uid: `${lastState.uidNext}:*` };
+          fetchSearchCriteria = { uid: `${lastState.uidNext}:*`, since: sinceDate };
           syncType = 'incremental';
           console.error(`  📁 ${folderPath} (new: ${currentUidNext - lastState.uidNext})...`);
         } else {
           // No new messages and no CONDSTORE changes
-          console.error(`  📁 ${folderPath} (no new)...`);
+          console.error(`  📁 ${folderPath} (no new${expungedCount > 0 ? `, ${expungedCount} expunged` : ''})...`);
           newFolderState[folderPath] = {
             uidValidity: currentUidValidity,
             uidNext: currentUidNext,
             highestModseq: currentHighestModseq != null ? currentHighestModseq.toString() : null
           };
-          metadata.folders_synced.push({ folder: folderPath, count: 0, type: 'skip' });
+          metadata.folders_synced.push({
+            folder: folderPath,
+            count: 0,
+            expunged: expungedCount,
+            type: 'skip'
+          });
+          metadata.total_expunged += expungedCount;
           lock.release();
           return;
         }
@@ -350,13 +353,6 @@ async function syncFolder(folderPath, isIncremental, lastState) {
         }
       }
 
-      // Store new folder state (including highestModseq for CONDSTORE)
-      newFolderState[folderPath] = {
-        uidValidity: currentUidValidity,
-        uidNext: currentUidNext,
-        highestModseq: currentHighestModseq != null ? currentHighestModseq.toString() : null
-      };
-
       // Use the appropriate range/criteria for the fetch
       const fetchTarget = fetchRange || fetchSearchCriteria;
 
@@ -366,7 +362,8 @@ async function syncFolder(folderPath, isIncremental, lastState) {
         {
           envelope: true,
           flags: true,
-          size: true
+          size: true,
+          internalDate: true
           // NOT fetching source - that's slow
         },
         fetchOptions
@@ -385,14 +382,22 @@ async function syncFolder(folderPath, isIncremental, lastState) {
             continue;
           }
 
+          // CHANGEDSINCE can't be combined with SINCE, and a bulk import delivers
+          // old mail under new UIDs, so the window has to be enforced here too.
+          if (!isWithinSyncWindow(message.internalDate, sinceDate)) {
+            metadata.skipped_outside_window++;
+            continue;
+          }
+
           const envelope = message.envelope || {};
           const fromAddr = envelope.from?.[0];
           const toAddrs = envelope.to || [];
           const ccAddrs = envelope.cc || [];
+          const date = [envelope.date, message.internalDate]
+            .map(value => value ? new Date(value) : null)
+            .find(value => value && !Number.isNaN(value.getTime())) || new Date();
 
           const emailId = `${folderPath}:${message.uid}`;
-          const existingData = existingEmails.get(emailId);
-          const hasBody = !!existingData;
 
           const entry = {
             id: emailId,
@@ -405,34 +410,30 @@ async function syncFolder(folderPath, isIncremental, lastState) {
               : null,
             reply_to: envelope.replyTo?.[0]?.address || null,
             subject: envelope.subject || '',
-            date: envelope.date ? envelope.date.toISOString() : new Date().toISOString(),
+            date: date.toISOString(),
             folder: folderPath,
             flags: JSON.stringify(flags),
             size: message.size || 0,
-            // Preserve existing body content if already fetched
-            snippet: existingData?.snippet || null,
-            text_content: existingData?.text_content || null,
-            html_content: existingData?.html_content || null,
-            attachments: existingData?.attachments || null,
+            snippet: null,
+            text_content: null,
+            html_content: null,
+            attachments: null,
             metadata: JSON.stringify({
               uid: message.uid,
               modseq: message.modseq ? message.modseq.toString() : null,
-              needs_body: includeBody && !hasBody  // Don't mark as needing body if already fetched
+              needs_body: includeBody
             })
           };
 
           entries.push(entry);
           folderCount++;
 
-          // Track for background body fetch (only if body not already fetched)
-          if (includeBody && !hasBody) {
+          if (includeBody) {
             emailsNeedingBodies.push({
               folder: folderPath,
               uid: message.uid,
               size: message.size || 0
             });
-          } else if (includeBody && hasBody) {
-            metadata.bodies_skipped++;
           }
 
         } catch (parseError) {
@@ -445,18 +446,27 @@ async function syncFolder(folderPath, isIncremental, lastState) {
         flagUpdateCount = applyFlagUpdates(sourceId, pendingFlagUpdates);
       }
 
+      // Advance after a completed fetch, even if individual messages were skipped.
+      newFolderState[folderPath] = {
+        uidValidity: currentUidValidity,
+        uidNext: currentUidNext,
+        highestModseq: currentHighestModseq != null ? currentHighestModseq.toString() : null
+      };
+
       metadata.folders_synced.push({
         folder: folderPath,
         count: folderCount,
         flag_updates: flagUpdateCount,
+        expunged: expungedCount,
         type: syncType
       });
       metadata.total_fetched += folderCount;
-      if (flagUpdateCount > 0) {
-        console.error(`     ✓ ${folderCount} new emails, ${flagUpdateCount} flag updates`);
-      } else {
-        console.error(`     ✓ ${folderCount} emails`);
-      }
+      metadata.total_expunged += expungedCount;
+      const extras = [
+        flagUpdateCount > 0 ? `${flagUpdateCount} flag updates` : null,
+        expungedCount > 0 ? `${expungedCount} expunged` : null
+      ].filter(Boolean);
+      console.error(`     ✓ ${folderCount} emails${extras.length ? `, ${extras.join(', ')}` : ''}`);
 
     } finally {
       lock.release();
@@ -471,16 +481,14 @@ async function syncFolder(folderPath, isIncremental, lastState) {
 async function main() {
   const isIncremental = !!lastSyncTime;
   try {
+    // Load prior folder state even for a full sync: it carries the UIDVALIDITY
+    // that says whether cached UIDs can still be compared against the server's.
+    previousFolderState = getFolderState(sourceId);
+    Object.assign(newFolderState, previousFolderState);
     if (isIncremental) {
-      previousFolderState = getFolderState(sourceId);
       metadata.incremental = true;
     }
 
-    // Check which emails already have bodies to avoid re-fetching
-    existingEmails = getExistingEmailData(sourceId);
-    if (existingEmails.size > 0 && !isIncremental) {
-      console.error(`  Found ${existingEmails.size} emails with bodies already fetched`);
-    }
 
     console.error(`Connecting to ${host}...`);
     await client.connect();
@@ -531,8 +539,18 @@ async function main() {
     } else {
       console.error(`✓ Synced ${metadata.total_fetched} emails from ${metadata.folders_synced.length} folder(s)`);
     }
+    if (metadata.total_expunged > 0) {
+      console.error(`✓ Removed ${metadata.total_expunged} cached emails no longer on the server`);
+    }
 
-    // Launch background body fetch if needed (only for emails without bodies)
+    if (includeBody) {
+      const projectRoot = process.env.PROJECT_ROOT || process.cwd();
+      emailsNeedingBodies = getPendingBodies(
+        path.join(projectRoot, '.data', 'today.db'), sourceId, emailsNeedingBodies
+      );
+    }
+
+    // Launch background body fetch if needed (including retries from earlier syncs)
     if (includeBody && emailsNeedingBodies.length > 0) {
       metadata.bodies_pending = emailsNeedingBodies.length;
 
@@ -540,9 +558,6 @@ async function main() {
       const existingFetcher = isBackgroundFetcherRunning();
       if (existingFetcher && existingFetcher.running) {
         console.error(`  ⏳ Background fetcher already running (PID ${existingFetcher.pid}) - skipping new fetch`);
-        if (metadata.bodies_skipped > 0) {
-          console.error(`  ✓ Skipped ${metadata.bodies_skipped} emails (bodies already fetched)`);
-        }
         metadata.bodies_pending = 0; // Don't report pending since we're not starting a new fetch
       } else {
         // Sort by size (smallest first) for faster initial results
@@ -566,12 +581,7 @@ async function main() {
         bgProcess.unref();
 
         console.error(`  📥 Fetching ${emailsNeedingBodies.length} NEW bodies in background (smallest first)`);
-        if (metadata.bodies_skipped > 0) {
-          console.error(`  ✓ Skipped ${metadata.bodies_skipped} emails (bodies already fetched)`);
-        }
       }
-    } else if (includeBody && metadata.bodies_skipped > 0) {
-      console.error(`  ✓ All ${metadata.bodies_skipped} email bodies already fetched`);
     }
 
     // Store folder state for next incremental sync
@@ -580,6 +590,10 @@ async function main() {
   } catch (error) {
     metadata.errors.push(`Connection error: ${error.message}`);
     console.error(`Error: ${error.message}`);
+  }
+
+  if (isIncremental && metadata.total_expunged > 0) {
+    metadata.rows_purged = metadata.total_expunged;
   }
 
   // Output in plugin format

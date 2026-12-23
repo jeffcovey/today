@@ -7,9 +7,9 @@
  * filesystem.
  *
  * Use this provider for local development setups and for configuring the
- * machine you're on (e.g. a Mac where Today runs in Docker). Each local
- * deployment is identified by its `deploy_path`, which should point at the
- * Today checkout on that machine.
+ * machine you're on (e.g. a Mac where Today runs in Docker). A local
+ * deployment runs from the Today checkout on that machine: its
+ * `deploy_path` if set, otherwise the checkout `bin/deploy` runs from.
  *
  * What this provider does NOT do, in contrast to the SSH providers:
  * - It does not rsync or git-pull code (the local checkout IS the code).
@@ -19,7 +19,7 @@
  *   responsible for its own dependencies).
  *
  * Service management maps to docker-compose:
- *   systemctl start foo   -> docker compose up -d foo
+ *   systemctl start foo   -> docker compose up -d --build --renew-anon-volumes foo
  *   systemctl stop foo    -> docker compose stop foo
  *   systemctl restart foo -> docker compose restart foo
  *   systemctl status foo  -> docker compose ps foo
@@ -68,7 +68,8 @@ export class LocalProvider extends RemoteServer {
   /** Local deployments skip the SSH-key/IP checks. */
   validate() {
     if (!fs.existsSync(this.deployPath)) {
-      printWarning(`Deploy path does not exist: ${this.deployPath}`);
+      printWarning(`Deploy path does not exist: ${this.deployPath}. ` +
+        'Set deploy_path to the Today checkout on this machine, or remove it to use the current checkout.');
       return false;
     }
     return true;
@@ -170,7 +171,10 @@ export class LocalProvider extends RemoteServer {
         // Always pass --build so Dockerfile changes (new apk packages,
         // new binaries, etc.) are picked up automatically. Docker caches
         // unchanged layers, so this is fast when nothing changed.
-        cmd = `docker compose up -d --build ${svc}`;
+        // --renew-anon-volumes replaces the anonymous /app/node_modules
+        // volume with the new image's copy; otherwise native modules built
+        // for an older Node stay mounted over the rebuilt ones.
+        cmd = `docker compose up -d --build --renew-anon-volumes ${svc}`;
         break;
       case 'stop':
       case 'disable':

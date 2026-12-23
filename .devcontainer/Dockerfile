@@ -1,7 +1,7 @@
-FROM mcr.microsoft.com/devcontainers/javascript-node:20
+FROM mcr.microsoft.com/devcontainers/javascript-node:22
 
-# Install build dependencies for native modules (better-sqlite3) and sqlite3 CLI
-# Note: python3 is required for node-gyp to compile native modules like better-sqlite3
+# Install build dependencies for native modules (such as canvas and node-pty) and sqlite3 CLI
+# Note: python3 is required for node-gyp to compile native modules
 RUN apt-get update && apt-get install -y python3 make g++ sqlite3 curl && rm -rf /var/lib/apt/lists/*
 
 # Docker CLI + Compose plugin are installed by the docker-outside-of-docker

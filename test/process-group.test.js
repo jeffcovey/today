@@ -1,12 +1,24 @@
 import { execGroup } from '../src/process-group.js';
 import { execSync, spawn } from 'child_process';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+
+// A zombie has exited. It stays in the process table where PID 1 does not reap
+// orphans, as in some containers, and signal 0 still succeeds on it.
+const isZombie = (pid) => {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
+  } catch {
+    return false;
+  }
+};
 
 const isAlive = (pid) => {
   try {
     process.kill(pid, 0);
-    return true;
+    return !isZombie(pid);
   } catch {
     return false;
   }

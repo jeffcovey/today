@@ -7,7 +7,8 @@
 // Requires: gh CLI installed and authenticated with read:project scope
 //   gh auth refresh -s read:project
 
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
+import { reviewFields, findReviewMetadataItem } from './review-schedule.js';
 
 // Clear environment tokens so gh uses its own OAuth session from `gh auth login`
 delete process.env.GH_TOKEN;
@@ -28,6 +29,9 @@ const createDateFields = config.create_date_fields === true || config.create_dat
 const createPriorityField = config.create_priority_field === true || config.create_priority_field === 'true';
 const createStatusField = config.create_status_field === true || config.create_status_field === 'true';
 const createStageField = config.create_stage_field === true || config.create_stage_field === 'true';
+// READ_ONLY=true (an MCP server's pre-read sync): only query GitHub. Missing
+// fields are added by the next full sync, not by a read.
+const readOnly = process.env.READ_ONLY === 'true';
 
 // Priority options for the single-select field
 const PRIORITY_OPTIONS = [
@@ -367,6 +371,10 @@ function buildQuery() {
     }
     items(first: 100) {
       totalCount
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
       nodes {
         id
         type
@@ -490,31 +498,48 @@ if (!includeClosed) {
 }
 
 // Create date fields on projects that don't have them (if enabled)
-if (createDateFields) {
+if (createDateFields && !readOnly) {
   for (const project of projects) {
     ensureDateFields(project);
   }
 }
 
 // Create priority field on projects that don't have it (if enabled)
-if (createPriorityField) {
+if (createPriorityField && !readOnly) {
   for (const project of projects) {
     ensurePriorityField(project);
   }
 }
 
 // Create status field on projects that don't have it (if enabled)
-if (createStatusField) {
+if (createStatusField && !readOnly) {
   for (const project of projects) {
     ensureStatusField(project);
   }
 }
 
 // Create stage field on projects that don't have it (if enabled)
-if (createStageField) {
+if (createStageField && !readOnly) {
   for (const project of projects) {
     ensureStageField(project);
   }
+}
+
+/**
+ * Run a GraphQL query with variables through gh and return its data.
+ * Arguments go straight to gh, with no shell in between.
+ */
+function ghGraphql(query, variables = {}) {
+  const args = ['api', 'graphql', '-f', `query=${query}`];
+  for (const [name, value] of Object.entries(variables)) {
+    args.push('-f', `${name}=${value}`);
+  }
+  const output = execFileSync('gh', args, {
+    encoding: 'utf8',
+    maxBuffer: 10 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return JSON.parse(output).data;
 }
 
 /**
@@ -713,11 +738,22 @@ const entries = projects.map(project => {
   const attentionScore = attentionData.score;
   const attentionReasons = attentionData.reasons;
 
-  // Set review frequency based on project status
-  const reviewFrequency = project.closed ? closedReviewFrequency : defaultReviewFrequency;
-
-  // Use GitHub project activity as last reviewed date
-  const lastReviewed = project.updatedAt ? project.updatedAt.split('T')[0] : null;
+  // A schedule saved by set-review-date wins. Otherwise: frequency from the
+  // project's status and GitHub project activity as the last review.
+  let reviewItem = null;
+  try {
+    reviewItem = findReviewMetadataItem(project, ghGraphql);
+  } catch {
+    // Fall back to the activity-based schedule; mark_project_reviewed reads
+    // the result back and says when it differs from what was saved.
+  }
+  const { review_frequency: reviewFrequency, last_reviewed: lastReviewed } = reviewFields(
+    reviewItem ? [reviewItem] : [],
+    {
+      review_frequency: project.closed ? closedReviewFrequency : defaultReviewFrequency,
+      last_reviewed: project.updatedAt ? project.updatedAt.split('T')[0] : null,
+    }
+  );
 
   // Build unique ID
   const idPrefix = ownerType === 'repo' ? `${owner}/${repository}` : owner;

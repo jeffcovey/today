@@ -3,7 +3,7 @@
  * Provides standardized date formatting and calculations.
  */
 
-import { format, getWeek, getQuarter, startOfWeek, endOfWeek, startOfDay as dfStartOfDay, addDays, subSeconds, parseISO } from 'date-fns';
+import { format, getISOWeek, getQuarter, startOfWeek, endOfWeek, startOfDay as dfStartOfDay, addDays, subSeconds, parseISO } from 'date-fns';
 import { TZDate } from '@date-fns/tz';
 import { getFullConfig } from './config.js';
 
@@ -34,7 +34,7 @@ export function formatDateTime(date) {
  */
 export function getWeekNumber(date) {
   const d = typeof date === 'string' ? parseISO(date) : date;
-  return getWeek(d, { weekStartsOn: 1 }); // Monday start
+  return getISOWeek(d);
 }
 
 /**
@@ -432,4 +432,44 @@ export function getTimezoneOffset(date, timezone) {
  */
 export function sqlLocalDate(column) {
   return `SUBSTR(${column}, 1, 10)`;
+}
+
+/**
+ * Return the UTC ISO boundaries [start, end) for a local calendar day.
+ *
+ * Calendar events are stored as UTC (e.g. "2026-09-18T10:30:00Z"), so
+ * WHERE date(start_date) = '2026-09-18' compares UTC dates and misses
+ * late-evening events in negative-offset timezones. Use this helper to
+ * build a range query that covers the full local day instead.
+ *
+ * @param {string} localDateStr - YYYY-MM-DD in the user's timezone
+ * @param {string} [timezone] - Optional timezone override
+ * @returns {{ start: string, end: string }} Exclusive UTC range [start, end)
+ */
+export function getLocalDayUTCRange(localDateStr, timezone) {
+  const tz = timezone || getConfiguredTimezone();
+  const dayStart = wallTimeInZone(`${localDateStr}T00:00:00`, tz);
+  const dayEnd = wallTimeInZone(`${localDateStr}T23:59:59.999`, tz);
+  return { start: dayStart.toISOString(), end: dayEnd.toISOString() };
+}
+
+/**
+ * The instant a local wall-clock time names in a timezone.
+ *
+ * `new TZDate("2026-11-01T18:30:00", tz)` parses the string in the host's
+ * zone and only then switches to `tz`, so on a UTC server it lands five
+ * hours off for New York. Building from the components reads the wall time
+ * in `tz` itself.
+ *
+ * @param {string} wallTime - "YYYY-MM-DDTHH:MM[:SS[.mmm]]" with no offset
+ * @param {string} [timezone] - IANA timezone (defaults to configured timezone)
+ * @returns {Date} A plain Date (toISOString() gives UTC with Z)
+ */
+export function wallTimeInZone(wallTime, timezone) {
+  const tz = timezone || getConfiguredTimezone();
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/.exec(wallTime);
+  if (!m) return new Date(NaN);
+  const [, y, mo, d, h = '0', mi = '0', sec = '0', ms = '0'] = m;
+  const local = new TZDate(+y, +mo - 1, +d, +h, +mi, +sec, +ms.padEnd(3, '0'), tz);
+  return new Date(local.getTime());
 }

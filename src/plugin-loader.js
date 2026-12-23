@@ -3,11 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import { execSync, spawnSync, execFile } from 'child_process';
 import { promisify } from 'util';
+import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
 import { parse as parseToml } from 'smol-toml';
 import { getFullConfig, getVaultPath, getAbsoluteVaultPath, getConfigPath } from './config.js';
 import { validateEntries, getTableName, schemas, getStaleMinutes } from './plugin-schemas.js';
 import { getEncryptedEnvVarName } from './encrypted-settings.js';
+import { reconcileFinanceSources } from './finance-reconcile.js';
 import { runAutoTagger, createFileBasedUpdater } from './auto-tagger.js';
 import { execGroup, installProcessGroupShutdownHandlers } from './process-group.js';
 
@@ -20,11 +22,22 @@ const PROCESS_GROUP_SHUTDOWN_KILL_GRACE_MS = 2 * 1000;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+
+// Plugin types whose rows are keyed by `${sourceId}:${file}:${line}` and
+// reconciled per file against the vault.
+const FILE_BASED_TYPES = new Set(['tasks', 'time-logs']);
 const execFileAsync = promisify(execFile);
 const ENV_PATH = path.join(PROJECT_ROOT, '.env');
 const PLUGINS_DIR = path.join(PROJECT_ROOT, 'plugins');
-const PROCESS_ENV_MTIME_MS = getEnvFileMtimeMs();
-const refreshedEnvVarMtimes = new Map();
+// The .env modification time that the decrypted values in process.env came
+// from. A parent that started this process as a worker passes its own (see
+// envFreshnessForChild): the values are the parent's, and .env may have
+// changed since the parent read it.
+const INHERITED_ENV_MTIME_MS = inheritedEnvMtimeMs();
+const PROCESS_ENV_MTIME_MS = INHERITED_ENV_MTIME_MS === undefined ? getEnvFileMtimeMs() : INHERITED_ENV_MTIME_MS;
+const refreshedEnvVarMtimes = inheritedRefreshedEnvVarMtimes();
+delete process.env.TODAY_PROCESS_ENV_MTIME_MS;
+delete process.env.TODAY_REFRESHED_ENV_MTIMES;
 
 // ============================================================================
 // Encrypted settings helpers
@@ -36,6 +49,37 @@ function getEnvFileMtimeMs() {
   } catch {
     return null;
   }
+}
+
+// undefined when nothing was passed; null when the parent had no .env.
+function inheritedEnvMtimeMs() {
+  const raw = process.env.TODAY_PROCESS_ENV_MTIME_MS;
+  if (raw === 'none') return null;
+  const value = Number(raw);
+  return raw && Number.isFinite(value) ? value : undefined;
+}
+
+function inheritedRefreshedEnvVarMtimes() {
+  try {
+    const parsed = JSON.parse(process.env.TODAY_REFRESHED_ENV_MTIMES || '{}');
+    return new Map(Object.entries(parsed).filter(([, mtime]) => Number.isFinite(mtime)));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Environment entries for a child process that runs plugin syncs with this
+ * process's environment (read-sync-worker.js). They tell the child which .env
+ * the decrypted values it inherits came from, so getDecryptedEnvVar there
+ * reloads them after .env changes, as it would here, instead of taking them as
+ * current because the file is no newer than the child.
+ */
+export function envFreshnessForChild() {
+  return {
+    TODAY_PROCESS_ENV_MTIME_MS: PROCESS_ENV_MTIME_MS === null ? 'none' : String(PROCESS_ENV_MTIME_MS),
+    TODAY_REFRESHED_ENV_MTIMES: JSON.stringify(Object.fromEntries(refreshedEnvVarMtimes)),
+  };
 }
 
 /**
@@ -111,6 +155,15 @@ const pluginCache = new Map();
  * @returns {Promise<Map<string, object>>} Map of plugin name to plugin metadata
  */
 export async function discoverPlugins() {
+  return discoverPluginsSync();
+}
+
+/**
+ * discoverPlugins without the promise: the manifests are read once per
+ * process and cached, so later calls cost nothing. For callers that must stay
+ * synchronous (readSyncNeeded runs on every MCP read).
+ */
+function discoverPluginsSync() {
   if (pluginCache.size > 0) {
     return pluginCache;
   }
@@ -186,6 +239,18 @@ export function getPluginSources(pluginName) {
 export async function getPlugin(name) {
   const plugins = await discoverPlugins();
   return plugins.get(name) || null;
+}
+
+export function applyPluginSettingsDefaults(plugin, sourceConfig = {}) {
+  const settingsDefaults = {};
+  if (plugin?.settings) {
+    for (const [key, def] of Object.entries(plugin.settings)) {
+      if (def.default !== undefined) {
+        settingsDefaults[key] = def.default;
+      }
+    }
+  }
+  return { ...settingsDefaults, ...sourceConfig };
 }
 
 /**
@@ -376,16 +441,7 @@ async function runPluginCommand(plugin, command, sourceConfig, extraEnv = {}, so
     return { success: false, error: `Command not found: ${fullPath}` };
   }
 
-  // Apply plugin.toml settings defaults, then user config overrides
-  const settingsDefaults = {};
-  if (plugin.settings) {
-    for (const [key, def] of Object.entries(plugin.settings)) {
-      if (def.default !== undefined) {
-        settingsDefaults[key] = def.default;
-      }
-    }
-  }
-  const mergedConfig = { ...settingsDefaults, ...sourceConfig };
+  const mergedConfig = applyPluginSettingsDefaults(plugin, sourceConfig);
 
   // Inject decrypted values for encrypted settings
   const configWithSecrets = sourceName
@@ -482,16 +538,7 @@ export function runInteractivePluginCommand(plugin, command, sourceConfig, extra
     return { success: false, error: `Command not found: ${fullPath}` };
   }
 
-  // Apply plugin.toml settings defaults, then user config overrides
-  const settingsDefaults = {};
-  if (plugin.settings) {
-    for (const [key, def] of Object.entries(plugin.settings)) {
-      if (def.default !== undefined) {
-        settingsDefaults[key] = def.default;
-      }
-    }
-  }
-  const mergedConfig = { ...settingsDefaults, ...sourceConfig };
+  const mergedConfig = applyPluginSettingsDefaults(plugin, sourceConfig);
 
   // Inject decrypted values for encrypted settings
   const configWithSecrets = sourceName
@@ -562,45 +609,133 @@ export function getLatestSyncTimeForType(db, pluginType) {
 }
 
 /**
- * Ensure data for a plugin type is synced before read operations.
- * Silently syncs if data is stale or has never been synced.
- * @param {object} db - Database instance
- * @param {string} pluginType - Plugin type (e.g., 'events', 'time-logs', 'issues')
- * @param {object} options - Options
- * @param {number} options.staleMinutes - Minutes before data is considered stale (uses schema default if not specified)
- * @param {boolean} options.force - Force sync even if not stale (default: false)
- * @returns {boolean} - True if sync was performed, false if data was fresh
+ * The enabled sources of a plugin type that have a read command, each with
+ * its sync_metadata key. Synchronous and cheap: plugin manifests are cached
+ * after the first load and config.toml is re-read only when it changes.
+ * @returns {Array<{plugin: object, sourceName: string, config: object, sourceId: string}>}
  */
-export async function ensureSyncForType(db, pluginType, options = {}) {
-  const { staleMinutes = getStaleMinutes(pluginType), force = false } = options;
+export function getReadSourcesForType(pluginType) {
+  const sources = [];
+  for (const [name, plugin] of discoverPluginsSync()) {
+    if (plugin.type !== pluginType || !plugin.commands?.read) continue;
+    for (const { sourceName, config } of getPluginSources(name)) {
+      sources.push({ plugin, sourceName, config, sourceId: `${plugin.name}/${sourceName}` });
+    }
+  }
+  return sources;
+}
+
+/**
+ * Each source's last sync time, from its own sync_metadata row: the later of
+ * last_synced_at and a no-change read's checked_at (see recordNoChangeSync).
+ * Null when it has neither, e.g. no row, or a lock taken by a sync that never
+ * finished.
+ * @returns {Map<string, Date|null>}
+ */
+function getSyncTimesForSources(db, sourceIds) {
+  const times = new Map(sourceIds.map(id => [id, null]));
+  if (sourceIds.length === 0) return times;
+  try {
+    const rows = db.prepare(`
+      SELECT source, last_synced_at, extra_data FROM sync_metadata
+      WHERE source IN (${sourceIds.map(() => '?').join(', ')})
+    `).all(...sourceIds);
+    for (const row of rows) {
+      const stamps = [row.last_synced_at, parseExtraData(row.extra_data)?.checked_at]
+        .filter(t => typeof t === 'string' && t)
+        .map(t => new Date(t + 'Z'))
+        .filter(d => !Number.isNaN(d.getTime()));
+      if (stamps.length > 0) times.set(row.source, new Date(Math.max(...stamps)));
+    }
+  } catch {
+    // Table might not exist yet: every source counts as never synced
+  }
+  return times;
+}
+
+/**
+ * The enabled sources of a type that are due a read sync: never synced, or
+ * synced longer ago than staleMinutes (0 means always due). Each source is
+ * judged by its own sync time, so one fresh source doesn't hide a stale one.
+ * @returns {Array<{plugin, sourceName, config, sourceId, lastSync: Date|null}>}
+ */
+export function getStaleSourcesForType(db, pluginType, options = {}) {
+  const { staleMinutes = getStaleMinutes(pluginType), sources = getReadSourcesForType(pluginType) } = options;
+  const times = getSyncTimesForSources(db, sources.map(s => s.sourceId));
+  const now = Date.now();
+  return sources
+    .map(source => ({ ...source, lastSync: times.get(source.sourceId) }))
+    .filter(({ lastSync }) => staleMinutes <= 0 || !lastSync || (now - lastSync.getTime()) / 60000 >= staleMinutes);
+}
+
+/**
+ * The oldest sync time among a type's enabled sources, or null when any of
+ * them has never synced (or the type has none).
+ */
+export function getOldestSyncTimeForType(db, pluginType) {
+  const sources = getReadSourcesForType(pluginType);
+  if (sources.length === 0) return null;
+  let oldest = null;
+  for (const time of getSyncTimesForSources(db, sources.map(s => s.sourceId)).values()) {
+    if (!time) return null;
+    if (!oldest || time < oldest) oldest = time;
+  }
+  return oldest;
+}
+
+/**
+ * Whether ensureSyncForType would sync this type now: true when any enabled
+ * source of the type is stale, false when all are fresh or CONTEXT_ONLY is
+ * set. A cheap check (one sync_metadata query, plugin manifests cached), for
+ * callers that want to skip starting a sync at all (see syncForRead in
+ * mcp-reads.js).
+ */
+export function readSyncNeeded(db, pluginType, options = {}) {
+  const { staleMinutes = getStaleMinutes(pluginType) } = options;
 
   // Skip sync when CONTEXT_ONLY is set (during context gathering for AI prompts)
-  if (process.env.CONTEXT_ONLY === 'true' && !force) {
+  if (process.env.CONTEXT_ONLY === 'true') {
     return false;
   }
 
-  if (!force) {
-    const lastSync = getLatestSyncTimeForType(db, pluginType);
+  return getStaleSourcesForType(db, pluginType, { staleMinutes }).length > 0;
+}
 
-    // staleMinutes of 0 means always sync
-    if (staleMinutes > 0 && lastSync) {
-      const ageMinutes = (Date.now() - lastSync.getTime()) / 1000 / 60;
-      if (ageMinutes < staleMinutes) {
-        return false; // Data is fresh
-      }
-    }
+/**
+ * Ensure data for a plugin type is synced before read operations.
+ * Silently syncs each enabled source that is stale or has never been synced;
+ * fresh sources are left alone.
+ * @param {object} db - Database instance
+ * @param {string} pluginType - Plugin type (e.g., 'events', 'time-logs', 'issues')
+ * @param {object} options - Options
+ * @param {number} options.staleMinutes - Minutes before a source's data is considered stale (uses schema default if not specified)
+ * @param {boolean} options.force - Sync every source, fresh or not (default: false)
+ * @param {boolean} options.skipWriteHooks - A read-only sync: no write hooks,
+ *   and the readers run with READ_ONLY=true so they write nothing either
+ *   (default: false). The MCP server's pre-read syncs use it.
+ * @returns {boolean} - True if any source was synced, false if all were fresh
+ */
+export async function ensureSyncForType(db, pluginType, options = {}) {
+  const { staleMinutes = getStaleMinutes(pluginType), force = false, skipAutoTag = true, skipWriteHooks = false } = options;
+
+  // Skip sync when CONTEXT_ONLY is set (during context gathering for AI prompts)
+  if (!force && process.env.CONTEXT_ONLY === 'true') {
+    return false;
   }
 
   try {
+    const targets = force
+      ? getReadSourcesForType(pluginType)
+      : getStaleSourcesForType(db, pluginType, { staleMinutes });
+    if (targets.length === 0) return false;
+
     const vaultPath = getAbsoluteVaultPath();
     const context = { db, vaultPath };
-    const enabledPlugins = await getEnabledPlugins();
-
-    for (const { plugin, sources } of enabledPlugins) {
-      if (!plugin.commands?.read || plugin.type !== pluginType) continue;
-      for (const { sourceName, config } of sources) {
-        await syncPluginSource(plugin, sourceName, config, context, { _caller: 'ensure-sync' });
-      }
+    for (const { plugin, sourceName, config } of targets) {
+      // Callers waiting on a read (CLI commands and MCP reads) use this to
+      // freshen data first. Auto-tagging is a blocking AI call of several
+      // seconds; the scheduler's full syncs do it instead unless overridden.
+      await syncPluginSource(plugin, sourceName, config, context, { skipAutoTag, skipWriteHooks, _caller: 'ensure-sync' });
     }
     return true;
   } catch {
@@ -633,7 +768,8 @@ function formatTimeAgo(date) {
  * @returns {string} Formatted status message
  */
 export function getSyncStatusMessage(db, pluginType) {
-  const lastSync = getLatestSyncTimeForType(db, pluginType);
+  // The oldest source, since each source syncs on its own clock.
+  const lastSync = getOldestSyncTimeForType(db, pluginType);
   const staleMinutes = getStaleMinutes(pluginType);
 
   // For types that sync on every read, just show that info
@@ -649,16 +785,55 @@ export function getSyncStatusMessage(db, pluginType) {
  * Update sync metadata after a successful sync.
  * Uses upsert to preserve lock columns (INSERT OR REPLACE would delete and re-insert, nulling them).
  */
-function updateSyncMetadata(db, sourceId, filesProcessed, entriesCount, extraData = null) {
+/**
+ * @param {string} [syncStartedAt] - when this sync began, as datetime('now')
+ *   formats it. The watermark must be the START of the sync, not its end: a
+ *   file written while the sync was running would otherwise look older than
+ *   the watermark and never be re-read, leaving the cache stale for good (#508).
+ */
+function updateSyncMetadata(db, sourceId, filesProcessed, entriesCount, extraData = null, syncStartedAt = null, { keepWatermark = false } = {}) {
+  if (keepWatermark) {
+    // A re-read of some files only: the source's sync time, file list and
+    // plugin state still describe its last full sync.
+    db.prepare(`INSERT OR IGNORE INTO sync_metadata (source) VALUES (?)`).run(sourceId);
+    db.prepare(`UPDATE sync_metadata SET entries_count = ? WHERE source = ?`).run(entriesCount, sourceId);
+    return;
+  }
+  const stamp = syncStartedAt || db.prepare(`SELECT datetime('now') AS t`).get().t;
   db.prepare(`
     INSERT INTO sync_metadata (source, last_synced_at, last_sync_files, entries_count, extra_data)
-    VALUES (?, datetime('now'), ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(source) DO UPDATE SET
-      last_synced_at = datetime('now'),
+      last_synced_at = excluded.last_synced_at,
       last_sync_files = excluded.last_sync_files,
       entries_count = excluded.entries_count,
       extra_data = excluded.extra_data
-  `).run(sourceId, JSON.stringify(filesProcessed), entriesCount, extraData ? JSON.stringify(extraData) : null);
+  `).run(sourceId, stamp, JSON.stringify(filesProcessed), entriesCount, extraData ? JSON.stringify(extraData) : null);
+}
+
+/**
+ * Record a successful read that found nothing new, as checked_at in
+ * extra_data, so readSyncNeeded takes the source as fresh. last_synced_at is
+ * the reader's cursor (LAST_SYNC_TIME) and stays put: a reader also answers
+ * "no changes" when it couldn't look (its directory is missing, #508), and
+ * moving the cursor then would skip files restored with older mtimes. The
+ * file list, row count and plugin state stay as the last full sync left
+ * them, except explicitly returned folder cursors and the owed-hook markers
+ * (write_hooks_pending, auto_tag_pending), which are set or cleared as owed
+ * says. A filtered re-read (keepWatermark) records nothing.
+ */
+function recordNoChangeSync(db, sourceId, syncStartedAt, { keepWatermark = false, owed = {}, folderState } = {}) {
+  if (keepWatermark) return;
+  const stamp = syncStartedAt || db.prepare(`SELECT datetime('now') AS t`).get().t;
+  const { write_hooks_pending: _hooks, auto_tag_pending: _tag, ...previous } = parseExtraData(getSyncMetadata(db, sourceId)?.extra_data) || {};
+  const next = withOwedHooks({
+    ...previous,
+    ...(folderState ? { folder_state: folderState } : {}),
+    checked_at: stamp
+  }, owed);
+  db.prepare(`INSERT OR IGNORE INTO sync_metadata (source) VALUES (?)`).run(sourceId);
+  db.prepare(`UPDATE sync_metadata SET extra_data = ? WHERE source = ?`)
+    .run(JSON.stringify(next), sourceId);
 }
 
 const SYNC_LOCK_STALE_MINUTES = 5;
@@ -763,21 +938,47 @@ export async function syncPluginSource(plugin, sourceName, sourceConfig, context
 
 async function _syncPluginSourceInner(plugin, sourceName, sourceConfig, context, options, sourceId) {
   const { db } = context;
-  const { fileFilter } = options;
+  // Taken before the plugin reads anything — see updateSyncMetadata.
+  const syncStartedAt = db.prepare(`SELECT datetime('now') AS t`).get().t;
+  // skipWriteHooks: only read, without the auto-tag, auto-archive, auto-date,
+  // stage and priority hooks (runSyncWriteHooks; they act on the whole
+  // source, not just fileFilter). They stay owed to the next writable sync
+  // (write_hooks_pending below). The reader is told too, with READ_ONLY=true,
+  // so a reader that writes as it reads (resetting routines, creating today's
+  // diary file) reports the files as they stand instead.
+  const { fileFilter, skipAutoTag = false, skipWriteHooks = false } = options;
+  // keepSyncWatermark: a filtered re-read leaves last_synced_at alone, so
+  // readSyncNeeded doesn't take the whole source as fresh.
+  const keepWatermark = Boolean(fileFilter && options.keepSyncWatermark);
 
   // Get last sync time to enable incremental sync
   const syncMeta = getSyncMetadata(db, sourceId);
   const lastSyncTime = syncMeta?.last_synced_at || null;
 
+  // File-based sources: a config change (e.g. a new exclude_paths) changes
+  // which files should have rows at all, and an incremental read only looks at
+  // files whose content changed. Force a full read so stale rows reconcile
+  // (#621). A filtered sync keeps the previous fingerprint, since it does not
+  // rescan the source.
+  const isFileBased = FILE_BASED_TYPES.has(plugin.type);
+  const previousExtraData = parseExtraData(syncMeta?.extra_data) || {};
+  const previousFingerprint = isFileBased ? previousExtraData.config_fingerprint : undefined;
+  const configFingerprint = isFileBased ? fingerprintConfig(sourceConfig) : undefined;
+  const configChanged = isFileBased && !fileFilter && previousFingerprint !== configFingerprint;
+
   // Build environment variables for read command
   const envVars = {
-    LAST_SYNC_TIME: lastSyncTime || '',
+    LAST_SYNC_TIME: configChanged ? '' : (lastSyncTime || ''),
     SOURCE_ID: sourceId
   };
 
   // If file filter specified, pass it to read command for targeted sync
   if (fileFilter) {
     envVars.FILE_FILTER = fileFilter;
+  }
+
+  if (skipWriteHooks) {
+    envVars.READ_ONLY = 'true';
   }
 
   // Run the read command with last sync time and source ID
@@ -843,34 +1044,6 @@ async function _syncPluginSourceInner(plugin, sourceName, sourceConfig, context,
     };
   }
 
-  // Reconcile deletions for targeted (fileFilter) syncs of file-based plugins.
-  // A deleted file is requested in the fileFilter but never appears in
-  // files_processed — the plugin skips paths that no longer exist — so its rows
-  // would otherwise be orphaned in the DB and keep surfacing (e.g. in the task
-  // timer). Emptied-but-existing files already reconcile via files_processed.
-  let reconciledDeletions = 0;
-  if (fileFilter && (plugin.type === 'tasks' || plugin.type === 'time-logs')) {
-    const reconcileTable = getTableNameForType(plugin.type);
-    if (reconcileTable) {
-      const processed = new Set(filesProcessed || []);
-      const deletedFiles = fileFilter
-        .split(',')
-        .map(f => f.trim())
-        .filter(f => f && !processed.has(f));
-      if (deletedFiles.length > 0) {
-        // Escape LIKE wildcards (% _ \) in the file path so e.g. a filename with
-        // underscores can't match unrelated rows.
-        const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
-        const deleteStmt = db.prepare(
-          `DELETE FROM ${reconcileTable} WHERE source = ? AND id LIKE ? ESCAPE '\\'`
-        );
-        for (const file of deletedFiles) {
-          reconciledDeletions += deleteStmt.run(sourceId, `${sourceId}:${escapeLike(file)}:%`).changes;
-        }
-      }
-    }
-  }
-
   // Get the standardized table name for this plugin type
   const tableName = getTableNameForType(plugin.type);
   if (!tableName) {
@@ -881,38 +1054,7 @@ async function _syncPluginSourceInner(plugin, sourceName, sourceConfig, context,
     };
   }
 
-  const extraData = pluginMetadata?.folder_state ? { folder_state: pluginMetadata.folder_state } : null;
-  const pluginPurgedRows = Number(pluginMetadata?.rows_purged || 0);
-  const metadataMsg = pluginMetadata?.message ? `\n    ${pluginMetadata.message}` : '';
-  const hintMsg = pluginMetadata?.hint ? `\n    Hint: ${pluginMetadata.hint}` : '';
-  const warningMsg = Array.isArray(pluginMetadata?.warnings) && pluginMetadata.warnings.length > 0
-    ? `\n    Warnings: ${pluginMetadata.warnings.join(' | ')}`
-    : '';
-
-  // If no entries and incremental, nothing changed — unless rows were removed
-  // outside the loader-managed insert path, in which case sync metadata must
-  // still be refreshed so caches see the new row count.
-  if (entries.length === 0 && isIncremental) {
-    if (reconciledDeletions > 0 || pluginPurgedRows > 0) {
-      const count = db.prepare(`SELECT COUNT(*) as count FROM ${tableName} WHERE source = ?`).get(sourceId).count;
-      updateSyncMetadata(db, sourceId, filesProcessed || [], count, extraData);
-      const messages = [];
-      if (reconciledDeletions > 0) messages.push(`Removed ${reconciledDeletions} row(s) for deleted file(s)`);
-      if (pluginPurgedRows > 0) messages.push(`Removed ${pluginPurgedRows} row(s) for plugin-managed deletions`);
-      return {
-        success: true,
-        count: 0,
-        message: `${messages.join('; ')}${metadataMsg}${hintMsg}${warningMsg}`
-      };
-    }
-    return {
-      success: true,
-      count: 0,
-      message: `${pluginMetadata?.message || 'No changes since last sync'}${hintMsg}${warningMsg}`
-    };
-  }
-
-  // Validate entries against schema
+  // Validate before making any loader-managed changes to the cached rows.
   const validation = validateEntries(plugin.type, entries, {
     pluginName: sourceId,
     logger: console
@@ -926,16 +1068,244 @@ async function _syncPluginSourceInner(plugin, sourceName, sourceConfig, context,
     };
   }
 
-  // Insert entries with source identifier
-  const count = insertEntries(db, tableName, plugin.type, entries, sourceId, filesProcessed);
+  // Reconcile rows of files that should no longer have any (#621): files
+  // deleted or moved away, and — when the plugin says its scan was complete —
+  // files it no longer reads at all (excluded, emptied of tasks). A filtered
+  // sync never sees a deleted file in files_processed (the plugin skips paths
+  // that no longer exist), and neither does an incremental one.
+  //
+  // "Not processed" is NOT sufficient on its own for a partial scan: a reader
+  // may skip a file it could not read coherently because a writer was mid-
+  // update (#508). Treating that as a deletion purged every row of a file that
+  // was sitting intact on disk — stopping a timer writes the month file and
+  // immediately triggers a filtered sync. Unless the scan was complete, the
+  // file must actually be gone.
+  let reconciledDeletions = 0;
+  const reconcileFiles = () => {
+    if (isFileBased && Array.isArray(filesProcessed)) {
+      reconciledDeletions = reconcileFileRows(db, tableName, sourceId, filesProcessed, {
+        complete: result.data.files_complete === true,
+        requested: fileFilter ? fileFilter.split(',').map(f => f.trim()).filter(Boolean) : []
+      });
+      // An incremental read with no entries returns early below without
+      // reaching insertEntries, which is what normally clears the rows of
+      // processed files. Those files yielded nothing (emptied, or now
+      // excluded), so clear their rows here.
+      if (entries.length === 0 && isIncremental && filesProcessed.length > 0) {
+        for (const file of filesProcessed) {
+          reconciledDeletions += deleteRowsForFile(db, tableName, sourceId, file);
+        }
+      }
+    }
+  };
+
+  let extraData = pluginMetadata?.folder_state ? { folder_state: pluginMetadata.folder_state } : null;
+  if (isFileBased) {
+    const fingerprint = fileFilter ? previousFingerprint : configFingerprint;
+    if (fingerprint) extraData = { ...(extraData || {}), config_fingerprint: fingerprint };
+  }
+  // Write hooks a sync skipped stay owed in extra_data until a writable sync
+  // runs them: write_hooks_pending for the file hooks a read-only sync
+  // skipped, auto_tag_pending for the auto-tagger, which skipAutoTag skips
+  // too. The skipping sync still moves the cursor, so the next read may well
+  // find no changes; the hooks act on the whole source, not on what that
+  // read returns, so they run then anyway.
+  const hooksOwed = previousExtraData.write_hooks_pending === true;
+  const tagOwed = previousExtraData.auto_tag_pending === true;
+  const pluginPurgedRows = Number(pluginMetadata?.rows_purged || 0);
+  const metadataMsg = pluginMetadata?.message ? `\n    ${pluginMetadata.message}` : '';
+  const hintMsg = pluginMetadata?.hint ? `\n    Hint: ${pluginMetadata.hint}` : '';
+  const warningMsg = Array.isArray(pluginMetadata?.warnings) && pluginMetadata.warnings.length > 0
+    ? `\n    Warnings: ${pluginMetadata.warnings.join(' | ')}`
+    : '';
+  const runFinanceReconcile = async () => {
+    if (plugin.type !== 'finance') return null;
+    try {
+      return reconcileFinanceSources(db, getFullConfig(), await discoverPlugins());
+    } catch (error) {
+      // Reconciliation is a reporting refinement; never fail a sync over it
+      console.error(`Warning: finance reconciliation failed: ${error.message}`);
+      return null;
+    }
+  };
+
+  // If no entries and incremental, nothing changed — unless rows were removed
+  // outside the loader-managed insert path, in which case sync metadata must
+  // still be refreshed so caches see the new row count.
+  // Reconcile finance sources against each other. Must run before the
+  // no-change early return: this source having nothing new does not mean
+  // another source did not change in a way that makes these rows redundant.
+  // Cheap and idempotent — it clears and recomputes every run (#479).
+  let reconcileReport = null;
+  if (plugin.type === 'finance' && entries.length === 0 && isIncremental) {
+    reconcileReport = await runFinanceReconcile();
+  }
+
+  const buildReconcileMsg = (report) => {
+    const reconciledTotal = report
+      ? report.by_key + report.by_window + report.by_scheduled
+      : 0;
+    return reconciledTotal > 0
+      ? `\n    Superseded ${reconciledTotal} duplicate row(s) from lower-precedence sources` +
+          ` (key: ${report.by_key}, window: ${report.by_window}, scheduled: ${report.by_scheduled})`
+      : '';
+  };
+  let reconcileMsg = buildReconcileMsg(reconcileReport);
+
+  if (entries.length === 0 && isIncremental) {
+    db.transaction(reconcileFiles)();
+    // A writable sync of the whole source runs the hooks still owed; the
+    // tagger stays owed while this sync skips it.
+    const canRun = !skipWriteHooks && !fileFilter;
+    const runOwedHooks = canRun && (hooksOwed || (tagOwed && !skipAutoTag));
+    const owed = {
+      hooks: hooksOwed && !runOwedHooks,
+      tag: tagOwed && !(runOwedHooks && !skipAutoTag),
+    };
+    let message;
+    if (reconciledDeletions > 0 || pluginPurgedRows > 0) {
+      const count = db.prepare(`SELECT COUNT(*) as count FROM ${tableName} WHERE source = ?`).get(sourceId).count;
+      updateSyncMetadata(db, sourceId, filesProcessed || [], count, withOwedHooks(extraData, owed), syncStartedAt, { keepWatermark });
+      const messages = [];
+      if (reconciledDeletions > 0) messages.push(`Removed ${reconciledDeletions} row(s) for deleted, moved, or excluded file(s)`);
+      if (pluginPurgedRows > 0) messages.push(`Removed ${pluginPurgedRows} row(s) for plugin-managed deletions`);
+      message = `${messages.join('; ')}${metadataMsg}${hintMsg}${warningMsg}${reconcileMsg}`;
+    } else {
+      // Nothing changed, but the read succeeded: the source is fresh as of
+      // this sync, or readSyncNeeded keeps taking it as stale.
+      recordNoChangeSync(db, sourceId, syncStartedAt, { keepWatermark, owed, folderState: pluginMetadata?.folder_state });
+      message = `${pluginMetadata?.message || 'No changes since last sync'}${hintMsg}${warningMsg}${reconcileMsg}`;
+    }
+    if (runOwedHooks) {
+      const hooks = await runSyncWriteHooks({ db, plugin, sourceName, sourceConfig, sourceId, tableName, skipAutoTag });
+      db.pragma('wal_checkpoint(FULL)');
+      message += writeHooksMessage(hooks);
+    }
+    return { success: true, count: 0, message };
+  }
+
+  // Reconciliation and replacement must commit together or preserve the old snapshot.
+  const count = db.transaction(() => {
+    reconcileFiles();
+    return insertEntries(db, tableName, plugin.type, entries, sourceId, filesProcessed);
+  })();
+  const reconciledMsg = reconciledDeletions > 0
+    ? `\n    Removed ${reconciledDeletions} row(s) for deleted, moved, or excluded file(s)`
+    : '';
+  reconcileReport = await runFinanceReconcile();
+  reconcileMsg = buildReconcileMsg(reconcileReport);
 
   // Update sync metadata (including plugin-specific state like folder_state for IMAP)
-  updateSyncMetadata(db, sourceId, filesProcessed || [], count, extraData);
+  const tagRuns = !skipWriteHooks && !skipAutoTag;
+  const owed = {
+    hooks: skipWriteHooks && (hooksOwed || fileHooksConfigured(plugin, sourceConfig)),
+    tag: !tagRuns && (tagOwed || autoTagConfigured(plugin, sourceConfig)),
+  };
+  updateSyncMetadata(db, sourceId, filesProcessed || [], count, withOwedHooks(extraData, owed), syncStartedAt, { keepWatermark });
 
+  const hooks = skipWriteHooks ? {} : await runSyncWriteHooks({ db, plugin, sourceName, sourceConfig, sourceId, tableName, skipAutoTag });
+
+  // Force WAL checkpoint to ensure writes are visible to other processes
+  // Critical for rapid timer start/stop cycles in different processes
+  // FULL mode waits for readers to finish, ensuring consistency without truncating WAL
+  db.pragma('wal_checkpoint(FULL)');
+
+  const incrementalMsg = isIncremental ? ' (incremental)' : '';
+  const createdSampleMsg = pluginMetadata?.created_sample
+    ? `\n    Created sample: ${pluginMetadata.created_sample}`
+    : '';
+  return {
+    success: true,
+    count,
+    message: `Synced ${count} entries from ${sourceId}${incrementalMsg}${reconciledMsg}${reconcileMsg}${createdSampleMsg}${metadataMsg}${hintMsg}${warningMsg}${writeHooksMessage(hooks)}`
+  };
+}
+
+/**
+ * Get the standardized table name for a plugin type
+ * Uses the schema definitions as the single source of truth
+ */
+function getTableNameForType(pluginType) {
+  return getTableName(pluginType);
+}
+
+/**
+ * Delete every row of one file for a file-based source. Row ids are
+ * `${sourceId}:${file}:${line}`. Matched with an exact prefix comparison rather
+ * than LIKE, which is case-insensitive and treats `_` in paths as a wildcard.
+ * @returns {number} rows deleted
+ */
+function deleteRowsForFile(db, tableName, sourceId, file) {
+  const prefix = `${sourceId}:${file}:`;
+  return db.prepare(
+    `DELETE FROM ${tableName} WHERE source = ? AND substr(id, 1, length(?)) = ?`
+  ).run(sourceId, prefix, prefix).changes;
+}
+
+/**
+ * The file part of a file-based row id (`${sourceId}:${file}:${line}`).
+ * @returns {string|null}
+ */
+function fileFromRowId(id, sourceId) {
+  const prefix = `${sourceId}:`;
+  if (typeof id !== 'string' || !id.startsWith(prefix)) return null;
+  const rest = id.slice(prefix.length);
+  const lastColon = rest.lastIndexOf(':');
+  return lastColon > 0 ? rest.slice(0, lastColon) : null;
+}
+
+/**
+ * Remove rows of a file-based source whose file was not part of this read and
+ * should no longer contribute rows: the file is gone from disk, or the plugin
+ * reported a complete scan (so any file it did not process has no rows).
+ * Files in filesProcessed are left alone — insertEntries replaces their rows.
+ * @param {object} options
+ * @param {boolean} [options.complete] - plugin's files_processed lists every
+ *   file that should have rows for this source
+ * @param {string[]} [options.requested] - files a filtered sync asked for
+ * @returns {number} rows deleted
+ */
+function reconcileFileRows(db, tableName, sourceId, filesProcessed, { complete = false, requested = [] } = {}) {
+  const processed = new Set(filesProcessed);
+  const candidates = new Set();
+  for (const { id } of db.prepare(`SELECT id FROM ${tableName} WHERE source = ?`).all(sourceId)) {
+    const file = fileFromRowId(id, sourceId);
+    if (file && !processed.has(file)) candidates.add(file);
+  }
+  const stale = [...candidates].filter(
+    file => complete || !fs.existsSync(path.resolve(PROJECT_ROOT, file))
+  );
+  if (stale.length === 0) return 0;
+  // Every file gone and nothing read looks like an unreachable source (vault
+  // not mounted, directory renamed), not a source the user emptied: keep the
+  // cache, except for files a filtered sync named explicitly — the watcher
+  // reporting a deletion is exactly that case (#508).
+  const unreachable = processed.size === 0 && [...candidates].every(
+    file => !fs.existsSync(path.resolve(PROJECT_ROOT, file))
+  );
+  const requestedSet = new Set(requested);
+  const toDelete = unreachable ? stale.filter(file => requestedSet.has(file)) : stale;
+  if (toDelete.length === 0) return 0;
+  let deleted = 0;
+  db.transaction(() => {
+    for (const file of toDelete) deleted += deleteRowsForFile(db, tableName, sourceId, file);
+  })();
+  return deleted;
+}
+
+/**
+ * The write hooks of a sync: auto-tag, auto-archive, auto date-created,
+ * stage classification and priority, each when its source config enables it
+ * and the plugin is read-write. They act on the whole source (its rows, or
+ * all its files), not just what the read returned, and re-read any files
+ * they change. None of them ever fails the sync.
+ * @returns {Promise<object>} each hook's result, or null when it didn't run
+ */
+async function runSyncWriteHooks({ db, plugin, sourceName, sourceConfig, sourceId, tableName, skipAutoTag }) {
   // Run auto-tagger if enabled (never fails the sync)
   let taggingResult = null;
   const taggableField = sourceConfig.taggable_field || plugin.settings?.taggable_field?.default;
-  if (sourceConfig.auto_add_topics && taggableField && getPluginAccess(plugin) === 'read-write') {
+  if (!skipAutoTag && sourceConfig.auto_add_topics && taggableField && getPluginAccess(plugin) === 'read-write') {
     try {
       const updater = createFileBasedUpdater(PROJECT_ROOT);
       taggingResult = await runAutoTagger({
@@ -1107,34 +1477,75 @@ async function _syncPluginSourceInner(plugin, sourceName, sourceConfig, context,
     }
   }
 
-  // Force WAL checkpoint to ensure writes are visible to other processes
-  // Critical for rapid timer start/stop cycles in different processes
-  // FULL mode waits for readers to finish, ensuring consistency without truncating WAL
-  db.pragma('wal_checkpoint(FULL)');
+  return { taggingResult, archiveResult, dateCreatedResult, classificationResult, priorityResult };
+}
 
-  const incrementalMsg = isIncremental ? ' (incremental)' : '';
-  const archiveMsg = archiveResult?.archived ? `, archived ${archiveResult.archived}` : '';
-  const rebalanceMsg = archiveResult?.rebalanced ? `, rebalanced` : '';
-  const taggingMsg = taggingResult?.tagged ? `, tagged ${taggingResult.tagged}` : '';
-  const dateMsg = dateCreatedResult?.added ? `, dated ${dateCreatedResult.added}` : '';
-  const classifyMsg = classificationResult?.classified ? `, classified ${classificationResult.classified}` : '';
-  const priorityMsg = priorityResult?.prioritized ? `, prioritized ${priorityResult.prioritized}` : '';
-  const createdSampleMsg = pluginMetadata?.created_sample
-    ? `\n    Created sample: ${pluginMetadata.created_sample}`
-    : '';
-  return {
-    success: true,
-    count,
-    message: `Synced ${count} entries from ${sourceId}${incrementalMsg}${createdSampleMsg}${metadataMsg}${hintMsg}${warningMsg}${archiveMsg}${rebalanceMsg}${taggingMsg}${dateMsg}${classifyMsg}${priorityMsg}`
-  };
+function writeHooksMessage({ taggingResult, archiveResult, dateCreatedResult, classificationResult, priorityResult } = {}) {
+  return [
+    archiveResult?.archived ? `, archived ${archiveResult.archived}` : '',
+    archiveResult?.rebalanced ? `, rebalanced` : '',
+    archiveResult?.restored?.length ? `, restored ${archiveResult.restored.length} lost task(s)` : '',
+    archiveResult?.removed?.length ? `, removed ${archiveResult.removed.length} duplicate(s)` : '',
+    taggingResult?.tagged ? `, tagged ${taggingResult.tagged}` : '',
+    dateCreatedResult?.added ? `, dated ${dateCreatedResult.added}` : '',
+    classificationResult?.classified ? `, classified ${classificationResult.classified}` : '',
+    priorityResult?.prioritized ? `, prioritized ${priorityResult.prioritized}` : '',
+  ].join('');
 }
 
 /**
- * Get the standardized table name for a plugin type
- * Uses the schema definitions as the single source of truth
+ * Whether a sync of this source would run the auto-tagger (see
+ * runSyncWriteHooks), so whether a sync that skips it leaves it owed.
  */
-function getTableNameForType(pluginType) {
-  return getTableName(pluginType);
+function autoTagConfigured(plugin, sourceConfig) {
+  const taggableField = sourceConfig.taggable_field || plugin.settings?.taggable_field?.default;
+  return Boolean(sourceConfig.auto_add_topics && taggableField && getPluginAccess(plugin) === 'read-write');
+}
+
+/**
+ * Whether a sync of this source would run any write hook but the auto-tagger
+ * (see runSyncWriteHooks), so whether a read-only sync leaves any owed.
+ */
+function fileHooksConfigured(plugin, sourceConfig) {
+  if (getPluginAccess(plugin) !== 'read-write') return false;
+  return Boolean(
+    sourceConfig.auto_archive_completed
+    || sourceConfig.auto_add_date_created
+    || (sourceConfig.auto_classify_stages && plugin.settings?.supports_stage_classification?.default !== false)
+    || (sourceConfig.auto_add_priority && plugin.settings?.supports_priority_classification?.default !== false)
+  );
+}
+
+/**
+ * extra_data with the owed-hook markers set as owed says ({ hooks, tag }).
+ */
+function withOwedHooks(extra, { hooks = false, tag = false } = {}) {
+  if (!hooks && !tag) return extra;
+  return {
+    ...(extra || {}),
+    ...(hooks ? { write_hooks_pending: true } : {}),
+    ...(tag ? { auto_tag_pending: true } : {}),
+  };
+}
+
+function parseExtraData(raw) {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function fingerprintConfig(sourceConfig) {
+  const stable = (value) => {
+    if (Array.isArray(value)) return value.map(stable);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.keys(value).sort().map(k => [k, stable(value[k])]));
+    }
+    return value;
+  };
+  return createHash('sha256').update(JSON.stringify(stable(sourceConfig || {}))).digest('hex').slice(0, 16);
 }
 
 /**
@@ -1184,10 +1595,16 @@ function insertEntries(db, tableName, pluginType, entries, sourceId, filesProces
     if ((pluginType === 'time-logs' || pluginType === 'tasks') && filesProcessed && filesProcessed.length > 0) {
       // For file-based plugins, delete entries from re-processed files before re-inserting
       // This handles line number shifts when files are edited
-      const deleteStmt = db.prepare(`DELETE FROM ${tableName} WHERE source = ? AND id LIKE ?`);
       for (const file of filesProcessed) {
-        deleteStmt.run(sourceId, `${sourceId}:${file}:%`);
+        deleteRowsForFile(db, tableName, sourceId, file);
       }
+    } else if (pluginType === 'habits' && filesProcessed && filesProcessed.length > 0) {
+      // A file-based habits plugin re-emits every row of each habit in the
+      // files it processed: replace those habits' rows, so a row it no longer
+      // emits (a date that moved, say) doesn't linger until a full sync.
+      const habitIds = [...new Set(entries.map(e => e.habit_id).filter(Boolean))];
+      const del = db.prepare(`DELETE FROM ${tableName} WHERE source = ? AND habit_id = ?`);
+      for (const habitId of habitIds) del.run(sourceId, habitId);
     } else if (!filesProcessed || pluginType === 'events') {
       // Full sync: delete all entries for this source
       db.prepare(`DELETE FROM ${tableName} WHERE source = ?`).run(sourceId);
@@ -1281,15 +1698,7 @@ export async function getPluginDataForAI() {
         : null;
 
       // Build config values: plugin settings defaults, then user overrides
-      const settingsDefaults = {};
-      if (plugin.settings) {
-        for (const [key, def] of Object.entries(plugin.settings)) {
-          if (def.default !== undefined) {
-            settingsDefaults[key] = def.default;
-          }
-        }
-      }
-      const mergedConfig = { ...settingsDefaults, ...config };
+      const mergedConfig = applyPluginSettingsDefaults(plugin, config);
 
       // Interpolate {variable} placeholders in aiInstructions with config values
       let aiInstructions = plugin.aiInstructions || null;
@@ -1390,6 +1799,55 @@ export async function getSourcesForType(pluginType, sourceFilter = null) {
 }
 
 /**
+ * The setting a plugin of any type declares to feed AI context from vault
+ * files (user-scripts uses it). A source of such a plugin with files listed
+ * is gathered alongside the `context` plugins: its read.js runs with
+ * CONTEXT_ONLY=true and prints those files' contents as `context`.
+ */
+export const CONTEXT_FILES_SETTING = 'context_files';
+
+/**
+ * The context_files a source lists, or [] when it lists none.
+ * @param {object} config - Source config
+ * @returns {string[]}
+ */
+export function getSourceContextFiles(config) {
+  const value = config?.[CONTEXT_FILES_SETTING];
+  const list = Array.isArray(value) ? value : (typeof value === 'string' ? [value] : []);
+  return list.map(v => String(v).trim()).filter(Boolean);
+}
+
+/**
+ * Every source that context gathering runs: enabled sources of `context`
+ * plugins, plus enabled sources of any other plugin that declares a
+ * `context_files` setting and lists at least one file.
+ * Same shape as getSourcesForType.
+ * @param {string|null} sourceFilter - Optional filter for source ID
+ * @returns {Promise<{sources: Array, allSources: Array}>}
+ */
+export async function getContextSources(sourceFilter = null) {
+  const { sources, allSources } = await getSourcesForType('context', sourceFilter);
+  const plugins = await discoverPlugins();
+
+  for (const [name, plugin] of plugins) {
+    if (plugin.type === 'context') continue;
+    if (!plugin.settings?.[CONTEXT_FILES_SETTING]) continue;
+
+    for (const { sourceName, config } of getPluginSources(name)) {
+      const merged = applyPluginSettingsDefaults(plugin, config);
+      if (getSourceContextFiles(merged).length === 0) continue;
+      const sourceId = `${name}/${sourceName}`;
+      allSources.push({ sourceId, enabled: true, pluginName: name });
+      if (!sourceFilter || sourceId.includes(sourceFilter)) {
+        sources.push({ sourceId, plugin, sourceName, config: merged });
+      }
+    }
+  }
+
+  return { sources, allSources };
+}
+
+/**
  * Run one context plugin's read.js and return its parsed output.
  *
  * Always sets CONTEXT_ONLY=true: these are display/gather reads, and some
@@ -1421,6 +1879,7 @@ async function runContextPluginSource({ sourceId, pluginName, config }, projectR
         CONFIG_PATH: getConfigPath(),
         PLUGIN_CONFIG: JSON.stringify(config || {}),
         SOURCE_ID: sourceId,
+        VAULT_PATH: process.env.VAULT_PATH || getVaultPath(),
         CONTEXT_ONLY: 'true'
       }
     });
@@ -1570,7 +2029,36 @@ export async function writeEntryAndSync(pluginType, entry, options = {}) {
       ? path.relative(PROJECT_ROOT, writeResult.data.file)
       : null;
 
-    await syncPluginSource(source.plugin, source.sourceName, source.config, context, { fileFilter, _caller: 'write-sync' });
+    try {
+      const syncResult = await syncPluginSource(
+        source.plugin,
+        source.sourceName,
+        source.config,
+        context,
+        // Someone is waiting on this write (eg. the web "Start Timer" button).
+        // Auto-tagging is a blocking AI call of several seconds; leave it to
+        // the next regular sync.
+        { fileFilter, skipAutoTag: true, _caller: 'write-sync' }
+      );
+      if (!syncResult.success) {
+        const syncError = syncResult.message || syncResult.error || 'Unknown sync failure';
+        return {
+          success: false,
+          error: `Write succeeded, but local sync failed: ${syncError}`,
+          source,
+          writeResult: writeResult.data,
+          partialSuccess: true
+        };
+      }
+    } catch (error) {
+      return {
+        success: false,
+        error: `Write succeeded, but local sync failed: ${error.message}`,
+        source,
+        writeResult: writeResult.data,
+        partialSuccess: true
+      };
+    }
   }
 
   return { success: true, source, writeResult: writeResult.data };
@@ -1738,32 +2226,36 @@ async function runAutoStageClassification(options) {
 // - auto_classify_stages: Adds #stage/... tags during sync
 // - auto_add_date_created: Adds ➕ YYYY-MM-DD markers during sync
 // - auto_add_priority: Adds priority emojis during sync
-// - auto_archive_completed: Archives completed tasks and rebalances files during sync
+// - auto_archive_completed: bin/tasks-nightly archives completed tasks and
+//   rebalances files once a night; each sync only repairs from its ledger
 // Enable in config.toml under [plugins.markdown-tasks.<source>]
 
 /**
- * Internal function for auto-archiving during sync
- * Called when auto_archive_completed is enabled in source config
- * Archives completed tasks and rebalances task files
- * @param {object} options - { plugin, sourceName, sourceConfig }
- * @returns {Promise<{archived: number, rebalanced: boolean, files_modified: string[]}>}
+ * Per-sync guard for alphabetized task files. Archiving and rebalancing run
+ * nightly (bin/tasks-nightly); a sync only puts back what a file sync undid
+ * since that rebalance, per the ledger it wrote.
+ * @param {object} options - { plugin, sourceName }
+ * @returns {Promise<{archived: number, rebalanced: boolean, restored: string[], removed: string[], files_modified: string[]}>}
  */
 async function runAutoArchive(options) {
-  const { plugin, sourceName, sourceConfig } = options;
+  const { plugin, sourceName } = options;
 
-  // Call the write command with archive-completed action
-  const writeResult = await writePluginEntry(plugin.name, sourceName, {
-    action: 'archive-completed',
-    max_tasks_per_file: sourceConfig.max_tasks_per_file || 50
-  });
+  const writeResult = await writePluginEntry(plugin.name, sourceName, { action: 'guard-ledger' });
 
   if (!writeResult.success) {
     throw new Error(writeResult.error);
   }
 
+  const restored = writeResult.data?.restored || [];
+  const removed = writeResult.data?.removed || [];
+  for (const line of restored) console.log(`    ↩︎ restored lost task: ${line}`);
+  for (const line of removed) console.log(`    ✂︎ removed duplicate task: ${line}`);
+
   return {
-    archived: writeResult.data?.archived || 0,
-    rebalanced: writeResult.data?.rebalanced || false,
+    archived: 0,
+    rebalanced: false,
+    restored,
+    removed,
     files_modified: writeResult.data?.files_modified || []
   };
 }

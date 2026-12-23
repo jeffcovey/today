@@ -20,6 +20,7 @@ import { existsSync, statSync, utimesSync, openSync, closeSync, mkdirSync } from
 import { dirname, join } from 'path';
 import { execSync as execSyncBuiltin } from 'child_process';
 import { fileURLToPath } from 'url';
+import { ensureBetterSqliteBinding, recoverInterruptedUpdate, restoreUpdateStash, stashUpdateChanges } from './lib/update-safety.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -54,17 +55,24 @@ if (!process.env.SKIP_DEP_CHECK) {
     console.log('');
     try {
       execSyncBuiltin('npm install', { stdio: 'inherit', cwd: projectRoot });
-      // Touch node_modules to update mtime so we don't reinstall on next run
-      const now = new Date();
-      utimesSync(nodeModulesPath, now, now);
-      console.log('');
-      console.log('✅ Dependencies installed!');
-      console.log('');
     } catch (e) {
       console.error('❌ Failed to install dependencies:', e.message);
       console.error('   Please run: npm install');
       process.exit(1);
     }
+  }
+
+  if (!ensureBetterSqliteBinding(projectRoot, execSyncBuiltin)) {
+    process.exit(1);
+  }
+
+  if (needsInstall) {
+    // Touch node_modules only after the dependencies and native binding are verified.
+    const now = new Date();
+    utimesSync(nodeModulesPath, now, now);
+    console.log('');
+    console.log('✅ Dependencies installed!');
+    console.log('');
   }
 }
 
@@ -178,23 +186,49 @@ async function checkForUpdates(execSync, readline) {
       const status = execSync('git status --porcelain', { cwd: projectRoot, encoding: 'utf8' }).trim();
       const hasLocalChanges = status.length > 0;
 
+      let updateStash;
       if (hasLocalChanges) {
         console.log('Stashing local changes...');
-        execSync('git stash --include-untracked', { cwd: projectRoot, stdio: 'pipe' });
+        try {
+          updateStash = stashUpdateChanges(projectRoot, execSync);
+        } catch (stashError) {
+          console.error('❌ Could not stash local changes:', stashError.message);
+          return;
+        }
       }
 
+      let updateSucceeded = false;
       try {
-        execSync('git pull origin main', { cwd: projectRoot, stdio: 'inherit' });
-
-        if (hasLocalChanges) {
-          console.log('Restoring local changes...');
-          try {
-            execSync('git stash pop', { cwd: projectRoot, stdio: 'pipe' });
-          } catch {
-            console.log('⚠️  Could not auto-restore changes. Run: git stash pop');
+        const headBeforeUpdate = execSync('git rev-parse HEAD', {
+          cwd: projectRoot,
+          encoding: 'utf8'
+        }).trim();
+        execSync('git pull origin main', {
+          cwd: projectRoot,
+          stdio: 'inherit',
+          env: { ...process.env, LEFTHOOK: '0' }
+        });
+        const changedDependencies = execSync(
+          `git diff --name-only ${headBeforeUpdate} HEAD -- package.json package-lock.json`,
+          { cwd: projectRoot, encoding: 'utf8' }
+        ).trim();
+        if (changedDependencies) {
+          execSync('npm install', { cwd: projectRoot, stdio: 'inherit' });
+          if (!ensureBetterSqliteBinding(projectRoot, execSync)) {
+            throw new Error('better-sqlite3 native binding could not be verified');
           }
         }
+        updateSucceeded = true;
+      } catch (pullError) {
+        console.error(`❌ Update failed: ${pullError.message}`);
+      } finally {
+        if (updateStash) {
+          console.log('Restoring local changes...');
+          restoreUpdateStash(projectRoot, execSync, updateStash.markerPath, updateStash.token);
+        }
+      }
 
+      if (updateSucceeded) {
         console.log('');
         console.log('✅ Updated!');
         console.log('');
@@ -207,14 +241,6 @@ async function checkForUpdates(execSync, readline) {
         console.log('');
         console.log('Please restart bin/today to use the new version.');
         process.exit(0);
-      } catch (pullError) {
-        // Restore stashed changes if pull failed
-        if (hasLocalChanges) {
-          try {
-            execSync('git stash pop', { cwd: projectRoot, stdio: 'pipe' });
-          } catch { /* ignore */ }
-        }
-        console.error('❌ Update failed. Please run: git pull origin main');
       }
     }
 
@@ -280,8 +306,11 @@ async function main() {
 
   process.chdir(projectRoot);
 
+  const updateStateIsSafe = !wantsHelpOrVersion && recoverInterruptedUpdate(projectRoot, execSync);
+
   // Check for updates (skip in non-interactive mode)
-  if (!wantsHelpOrVersion
+  if (updateStateIsSafe
+    && !wantsHelpOrVersion
     && !process.argv.includes('--non-interactive')
     && !process.argv.includes('--skip-update-check')) {
     await checkForUpdates(execSync, readline);
@@ -359,7 +388,7 @@ async function main() {
     }
   }
 
-  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false) {
+  async function runInteractiveSession(directRequest = null, nonInteractive = false, dryRun = false, targetDate = null, compact = false, quiet = false, refreshContext = false, contextProfile = null, lean = false, modelOverride = null) {
     const log = quiet ? () => {} : console.log.bind(console);
     const timezone = getTimezone();
 
@@ -384,7 +413,8 @@ async function main() {
       db: getDatabase(),
       projectRoot,
       targetDate,
-      bypass: bypassCache
+      bypass: bypassCache,
+      profile: contextProfile
     });
     log(cached ? '✅ Context ready (cached)\n' : '✅ Context ready\n');
     const config = getFullConfig();
@@ -494,7 +524,10 @@ ${contextSection}`;
     }
 
     const interactiveProvider = getInteractiveProviderName();
-    const model = getInteractiveModel();
+    // --model wins over [ai] interactive_model for this session. It is passed
+    // as an argument, not through the environment, so child processes (plugin
+    // sync, the claude CLI and any bin/today it runs) keep their own default.
+    const model = modelOverride || getInteractiveModel();
 
     // Check if this provider requires a binary and if it's installed
     const { available, requirement, binaryPath } = checkProviderBinarySync(interactiveProvider, spawnSync);
@@ -522,7 +555,15 @@ ${contextSection}`;
         fs.writeFileSync(promptFile, prompt);
         const userMessage = directRequest || 'What should I focus on right now?';
         try {
-          const result = spawnSync(claudeBinary, ['--model', model, '--print', '--dangerously-skip-permissions', '--append-system-prompt-file', promptFile, userMessage], {
+          // --lean: no MCP servers, no skills, and only Bash and Read. An automated
+          // run that reads data and writes text needs nothing else, and the default
+          // tool set adds ~16K tokens to every API call. It is passed as an argument,
+          // not through the environment, so child processes (plugin sync, the claude
+          // CLI and any bin/today it runs) keep their own setting.
+          const leanArgs = lean
+            ? ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--disable-slash-commands', '--tools', 'Bash,Read']
+            : [];
+          const result = spawnSync(claudeBinary, [...(model ? ['--model', model] : []), ...leanArgs, '--print', '--dangerously-skip-permissions', '--append-system-prompt-file', promptFile, '--', userMessage], {
             stdio: quiet ? ['pipe', 'pipe', 'pipe'] : 'inherit',
             timeout: 600000, // 10 minutes in milliseconds
             // The claude CLI refuses --dangerously-skip-permissions under root unless
@@ -542,6 +583,11 @@ ${contextSection}`;
             console.log(result.stdout.toString());
           }
           if (result.status !== 0) {
+            // In quiet mode claude's stderr was captured; pass it on so the
+            // caller (e.g. the now-updates plugin) can tell why it failed
+            if (quiet && result.stderr) {
+              process.stderr.write(result.stderr);
+            }
             process.exit(result.status || 1);
           }
         } finally {
@@ -576,7 +622,7 @@ ${contextSection}`;
       fs.writeFileSync(promptFile, prompt);
       const userMessage = directRequest || 'What should I focus on right now?';
       try {
-        const claudeResult = spawnSync(claudeBinary, ['--model', model, '--remote-control', '--append-system-prompt-file', promptFile, userMessage], { stdio: 'inherit' });
+        const claudeResult = spawnSync(claudeBinary, [...(model ? ['--model', model] : []), '--remote-control', '--append-system-prompt-file', promptFile, userMessage], { stdio: 'inherit' });
         if (claudeResult.error) {
           console.error(`ERROR: failed to launch claude: ${claudeResult.error.message}`);
           process.exit(1);
@@ -626,8 +672,23 @@ ${contextSection}`;
     await checkAndRecoverDatabase();
   }
 
-  async function runSession(request, options) {
-    const { sync, nonInteractive, quiet, date: targetDate, refreshContext } = options;
+  // --context-profile: read [context_profiles.<name>] before any sync runs, so
+  // a bad name or setting fails at once. The profile goes down as an argument,
+  // not through the environment, so plugin sync and any bin/today it starts
+  // (now-updates) gather with their own profile, not this one.
+  async function resolveContextProfile(name) {
+    if (!name) return null;
+    const { getContextProfile } = await import('../src/context-cache.js');
+    try {
+      return getContextProfile(name);
+    } catch (error) {
+      console.error(`ERROR: ${error.message}`);
+      process.exit(1);
+    }
+  }
+
+  async function runSession(request, options, contextProfile = null) {
+    const { sync, nonInteractive, quiet, date: targetDate, refreshContext, lean, model } = options;
     const log = quiet ? () => {} : console.log.bind(console);
 
     if (request) {
@@ -649,7 +710,7 @@ ${contextSection}`;
       log('⚠️  Skipping sync (--no-sync flag provided)');
     }
 
-    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext);
+    await runInteractiveSession(request, nonInteractive, false, targetDate, false, quiet, refreshContext, contextProfile, lean === true, model);
   }
 
   // Helper to merge parent (global) options with command-specific options
@@ -677,6 +738,9 @@ ${contextSection}`;
     .option('--skip-update-check', 'Skip checking for updates')
     .option('--date <date>', 'Target date (YYYY-MM-DD) for historical data')
     .option('--refresh-context', 'Rebuild the context cache instead of reusing it')
+    .option('--context-profile <name>', 'Gather context as [context_profiles.<name>] says (types to leave out, narrower commands)')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
+    .option('--lean', 'Non-interactive runs: no MCP servers or skills, only the Bash and Read tools')
     .option('--focus [name]', 'Use a focus preset from config (or list available)');
 
   // Helper to show focus preset selection menu
@@ -717,6 +781,7 @@ ${contextSection}`;
     .action(async (requestParts, options) => {
       if (options.quiet) process.env.TODAY_QUIET = '1';
       await ensureConfigAndDatabase();
+      const contextProfile = await resolveContextProfile(options.contextProfile);
 
       // Handle --focus option
       if (options.focus !== undefined) {
@@ -760,12 +825,12 @@ ${contextSection}`;
         }
 
         if (!options.quiet) console.log(`📌 Focus: ${presetName}${preset.description ? ` - ${preset.description}` : ''}`);
-        await runSession(preset.instructions, options);
+        await runSession(preset.instructions, options, contextProfile);
         return;
       }
 
       const request = requestParts.length > 0 ? requestParts.join(' ') : null;
-      await runSession(request, options);
+      await runSession(request, options, contextProfile);
     });
 
   program
@@ -781,10 +846,13 @@ ${contextSection}`;
     .description('Quick "what should I do right now?" session')
     .option('--no-sync', 'Skip sync step')
     .option('--non-interactive', 'Run in non-interactive mode')
+    .option('--model <model>', 'Model for this session (overrides [ai] interactive_model)')
+    .option('--lean', 'Non-interactive runs: no MCP servers or skills, only the Bash and Read tools')
     .action(async (options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase();
-      await runSession('What should I do *right now*?', mergedOpts);
+      const contextProfile = await resolveContextProfile(mergedOpts.contextProfile);
+      await runSession('What should I do *right now*?', mergedOpts, contextProfile);
     });
 
   program
@@ -798,8 +866,9 @@ ${contextSection}`;
     .action(async (requestParts, options, cmd) => {
       const mergedOpts = mergeOptions(options, cmd);
       await ensureConfigAndDatabase({ skipConfigCheck: true });
+      const contextProfile = await resolveContextProfile(mergedOpts.contextProfile);
       const request = requestParts.length > 0 ? requestParts.join(' ') : null;
-      await runInteractiveSession(request, mergedOpts.nonInteractive, true, mergedOpts.date, mergedOpts.compact);
+      await runInteractiveSession(request, mergedOpts.nonInteractive, true, mergedOpts.date, mergedOpts.compact, false, false, contextProfile);
     });
 
   // Web server management

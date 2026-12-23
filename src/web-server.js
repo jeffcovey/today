@@ -1,5 +1,19 @@
 #!/usr/bin/env node
 
+import { sendPushover } from './pushover.js';
+import {
+  getPomodoroConfig, createPomodoroState, startPomodoro, holdInterval,
+  startHeldInterval, skipInterval, pausePomodoro, resumePomodoro,
+  remainingMs, isIntervalOver, nextInterval, intervalDescription,
+  phaseLabel, phaseMinutes, PHASE_WORK, NUDGE_INTERVAL_MS, MAX_NUDGES
+} from './pomodoro.js';
+import { loadTimerState, writeTimerState } from './timer-state-store.js';
+import { getRecentTimerDescriptions, renderRecentTimers } from './recent-timers.js';
+import { INBOX_SESSION_MAX_HOURS, readInboxSession } from './inbox-session.js';
+import {
+  getCurrentFast, startFast, stopFast, updateFast, getLastFastEnd,
+  getDefaultGoalHours, isValidGoalHours, toLocalInputValue
+} from './fasting.js';
 import express from 'express';
 import session from 'express-session';
 import Database from 'better-sqlite3';
@@ -22,11 +36,22 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { getDatabase } from './database-service.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
+import { convertEmojisToIcons } from './emoji-mappings.js';
 import { getMarkdownFileCache } from './markdown-file-cache.js';
-import { getAbsoluteVaultPath, getConfig, getVaultPath } from './config.js';
-import { getTodayDate } from './date-utils.js';
-import { isPluginConfigured } from './plugin-loader.js';
+import { getAbsoluteVaultPath, getAppDirectory, getConfig, getFocusPresets, getPublicBaseUrl, getVaultPath } from './config.js';
+import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-utils.js';
+import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
+import { EDITABLE_TASK_LINE, TASK_STATUSES, checkboxForStatus, closingDateToken, requestedTaskStatus, taskStatusOfLine } from './task-status.js';
+import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
 import { createAiCommitMessageHandler } from './git-ai-commit-message-route.js';
+import { claudeConfigEnvArgs, findRemoteSessionUrl, pageSessionName } from './claude-page-session.js';
+import { runTrackCommand } from './track-command.js';
+import {
+  getDateComponents as getPlanDateComponents,
+  getDailyPlanRelativePath,
+  getPlanFileHierarchy,
+  getPlanFilePath,
+} from './plan-utils.js';
 import {
   buildTasksQueryContext,
   runTasksFilterFunction,
@@ -36,7 +61,7 @@ import {
 // `import yaml from 'js-yaml'` throws at startup. Works on both v4 and v5.
 import * as yaml from 'js-yaml';
 import { parseFrontmatter } from './frontmatter.js';
-import moment from 'moment';
+import { VaultFileIndex } from './vault-file-index.js';
 import { parse as parseToml } from 'smol-toml';
 import {
   chatWithFile,
@@ -49,12 +74,48 @@ import {
   buildFileContext,
   buildMessages,
 } from './ai-chat/index.js';
-import { getNavbar, getThemeBootstrapScript, getThemeToggleButtonHtml } from './web/navbar.js';
+import { getNavbar, getThemeBootstrapScript, getDisplayMenuHtml, getToolLinksHtml, getSearchToggleHtml, getSearchFormHtml, getSearchRowHtml, THEME_COOKIE_NAME } from './web/navbar.js';
+import { attachConsole, createConsoleLaunch, getConsoleConfig, originMatchesHost, CONSOLE_PATH, CONSOLE_SOCKET_PATH } from './web-console.js';
+import { attachMcp, getMcpConfig, getOrCreateMcpToken, MCP_PATH, MCP_TOKEN_ENV } from './web-mcp.js';
+import { getStoredThemeMode, setStoredThemeMode, isThemeMode, THEME_MODES,
+  getStoredThemeName, setStoredThemeName, isThemeName, readWebPreferences } from './web-preferences.js';
+import { listThemes, getThemeStylesheet, BUILT_IN_THEME_ID } from './web/themes.js';
+import { readVaultQuotes, readVaultLinks } from './vault-app-files.js';
 import { createSaveHandler } from './save-route.js';
+import { listPlanSummaries, savePlanSummary, savePlanPriorities, PLAN_TYPE_ORDER } from './plan-summaries.js';
+import { getPlanStatusBadge, PLAN_STATUS_BADGES } from './plan-summary-status.js';
 import { parseCreatedAfterDate, sortCreatedGroups } from './tasks-query-created.js';
 import { parseSortLine, sortTasks } from './tasks-query-sort.js';
+import {
+  collapseRoutineTasks,
+  currentHHMM,
+  getActiveRoutines,
+  getRoutineInfoMapForDate,
+  isRoutinePath,
+  routineTaskFilePath
+} from './routine-collapse.js';
 import { extractMostRecentNowEntry } from './now-updates-utils.js';
 import { normalizeUrlPath } from './url-path.js';
+import { containsDynamicContent, markDynamic } from './dynamic-content.js';
+import { DeferredBlockRegistry, deferredBlockPlaceholder, DEFERRED_BLOCK_ENDPOINT } from './deferred-blocks.js';
+import { interpolateTemplate } from './template-interpolation.js';
+import { getVaultScriptMoment } from './vault-script-moment.js';
+import { readTasks, withLazyTasks } from './dataview-tasks.js';
+import { isPostponable, postponeTaskLine } from './task-postpone.js';
+import { injectRoleReplyForms, saveRoleReply, ROLE_REPLY_ENDPOINT } from '../plugins/roles/web-reply.js';
+import { roleBlocksToCards } from '../plugins/roles/web-cards.js';
+import { collapseCompletedToday, taskCountAttr } from './completed-today.js';
+import { CANCELLED_CHECKBOX_ATTRS, enableTaskCheckboxes, isCancelledTaskLine, markTaskListItems } from './task-checkboxes.js';
+import { getProjectsDueForReview } from './projects.js';
+import { pullVault } from './git-pull.js';
+import { warmRequestAllowed, WARM_TOKEN_HEADER } from './cache-warm-auth.js';
+import { configuredToken as trmnlToken, trmnlTarget, TRMNL_PREFIX } from './trmnl-access.js';
+import {
+  formatInlineDataviewValue,
+  generateTableOfContentsHtml,
+  renderTableOfContentsCodeBlocks,
+  resolveDataviewPath,
+} from './markdown-rendering.js';
 
 // Configure marked extensions
 marked.use(gfmHeadingId());
@@ -84,12 +145,21 @@ const __dirname = dirname(__filename);
 // even though express.static still sends a long max-age. Falls back to a
 // boot timestamp if git is unavailable (eg. detached source dir).
 const STATIC_VERSION = (() => {
+  const git = (args) => execSync(`git ${args}`, {
+    cwd: path.join(__dirname, '..'),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
   try {
-    return execSync('git rev-parse --short HEAD', {
-      cwd: path.join(__dirname, '..'),
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim() || Date.now().toString(36);
+    const head = git('rev-parse --short HEAD');
+    // A dirty tree means someone is editing this checkout in place, and the
+    // sha alone would pin every browser to whatever was last committed — the
+    // stylesheet changes and nobody sees it. Stamp those with the boot time,
+    // so a restart is enough. A clean tree still gets the plain sha, so a
+    // deployed version is stable and shared across visitors.
+    const dirty = git('status --porcelain --untracked-files=no');
+    if (dirty) return `${head || 'dev'}-${Date.now().toString(36)}`;
+    return head || Date.now().toString(36);
   } catch {
     return Date.now().toString(36);
   }
@@ -134,17 +204,17 @@ async function loadTemplate(name) {
 }
 
 function renderTemplate(template, data = {}) {
-  let result = template;
   const templateData = {
-    themeToggleButton: getThemeToggleButtonHtml(),
+    displayMenu: getDisplayMenuHtml(),
+    navbarSearch: `${getToolLinksHtml()}
+      ${getSearchToggleHtml()}
+      ${getSearchFormHtml()}`,
+    navbarSearchRow: getSearchRowHtml(),
     themeBootstrapScript: getThemeBootstrapScript(),
     staticVersion: STATIC_VERSION,
     ...data,
   };
-  for (const [key, value] of Object.entries(templateData)) {
-    result = result.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), value ?? '');
-  }
-  return result;
+  return interpolateTemplate(template, templateData);
 }
 
 // HTML-escape a string to prevent XSS when interpolating user data into templates
@@ -161,7 +231,7 @@ function escapeHtmlEntities(str) {
 async function renderError(errorCode, errorMessage) {
   const template = await loadTemplate('error');
   if (!template) {
-    return `<html><body><h1>${errorCode}</h1><p>${errorMessage}</p></body></html>`;
+    return `<html lang="en"><body><h1>${errorCode}</h1><p>${errorMessage}</p></body></html>`;
   }
   return renderTemplate(template, { errorCode: String(errorCode), errorMessage });
 }
@@ -208,23 +278,17 @@ function scheduleMarkdownUpdate(filePath) {
 
 // Cache for rendered Markdown
 const renderCache = new Map();
+// Sources of the query blocks left as placeholders in cached page shells
+const deferredBlocks = new DeferredBlockRegistry();
 const fileStatsCache = new Map();
 const CACHE_MAX_SIZE = 100; // Maximum number of cached files
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour TTL for cache entries
+// Bump when rendered HTML or the head bootstrap changes.
+// 2: the head gained the <link> to /theme.css.
+const HTML_CACHE_RENDER_VERSION = 3;
 
 // Disk-based HTML cache (persists across server restarts)
 const DISK_CACHE_DIR = path.join(__dirname, '..', '.data', 'html-cache');
-
-/**
- * Returns true when rendered HTML contains content that changes independently
- * of the source file's mtime (task query results, dataview results).
- * Such pages are excluded from the persistent disk cache.
- */
-function containsDynamicContent(html) {
-  return html.includes('tasks-query-result') ||
-    html.includes('dataview-table') ||
-    html.includes('dataview-list');
-}
 
 /**
  * Resolve and validate disk cache paths for a given URL path.
@@ -246,14 +310,19 @@ function getDiskCachePaths(urlPath) {
   return { html: htmlPath, meta: metaPath };
 }
 
-async function readFromDiskCache(urlPath, sourceMtime) {
+async function readFromDiskCache(urlPath, sourceMtime, consoleEnabled = false) {
   const paths = getDiskCachePaths(urlPath);
   if (!paths) return null;
   const { html: htmlPath, meta: metaPath } = paths;
   try {
     const metaRaw = await fs.readFile(metaPath, 'utf-8');
     const meta = JSON.parse(metaRaw);
-    if (meta.mtime !== sourceMtime) return null; // stale
+    if (meta.mtime !== sourceMtime ||
+        meta.renderVersion !== HTML_CACHE_RENDER_VERSION ||
+        // The page bakes in ?v=STATIC_VERSION; a page cached before a deploy
+        // would keep loading the old common.js and style.css.
+        meta.staticVersion !== STATIC_VERSION ||
+        meta.consoleEnabled !== consoleEnabled) return null;
     const html = await fs.readFile(htmlPath, 'utf-8');
     return html;
   } catch {
@@ -261,14 +330,20 @@ async function readFromDiskCache(urlPath, sourceMtime) {
   }
 }
 
-async function writeToDiskCache(urlPath, html, sourceMtime) {
+async function writeToDiskCache(urlPath, html, sourceMtime, consoleEnabled = false) {
   const paths = getDiskCachePaths(urlPath);
   if (!paths) return;
   const { html: htmlPath, meta: metaPath } = paths;
   try {
     await fs.mkdir(path.dirname(htmlPath), { recursive: true });
     await fs.writeFile(htmlPath, html, 'utf-8');
-    await fs.writeFile(metaPath, JSON.stringify({ mtime: sourceMtime, timestamp: Date.now() }), 'utf-8');
+    await fs.writeFile(metaPath, JSON.stringify({
+      mtime: sourceMtime,
+      renderVersion: HTML_CACHE_RENDER_VERSION,
+      staticVersion: STATIC_VERSION,
+      consoleEnabled,
+      timestamp: Date.now()
+    }), 'utf-8');
   } catch (err) {
     debug('Failed to write disk cache:', err.message);
   }
@@ -305,8 +380,9 @@ const sessionDb = new Database(path.join(__dirname, '..', '.data', 'sessions.db'
   }
 }
 
-// Session middleware - must come before auth
-app.use(session({
+// Session middleware - must come before auth. Kept as a value so the console's
+// WebSocket upgrade can run it on its request too.
+const sessionParser = session({
   store: new SQLiteStore({
     client: sessionDb,
     expired: {
@@ -322,7 +398,8 @@ app.use(session({
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production'
   }
-}));
+});
+app.use(sessionParser);
 
 // Authentication credentials
 const validUser = process.env.WEB_USER || "admin";
@@ -352,12 +429,19 @@ function getOrCreatePassword() {
 
 const validPassword = getOrCreatePassword();
 
+// A logged-in session, or a Bearer token for devices that can only set HTTP
+// headers. Shared with the console's WebSocket upgrade.
+function isAuthenticatedRequest(req) {
+  if (req.session && req.session.authenticated) return true;
+  // Set only by the /trmnl handler below, for a GET or HEAD with the token
+  if (req.trmnlAuthorized && (req.method === 'GET' || req.method === 'HEAD')) return true;
+  const authHeader = req.headers.authorization;
+  return Boolean(authHeader && authHeader.startsWith('Bearer ') && authHeader.slice(7) === validPassword);
+}
+
 function sessionAuth(req, res, next) {
   if (req.path === "/auth/login" || req.path === "/auth/logout") return next();
-  if (req.session && req.session.authenticated) return next();
-  // Allow Bearer token authentication (e.g. for devices that can only set HTTP headers)
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ') && authHeader.slice(7) === validPassword) return next();
+  if (isAuthenticatedRequest(req)) return next();
   // Don't save static asset requests as return URL
   if (!req.path.match(/\.(ico|png|jpg|jpeg|gif|css|js|woff|woff2|ttf|svg)$/)) {
     req.session.returnTo = req.originalUrl;
@@ -365,11 +449,33 @@ function sessionAuth(req, res, next) {
   res.redirect("/auth/login");
 }
 
+// Publish the stored theme to the browser on every page response, including
+// the login page. The head script reads this cookie before first paint, so a
+// device that has never been here still opens in the chosen theme. It is
+// deliberately not httpOnly: the page's own script has to read it.
+const THEME_COOKIE_MAX_AGE = 365 * 24 * 60 * 60 * 1000;
+app.use(async (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  try {
+    res.cookie(THEME_COOKIE_NAME, await getStoredThemeMode(), {
+      path: '/',
+      sameSite: 'lax',
+      httpOnly: false,
+      maxAge: THEME_COOKIE_MAX_AGE
+    });
+  } catch (error) {
+    // A preference we can't read is not worth failing a page load over; the
+    // browser falls back to its own last known theme.
+    debug('Could not publish theme cookie:', error.message);
+  }
+  next();
+});
+
 app.get("/auth/login", async (req, res) => {
   if (req.session && req.session.authenticated) return res.redirect("/");
   const template = await loadTemplate('login');
   if (template) {
-    res.send(template);
+    res.send(renderTemplate(template));
   } else {
     // Fallback if template not found
     res.send('<h1>Login</h1><form method="POST"><input name="username" placeholder="Username" required><input type="password" name="password" placeholder="Password" required><button>Login</button></form>');
@@ -388,6 +494,171 @@ app.get("/auth/logout", (req,res) => req.session.destroy(() => res.redirect("/au
 const authMiddleware = sessionAuth;
 app.use('/static', express.static(path.join(__dirname, 'web', 'public'), { maxAge: '1d' }));
 
+// TRMNL can't log in, so /trmnl/<TRMNL_TOKEN>/<path> serves /<path> read-only
+// (src/trmnl-access.js). Anything else under /trmnl/ is a 404.
+app.use(TRMNL_PREFIX, (req, res, next) => {
+  const target = trmnlTarget(req.method, req.url, trmnlToken());
+  if (!target) return res.status(404).type('text/plain').send('Not found');
+  req.url = target;
+  req.originalUrl = target;
+  req.trmnlAuthorized = true;
+  app.handle(req, res, next);
+});
+
+// The chosen palette, as a stylesheet. Public, like /static, because the
+// login page wears it too.
+//
+// The URL carries no ?v= cache-buster on purpose: rendered pages are cached
+// to disk, so a versioned URL baked into the markup would freeze whichever
+// palette was current when the page was rendered -- the same reason the theme
+// mode travels as a cookie rather than as an attribute in the markup. Instead
+// it revalidates on every load and answers 304 with no body unless the
+// palette has actually changed.
+app.get('/theme.css', async (req, res) => {
+  res.type('text/css');
+  res.set('Cache-Control', 'no-cache');
+  let css = '';
+  try {
+    ({ css } = await getThemeStylesheet(getAbsoluteVaultPath(), await getStoredThemeName(), getAppDirectory()));
+  } catch (error) {
+    // A palette we can't read is not worth failing a page load over; the
+    // built-in one is always underneath.
+    debug('Could not render theme stylesheet:', error.message);
+  }
+  const etag = `W/"${crypto.createHash('sha1').update(css).digest('base64')}"`;
+  res.set('ETag', etag);
+  if (req.headers['if-none-match'] === etag) return res.status(304).end();
+  res.send(css);
+});
+
+// Read and change the shared theme. The browser applies the change itself and
+// tells the server, so one device's choice reaches the others on their next
+// page load.
+app.get('/api/theme', authMiddleware, async (req, res) => {
+  try {
+    const { themeMode, themeName } = await readWebPreferences();
+    res.json({ success: true, mode: themeMode, name: themeName });
+  } catch (error) {
+    console.error('Error reading theme preference:', error);
+    res.status(500).json({ success: false, message: 'Failed to read theme' });
+  }
+});
+
+// The palettes on offer: the built-in one plus whatever the vault holds. The
+// display menu asks for this rather than having it rendered into the page,
+// because pages are cached to disk and the list would go stale there.
+app.get('/api/themes', authMiddleware, async (req, res) => {
+  try {
+    const { themeName } = await readWebPreferences();
+    const themes = await listThemes(getAbsoluteVaultPath(), getAppDirectory());
+    res.json({
+      success: true,
+      themes,
+      selected: themes.some((theme) => theme.id === themeName) ? themeName : BUILT_IN_THEME_ID
+    });
+  } catch (error) {
+    console.error('Error listing themes:', error);
+    res.status(500).json({ success: false, message: 'Failed to list themes' });
+  }
+});
+
+// ── The calm panel's quotes and links ──────────────────────────────────────
+// Both live in the vault, under the app directory, because they are the
+// user's own to write rather than lists shipped with the app. Both are
+// fetched by the page rather than rendered into it: this markup is cached to
+// disk, so anything baked in would outlive the next edit of the file.
+// Reading and parsing them is in src/vault-app-files.js.
+
+// One quote, chosen by the page. The index comes from the client because it is
+// the client that knows which photograph is up — the two turn over together —
+// and because this markup is cached to disk, so the server cannot bake it in.
+app.get('/api/quote', authMiddleware, async (req, res) => {
+  try {
+    const { value: quotes } = await readVaultQuotes(VAULT_PATH, getAppDirectory());
+    if (quotes.length === 0) return res.json({ success: true, count: 0 });
+    const asked = Number.parseInt(req.query.index, 10);
+    const index = Number.isFinite(asked)
+      ? ((asked % quotes.length) + quotes.length) % quotes.length
+      : Math.floor(Math.random() * quotes.length);
+    res.json({ success: true, count: quotes.length, ...quotes[index] });
+  } catch (error) {
+    console.error('Error reading the vault quotes:', error);
+    res.status(500).json({ success: false, message: 'Failed to read quotes' });
+  }
+});
+
+// The links across the top of the panel. Unlike the quote this is the whole
+// file every time, so it revalidates instead: the stamp the reader hands back
+// moves only when the file does, which makes the repeat cost of a page load
+// one stat and a 304 with no body.
+app.get('/api/links', authMiddleware, async (req, res) => {
+  try {
+    const { value: links, stamp } = await readVaultLinks(VAULT_PATH, getAppDirectory());
+    res.set('Cache-Control', 'no-cache');
+    const etag = `W/"links:${stamp}"`;
+    res.set('ETag', etag);
+    if (req.headers['if-none-match'] === etag) return res.status(304).end();
+    res.json({ success: true, links });
+  } catch (error) {
+    console.error('Error reading the vault links:', error);
+    res.status(500).json({ success: false, message: 'Failed to read links' });
+  }
+});
+
+// ── Today's diary and plan, without a date in the URL ───────────────────────
+// The calm panel links here instead of to a dated path. Its markup is cached
+// to disk, so a link with today's date baked into it would still be pointing
+// at Sunday's file on Monday; resolving the date per request is what keeps
+// them honest. Under /_today/ rather than /diary/today so they cannot shadow
+// a vault file of that name.
+app.get('/_today/diary', authMiddleware, (req, res) => {
+  res.redirect(`/diary/${getTodayDate(getConfiguredTimezone())}.md`);
+});
+
+app.get('/_today/plan', authMiddleware, (req, res) => {
+  res.redirect(`/${getDailyPlanRelativePath(getTodayDate(getConfiguredTimezone()))}`);
+});
+
+app.post('/api/theme', authMiddleware, express.json(), async (req, res) => {
+  const { mode, name } = req.body || {};
+  // Either may be sent on its own: the menu has a control for each.
+  if (mode !== undefined && !isThemeMode(mode)) {
+    return res.status(400).json({
+      success: false,
+      message: `Theme must be one of: ${THEME_MODES.join(', ')}`
+    });
+  }
+  if (name !== undefined && !isThemeName(name)) {
+    return res.status(400).json({ success: false, message: 'Unknown palette' });
+  }
+  if (mode === undefined && name === undefined) {
+    return res.status(400).json({ success: false, message: 'Nothing to change' });
+  }
+  try {
+    if (name !== undefined) {
+      const themes = await listThemes(getAbsoluteVaultPath(), getAppDirectory());
+      if (!themes.some((theme) => theme.id === name)) {
+        return res.status(400).json({ success: false, message: `No such palette: ${name}` });
+      }
+      await setStoredThemeName(name);
+    }
+    if (mode !== undefined) {
+      await setStoredThemeMode(mode);
+      res.cookie(THEME_COOKIE_NAME, mode, {
+        path: '/',
+        sameSite: 'lax',
+        httpOnly: false,
+        maxAge: THEME_COOKIE_MAX_AGE
+      });
+    }
+    const { themeMode, themeName } = await readWebPreferences();
+    res.json({ success: true, mode: themeMode, name: themeName });
+  } catch (error) {
+    console.error('Error saving theme preference:', error);
+    res.status(500).json({ success: false, message: 'Failed to save theme' });
+  }
+});
+
 // MDBootstrap and custom styles (CSS moved to web/public/css/style.css)
 const pageStyle = `
 <meta charset="UTF-8">
@@ -403,6 +674,8 @@ ${getThemeBootstrapScript()}
 <link href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark.min.css" rel="stylesheet"/>
 <!-- Custom styles -->
 <link href="/static/css/style.css?v=${STATIC_VERSION}" rel="stylesheet"/>
+<!-- The chosen palette, last so it wins -->
+<link href="/theme.css" rel="stylesheet"/>
 `;
 
 // Common scripts for all pages
@@ -432,18 +705,29 @@ function getBreadcrumb(filePath) {
 }
 
 // Helper to get AI assistant chat panel
-function getAIAssistantPanel(placeholderText = 'Ask me anything...') {
+function claudeSessionEnabled() {
+  return getConsoleConfig().enabled && (getConfig('ai')?.interactive_provider || 'anthropic') === 'anthropic';
+}
+
+function getAIAssistantPanel(placeholderText = 'Ask me anything...', urlPath = '', consoleEnabled = false) {
+  const urlPathAttr = urlPath ? ` data-url-path="${urlPath.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
+  const sessionToggleBtn = (urlPath && consoleEnabled)
+    ? `\n        <button class="btn btn-sm btn-outline-light ms-2 py-0 px-2" id="claudeSessionToggleBtn" onclick="event.stopPropagation();toggleClaudeSessionMode()" title="Talk about this page with a Claude Code session"><i class="fas fa-terminal me-1"></i><span class="claude-session-toggle-label">Claude&nbsp;Session</span></button>`
+    : '';
   return `
-    <div class="ai-assistant-wrapper" id="aiAssistantWrapper">
+    <div class="ai-assistant-wrapper" id="aiAssistantWrapper"${urlPathAttr}>
     <div class="card shadow-sm">
-      <div class="card-header bg-primary text-white d-flex align-items-center" id="aiAssistantHeader">
+      <div class="card-header bg-primary d-flex align-items-center" id="aiAssistantHeader">
         <i class="fas fa-robot me-2"></i>
-        <span>AI Assistant</span>
+        <span>AI Assistant</span>${sessionToggleBtn}
         <button class="toggle-btn desktop-only ms-auto" onclick="toggleAIAssistant()" title="Collapse">
           <i class="fas fa-chevron-right" id="toggleIcon"></i>
         </button>
-      </div>
-      <div class="chat-container">
+      </div>${sessionToggleBtn ? `
+      <a class="claude-remote-link d-none" id="claudeRemoteLink" href="#" target="_blank" rel="noopener" title="Open this page's Claude session in Claude Code">
+        <i class="fas fa-up-right-from-square me-1"></i>Open session in Claude Code
+      </a>` : ''}
+      <div class="chat-container" id="chatContainer">
         <div class="chat-messages" id="chatMessages">
           <div class="text-center text-muted p-3">
             <small>${placeholderText}</small>
@@ -457,11 +741,17 @@ function getAIAssistantPanel(placeholderText = 'Ask me anything...') {
               placeholder="Type your message or /clear to reset..."
               rows="4"
               onkeypress="if(event.key==='Enter' && !event.shiftKey){event.preventDefault();sendMessage()}"></textarea>
-            <button class="btn btn-primary" onclick="sendMessage()">
+            <button class="btn btn-primary" onclick="sendMessage()" aria-label="Send message">
               <i class="fas fa-paper-plane"></i>
             </button>
           </div>
         </div>
+      </div>
+      <div class="claude-session-container d-none" id="claudeSessionContainer">
+        <div class="claude-session-loading" id="claudeSessionLoading">
+          <i class="fas fa-spinner fa-spin me-2"></i>Starting Claude session…
+        </div>
+        <iframe id="claudeSessionIframe" class="claude-session-iframe d-none" src="" allow="same-origin" title="Claude Code session"></iframe>
       </div>
     </div>
     </div>`;
@@ -474,18 +764,31 @@ function getFloatingToggleBtn() {
       </button>`;
 }
 
+// Recent timer descriptions for the idle focus card, newest first. Only
+// looked up when no timer is running, since only the idle card shows them.
+function getRecentTimersFor(timer) {
+  if (timer) return [];
+  try {
+    return getRecentTimerDescriptions(getDatabase());
+  } catch (error) {
+    console.error('Could not read recent timers:', error.message);
+    return [];
+  }
+}
+
 // Helper to get timer widget (active or idle state)
-function getTimerWidget(timer) {
+function getTimerWidget(timer, recentTimers = []) {
   if (timer) {
-    return `
-        <div class="alert alert-info d-flex align-items-center mb-3" role="alert" data-timer-start="${timer.startTimeISO}">
-          <i class="fas fa-clock me-2"></i>
-          <div class="flex-grow-1">
-            <strong>${timer.description}</strong>
-            <br>
-            <small>Started at ${timer.startTime} • Duration: <span class="timer-duration">${timer.duration}</span></small>
-          </div>
-          <a href="#" id="stopTimerBtn" onclick="
+    return timerCard({
+      key: 'focus',
+      classes: 'family-time',
+      extraClass: 'timer-card-grow',
+      attrs: ` data-timer-start="${timer.startTimeISO}"`,
+      emoji: EMOJI_FOCUS,
+      title: timer.description,
+      clock: `<span class="timer-duration">${timer.duration}</span>`,
+      detail: `
+            <a href="#" id="stopTimerBtn" data-timer-action="stop" onclick="
             const btn = this;
             const icon = btn.querySelector('i');
             const text = btn.querySelector('.btn-text');
@@ -499,34 +802,41 @@ function getTimerWidget(timer) {
               icon.className = 'fas fa-stop';
               text.textContent = ' Stop';
             });
-            return false;" class="btn btn-sm btn-outline-dark ms-2">
+            return false;" class="btn btn-sm btn-outline-dark">
             <i class="fas fa-stop"></i><span class="btn-text"> Stop</span>
-          </a>
-        </div>`;
+          </a>`
+    });
   } else {
-    return `
-        <div class="alert alert-secondary d-flex align-items-center mb-3" role="alert">
-          <i class="fas fa-clock me-2"></i>
-          <div class="input-group flex-grow-1">
-            <input type="text" class="form-control" id="timerDescription" placeholder="What are you working on? (include #topic/tags)" onkeypress="if(event.key==='Enter'){event.preventDefault();document.getElementById('startTimerBtn').click();}">
-            <button class="btn btn-primary" id="startTimerBtn" onclick="
+    return timerCard({
+      key: 'focus',
+      classes: 'family-time',
+      extraClass: 'timer-card-tight',
+      emoji: EMOJI_FOCUS,
+      title: 'Track',
+      detail: `
+        <div class="input-group">
+          <input type="text" class="form-control" id="timerDescription" placeholder="What are you working on? (include #topic/tags)" onkeypress="if(event.key==='Enter'){event.preventDefault();document.getElementById('startTimerBtn').click();}">
+            <button class="btn btn-primary" id="startTimerBtn" data-timer-action="start" onclick="
               const btn = this;
               const icon = btn.querySelector('i');
               const text = btn.querySelector('.btn-text');
               const desc = document.getElementById('timerDescription').value;
               if (!desc.trim()) return;
+              const recents = document.querySelectorAll('.timer-recent');
               btn.disabled = true;
+              recents.forEach(b => { b.disabled = true; });
               icon.className = 'fas fa-spinner fa-spin';
               text.textContent = ' Starting...';
               fetch('/api/track/start', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({description: desc})}).then(() => location.reload()).catch(() => {
                 btn.disabled = false;
+                recents.forEach(b => { b.disabled = false; });
                 icon.className = 'fas fa-play';
                 text.textContent = ' Start';
               })">
               <i class="fas fa-play"></i><span class="btn-text"> Start</span>
             </button>
-          </div>
-        </div>`;
+          </div>${renderRecentTimers(recentTimers)}`
+    });
   }
 }
 
@@ -535,9 +845,21 @@ function getConfiguredTimezone() {
   return getConfig('timezone') || 'America/New_York';
 }
 
+function isCollapseRoutinesEnabled() {
+  return getConfig('task_display.collapse_routines') === true;
+}
+
+function getActiveRoutinesNow(db, today) {
+  return getActiveRoutines(db, {
+    today,
+    hhmm: currentHHMM(getConfiguredTimezone()),
+    vaultPath: getVaultPath()
+  });
+}
+
 // Helper function to get current time tracking timer info
 async function getCurrentTimer() {
-  const timerFile = path.join(__dirname, '..', 'vault', 'logs', 'time-tracking', 'current-timer.md');
+  const timerFile = path.join(VAULT_PATH, 'logs', 'time-tracking', 'current-timer.md');
   const timezone = getConfiguredTimezone();
 
   try {
@@ -588,10 +910,11 @@ async function getCurrentTimer() {
 // Task Timer functions
 async function getTodayTaskTimerItems() {
   const db = getDatabase();
-  const today = getTodayDate();
+  const collapseRoutines = isCollapseRoutinesEnabled();
+  const today = collapseRoutines ? getTodayDate(getConfiguredTimezone()) : getTodayDate();
 
   const tasks = db.prepare(`
-    SELECT id, title, priority, source
+    SELECT id, title, priority, source, metadata
     FROM tasks
     WHERE status = 'open'
       AND (due_date <= ? OR json_extract(metadata, '$.scheduled_date') <= ?)
@@ -608,7 +931,7 @@ async function getTodayTaskTimerItems() {
   `).all(today, today);
 
   const habits = db.prepare(`
-    SELECT habit_id, title, category
+    SELECT habit_id, title, category, source, metadata
     FROM habits
     WHERE date = ?
       AND status = 'pending'
@@ -619,41 +942,50 @@ async function getTodayTaskTimerItems() {
     ORDER BY category, title
   `).all(today);
 
-  const projects = db.prepare(`
-    SELECT id, title, priority, review_frequency, last_reviewed,
-           julianday(?) - julianday(last_reviewed) as days_since
-    FROM projects
-    WHERE status IN ('active', 'planning')
-      AND review_frequency IS NOT NULL
-      AND (
-        last_reviewed IS NULL
-        OR (review_frequency = 'daily' AND julianday(?) - julianday(last_reviewed) >= 1)
-        OR (review_frequency = 'weekly' AND julianday(?) - julianday(last_reviewed) >= 7)
-        OR (review_frequency = 'monthly' AND julianday(?) - julianday(last_reviewed) >= 30)
-        OR (review_frequency = 'quarterly' AND julianday(?) - julianday(last_reviewed) >= 90)
-        OR (review_frequency = 'yearly' AND julianday(?) - julianday(last_reviewed) >= 365)
-      )
-    ORDER BY
-      CASE
-        WHEN last_reviewed IS NULL THEN 0
-        ELSE julianday(?) - julianday(last_reviewed)
-      END DESC
-  `).all(today, today, today, today, today, today, today);
+  const projects = getProjectsDueForReview(db, today);
 
   // Filter out tasks from excluded files (vault-relative paths)
   const excludeFiles = getConfig('task_timer.exclude_files') || [];
   const vaultPrefix = getVaultPath() + '/';
-  const filteredTasks = excludeFiles.length > 0
+  let filteredTasks = excludeFiles.length > 0
     ? tasks.filter(task => !excludeFiles.some(f => task.id.includes(vaultPrefix + f)))
     : tasks;
 
   // Filter out habits with excluded habit IDs
   const excludeHabits = getConfig('task_timer.exclude_habits') || [];
-  const filteredHabits = excludeHabits.length > 0
+  let filteredHabits = excludeHabits.length > 0
     ? habits.filter(habit => !excludeHabits.includes(habit.habit_id))
     : habits;
 
   const items = [];
+
+  // Each routine becomes one item linking to its file, replacing its steps and its habit entry
+  if (collapseRoutines) {
+    const routineInfo = getRoutineInfoMapForDate(db, today);
+    filteredTasks = filteredTasks.filter(task => !isRoutinePath(routineTaskFilePath(task, getVaultPath()), routineInfo));
+    filteredHabits = filteredHabits.filter(habit => {
+      if (!String(habit.source || '').startsWith('markdown-routines/')) return true;
+      try {
+        const metadata = habit.metadata ? JSON.parse(habit.metadata) : {};
+        return !isRoutinePath(metadata.file_path, routineInfo);
+      } catch {
+        return true;
+      }
+    });
+
+    for (const routine of getActiveRoutinesNow(db, today)) {
+      if (excludeFiles.includes(routine.filePath)) continue;
+      items.push({
+        id: `routine-${routine.filePath}`,
+        type: 'routine',
+        title: routine.title,
+        displayText: `${routine.title} (${routine.remainingSteps} remaining)`,
+        canComplete: false,
+        routineFile: routine.filePath,
+        linkUrl: `/${routine.filePath}`
+      });
+    }
+  }
 
   // Add tasks with completion capability
   for (const task of filteredTasks) {
@@ -755,6 +1087,8 @@ function isItemStillValid(item) {
        WHERE habit_id = ? AND date = ? AND status = 'pending'
          AND COALESCE(json_extract(metadata, '$.paused'), 0) = 0`
     ).get(habitId, today);
+  } else if (item.type === 'routine') {
+    return getActiveRoutinesNow(db, getTodayDate(getConfiguredTimezone())).some(r => r.filePath === item.routineFile);
   } else if (item.type === 'project') {
     const projectId = item.id.replace(/^project-/, '');
     const today = getTodayDate();
@@ -790,6 +1124,31 @@ let taskTimerState = {
   seenIds: new Set(),      // item IDs already shown this session (prevents repeats)
   itemsSeenCount: 0        // running count of items shown (for accurate "X of Y")
 };
+
+// Both timers live in one file, so one write covers a transition in either and
+// a restart restores a consistent pair. pomodoroState is declared further down,
+// in the Pomodoro section; this runs only from handlers, long after both
+// declarations have been evaluated.
+//
+// Called on every state transition -- start, pause, resume, skip, stop, phase
+// advance -- and never on a tick: the remaining time is always derived from
+// startTime, so there is nothing a tick would add to the file.
+function persistTimers() {
+  return writeTimerState({ taskTimer: taskTimerState, pomodoro: pomodoroState })
+    .catch(error => {
+      // A timer that cannot be saved must still run; the only loss is the
+      // restore, which is where the server was before this existed.
+      console.error('Could not save timer state:', error.message);
+    });
+}
+
+// Everything a restore has to get right about the Task Timer, so a phase
+// advance can be told apart from a render that changed nothing.
+function taskTimerSignature() {
+  const { isRunning, phase, startTime, currentIndex, isPaused, itemsSeenCount } = taskTimerState;
+  return [isRunning, phase, startTime, currentIndex, isPaused, itemsSeenCount].join('|');
+}
+
 let taskTimerSyncedItems = null;
 let taskTimerSyncInProgress = false;
 
@@ -834,8 +1193,16 @@ function applySyncedItems() {
 }
 
 // Server-side auto-advance: the single source of truth for timer progression.
-// Called before rendering any page so all browsers see consistent state.
+// Called before rendering any page so all browsers see consistent state, and
+// again on boot, where the elapsed time it works through is the time the server
+// spent down.
 function advanceTimerIfNeeded() {
+  const before = taskTimerSignature();
+  advanceTaskTimerPhases();
+  if (taskTimerSignature() !== before) persistTimers();
+}
+
+function advanceTaskTimerPhases() {
   if (!taskTimerState.isRunning || taskTimerState.isPaused) return;
 
   const now = Date.now();
@@ -876,14 +1243,88 @@ function advanceTimerIfNeeded() {
     taskTimerState.phase = 'work';
     taskTimerSyncedItems = null;
     triggerTaskTimerSync();
-
-    // Recurse in case new work phase also expired (user was away a long time)
-    advanceTimerIfNeeded();
+    // Start the next item fresh rather than burning through the queue during
+    // a long absence; nobody was there to work on those items.
   }
+}
+
+// advanceTimerIfNeeded() is lazy: it only runs when something asks for the
+// banner. That is enough for a page being looked at, but a phase boundary has
+// to happen whether or not anyone is looking — iPadOS freezes a background
+// tab's timers, so the turn-over would otherwise wait for you to come back.
+let taskTimerBoundaryTimeout = null;
+
+function clearTaskTimerBoundary() {
+  if (taskTimerBoundaryTimeout) {
+    clearTimeout(taskTimerBoundaryTimeout);
+    taskTimerBoundaryTimeout = null;
+  }
+}
+
+function msUntilPhaseEnd() {
+  const workMs = taskTimerState.duration * 60 * 1000;
+  const totalMs = taskTimerState.phase === 'rest' ? Math.round(workMs * 0.1) : workMs;
+  const elapsed = Date.now() - new Date(taskTimerState.startTime).getTime();
+  return Math.max(0, totalMs - elapsed);
+}
+
+function armTaskTimerBoundary() {
+  clearTaskTimerBoundary();
+  if (!taskTimerState.isRunning || taskTimerState.isPaused || !taskTimerState.startTime) return;
+
+  // A small margin so the elapsed-time check inside advanceTimerIfNeeded has
+  // certainly passed by the time it runs.
+  taskTimerBoundaryTimeout = setTimeout(handleTaskTimerBoundary, msUntilPhaseEnd() + 250);
+  if (typeof taskTimerBoundaryTimeout.unref === 'function') taskTimerBoundaryTimeout.unref();
+}
+
+function handleTaskTimerBoundary() {
+  taskTimerBoundaryTimeout = null;
+
+  const previousPhase = taskTimerState.phase;
+  const previousItem = taskTimerState.currentItem;
+  advanceTimerIfNeeded();
+
+  // A page render may have advanced it first; only announce a real turn-over.
+  const turnedOver = taskTimerState.phase !== previousPhase ||
+    taskTimerState.currentItem !== previousItem;
+
+  if (taskTimerState.isRunning && turnedOver) notifyTaskTimerPhase();
+  armTaskTimerBoundary();
+}
+
+// Where the notification should take you. Items carry a linkUrl when they have
+// a page of their own — tasks and markdown projects do, habits do not — so fall
+// back to the vault's home page rather than offering nothing to tap.
+function taskTimerNotificationLink(item) {
+  const base = getPublicBaseUrl();
+  if (!base) return null;
+  return { url: base + (item?.linkUrl || '/'), urlTitle: item?.linkUrl ? 'Open task' : 'Open Today' };
+}
+
+function notifyTaskTimerPhase() {
+  const item = taskTimerState.currentItem;
+  // Markdown links read badly in a notification; keep the label, drop the URL.
+  const label = (item?.displayText || '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').trim();
+  const link = taskTimerNotificationLink(item) || {};
+
+  const notification = taskTimerState.phase === 'rest'
+    ? { ...link, title: 'Task timer — rest', message: label ? `Break. Just finished: ${label}` : 'Break' }
+    : { ...link, title: 'Task timer — next up', message: label || 'Next task' };
+
+  // Deliberately not awaited: a notification must never hold up a phase change.
+  sendPushover(notification).then(result => {
+    if (!result.sent && !/not set|disabled/.test(result.reason || '')) {
+      console.error(`Pushover notification failed: ${result.reason}`);
+    }
+  });
 }
 
 async function getTaskTimerWidget() {
   advanceTimerIfNeeded();
+  if (taskTimerState.isRunning && !taskTimerState.isPaused && !taskTimerBoundaryTimeout) {
+    armTaskTimerBoundary();
+  }
 
   if (taskTimerState.isRunning && taskTimerState.currentItem) {
     const item = taskTimerState.currentItem;
@@ -912,31 +1353,46 @@ async function getTaskTimerWidget() {
       }
       const nextText = nextItem ? processMarkdownLinks(nextItem.displayText) : null;
 
-      return `
-        <div class="alert alert-info mb-3 py-2 px-3" role="alert"
-          data-timer-start="${taskTimerState.startTime}" data-timer-total-seconds="${restSeconds}" data-timer-phase="rest">
-          <div><strong>Rest</strong> — <span class="task-timer-countdown">${initMin}:${String(initSec).padStart(2, '0')}</span></div>
-          ${nextText ? `<div class="mt-1"><small>Up next: <strong>${nextText}</strong></small></div>` : ''}
+      return timerCard({
+        key: 'tasks',
+        classes: 'family-work',
+        extraClass: 'timer-card-tight',
+        attrs: ` data-timer-start="${taskTimerState.startTime}" data-timer-total-seconds="${restSeconds}" data-timer-phase="rest"`,
+        emoji: EMOJI_TASKS,
+        title: 'Rest',
+        clock: `<span class="task-timer-countdown">${initMin}:${String(initSec).padStart(2, '0')}</span>`,
+        detail: `
+          ${nextText ? `<div><small>Up next: <strong>${nextText}</strong></small></div>` : ''}
           <small class="d-flex gap-2 mt-1">
             <span>${position}/${total}</span>
             <a href="#" onclick="event.preventDefault(); fetch('/api/task-timer/skip', {method: 'POST'}).then(function(r) { return r.json(); }).then(function(data) {
               if (data.message === 'All tasks completed!') alert('All tasks completed!'); location.reload();
             }).catch(function() { alert('Failed to skip'); });">Skip Rest</a>
-            <a href="#" onclick="event.preventDefault(); fetch('/api/task-timer/stop', {method: 'POST'}).then(function() { location.reload(); });">Stop</a>
-          </small>
-        </div>`;
+            <a href="#" data-timer-action="stop" onclick="event.preventDefault(); fetch('/api/task-timer/stop', {method: 'POST'}).then(function() { location.reload(); });">Stop</a>
+          </small>`
+      });
     }
 
-    const alertClass = isPaused ? 'alert-warning' : 'alert-success';
-    const iconClass = isPaused ? 'fas fa-pause-circle' : 'fas fa-play-circle';
+    // One colour, always. Paused is a difference in the text, not in the card.
+    const familyClass = 'family-work';
+
+    // The checklist, as on its pill: which timer this is matters more at a
+    // glance than whether it is paused, which the colour, the label and the
+    // buttons all say already.
+
     const phaseLabel = isPaused ? 'Paused' : 'Work';
     const pausedAttr = isPaused ? ' data-timer-paused="true"' : '';
 
-    return `
-      <div class="alert ${alertClass} mb-3" role="alert"
-        data-timer-start="${taskTimerState.startTime}" data-timer-total-seconds="${workSeconds}" data-timer-phase="work"${pausedAttr}>
+    return timerCard({
+      key: 'tasks',
+      classes: familyClass,
+      extraClass: 'timer-card-grow',
+      attrs: ` data-timer-start="${taskTimerState.startTime}" data-timer-total-seconds="${workSeconds}" data-timer-phase="work"${pausedAttr}`,
+      emoji: EMOJI_TASKS,
+      title: displayText,
+      clock: `<span class="task-timer-countdown">${initMin}:${String(initSec).padStart(2, '0')}</span>${isPaused ? ' \u23F8' : ''}`,
+      detail: `
         <div class="d-flex align-items-start">
-          <i class="${iconClass} me-2 mt-1"></i>
           ${item.canComplete && item.toggleData ?
             `<input type="checkbox" class="form-check-input me-2 mt-1" style="min-width:1em"
               data-toggle='${JSON.stringify(item.toggleData).replace(/'/g, '&#39;')}'
@@ -947,23 +1403,20 @@ async function getTaskTimerWidget() {
             ''
           }
           <div>
-            <strong>${item.linkUrl ?
-              `<a href="${item.linkUrl}" class="text-decoration-none">${displayText}</a>` :
-              displayText
-            }</strong>
-            <div><small><span class="task-timer-countdown">${initMin}:${String(initSec).padStart(2, '0')}</span> (${phaseLabel}) · Item ${position} of ${total}</small></div>
+            ${item.linkUrl ? `<div><a href="${item.linkUrl}">${displayText}</a></div>` : ''}
+            <div><small>(${phaseLabel}) · Item ${position} of ${total}</small></div>
             <div class="mt-1 d-flex gap-1">
               ${isPaused ?
-                `<button class="btn btn-sm btn-outline-warning" onclick="
+                `<button class="btn btn-sm btn-outline-dark" data-timer-action="resume" onclick="
                   fetch('/api/task-timer/resume', {method: 'POST'}).then(function() { location.reload(); });">
                   <i class="fas fa-play"></i> Resume
                 </button>` :
-                `<button class="btn btn-sm btn-outline-success" onclick="
+                `<button class="btn btn-sm btn-outline-dark" onclick="
                   fetch('/api/task-timer/pause', {method: 'POST'}).then(function() { location.reload(); });">
                   <i class="fas fa-pause"></i> Pause
                 </button>`
               }
-              <button class="btn btn-sm btn-outline-secondary" onclick="
+              <button class="btn btn-sm btn-outline-secondary" data-timer-action="stop" onclick="
                 fetch('/api/task-timer/stop', {method: 'POST'}).then(function() { location.reload(); });">
                 <i class="fas fa-stop"></i> Stop
               </button>
@@ -976,56 +1429,455 @@ async function getTaskTimerWidget() {
               </button>
             </div>
           </div>
-        </div>
-      </div>`;
+        </div>`
+    });
   } else {
     // Timer is not running — fetch items only now (avoids DB queries on every page load when running)
     const items = await getTodayTaskTimerItems();
     if (!items || items.length === 0) {
-      return `
-      <div class="alert alert-secondary d-flex align-items-center mb-3" role="alert">
-        <i class="fas fa-tasks me-2"></i>
-        <div class="flex-grow-1">
-          No tasks, habits, or project reviews due today.
-        </div>
-      </div>`;
+      return timerCard({
+        key: 'tasks',
+        classes: 'family-work',
+        extraClass: 'timer-card-tight',
+        emoji: EMOJI_TASKS,
+        title: 'Tasks',
+        clock: '<span class="timer-count timer-count-zero">0</span>',
+        detail: '<small>Nothing scheduled for today.</small>'
+      });
     }
-    return `
-      <div class="alert alert-primary d-flex align-items-center mb-3" role="alert">
-        <i class="fas fa-tasks me-2"></i>
-        <div class="flex-grow-1">
-          <div class="row g-2 align-items-center">
-            <div class="col">
-              <strong>Task Timer</strong> — ${items.length} items ready
-            </div>
-            <div class="col-auto">
-              <div class="input-group input-group-sm">
-                <input type="number" class="form-control" id="taskTimerMinutes" value="${taskTimerState.duration}" min="1" max="60" style="width: 60px;">
-                <span class="input-group-text">min</span>
-              </div>
-            </div>
-            <div class="col-auto">
-              <button class="btn btn-sm btn-primary" onclick="
-                const btn = this;
-                const icon = btn.querySelector('i');
-                const text = btn.querySelector('.btn-text');
-                const minutesInput = document.getElementById('taskTimerMinutes');
-                const duration = parseInt(minutesInput.value) || 2;
-                btn.disabled = true;
-                icon.className = 'fas fa-spinner fa-spin';
-                text.textContent = ' Starting...';
-                fetch('/api/task-timer/start', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({duration})}).then(function() { location.reload(); }).catch(function() {
-                  btn.disabled = false;
-                  icon.className = 'fas fa-play';
-                  text.textContent = ' Start';
-                });">
-                <i class="fas fa-play"></i><span class="btn-text"> Start</span>
-              </button>
-            </div>
+    return timerCard({
+      key: 'tasks',
+      classes: 'family-work',
+      extraClass: 'timer-card-tight',
+      emoji: EMOJI_TASKS,
+      title: 'Tasks',
+      clock: `<span class="timer-count">${items.length}</span>`,
+      detail: `
+        <div class="d-flex align-items-center gap-2">
+          <input type="number" class="timer-minutes" id="taskTimerMinutes" aria-label="Minutes per task"
+          title="Minutes per task" value="${taskTimerState.duration}" min="1" max="60">
+        <span class="timer-unit">min</span>
+        <button class="timer-go" title="Start task timer" aria-label="Start task timer"
+          data-timer-action="start" onclick="
+          const btn = this;
+          const icon = btn.querySelector('i');
+          const minutesInput = document.getElementById('taskTimerMinutes');
+          const duration = parseInt(minutesInput.value) || 2;
+          btn.disabled = true;
+          icon.className = 'fas fa-spinner fa-spin';
+          fetch('/api/task-timer/start', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({duration})}).then(function() { location.reload(); }).catch(function() {
+            btn.disabled = false;
+            icon.className = 'fas fa-play';
+          });">
+          <i class="fas fa-play"></i>
+        </button>
+        </div>`
+    });
+  }
+}
+
+// ── Pomodoro timer ──────────────────────────────────────────────────────────
+// Renders under the Task Timer and reuses its Pushover path. The state machine
+// itself lives in src/pomodoro.js; what stays here is the one live state
+// object, the boundary and reminder timers, and the banner.
+
+let pomodoroState = createPomodoroState();
+let pomodoroBoundaryTimeout = null;
+let pomodoroNudgeTimeout = null;
+
+function clearPomodoroBoundary() {
+  if (pomodoroBoundaryTimeout) {
+    clearTimeout(pomodoroBoundaryTimeout);
+    pomodoroBoundaryTimeout = null;
+  }
+}
+
+function clearPomodoroNudges() {
+  if (pomodoroNudgeTimeout) {
+    clearTimeout(pomodoroNudgeTimeout);
+    pomodoroNudgeTimeout = null;
+  }
+}
+
+function stopPomodoro() {
+  clearPomodoroBoundary();
+  clearPomodoroNudges();
+  pomodoroState = createPomodoroState();
+  return persistTimers();
+}
+
+// Same reason the Task Timer arms a boundary: iPadOS freezes a background tab's
+// timers, so the end of an interval has to be noticed server-side.
+function armPomodoroBoundary() {
+  clearPomodoroBoundary();
+  if (!pomodoroState.isRunning || pomodoroState.isPaused ||
+      pomodoroState.awaitingStart || !pomodoroState.startTime) return;
+
+  const delay = remainingMs(pomodoroState, getPomodoroConfig()) + 250;
+  pomodoroBoundaryTimeout = setTimeout(handlePomodoroBoundary, delay);
+  if (typeof pomodoroBoundaryTimeout.unref === 'function') pomodoroBoundaryTimeout.unref();
+}
+
+function handlePomodoroBoundary() {
+  pomodoroBoundaryTimeout = null;
+  advancePomodoroIfNeeded();
+  armPomodoroBoundary();
+}
+
+// The one path that ends an interval, called both by the boundary timer and by
+// a page render that gets there first. isIntervalOver() returns false once the
+// state is already holding, so the two can never both notify.
+function advancePomodoroIfNeeded() {
+  const config = getPomodoroConfig();
+  if (!config.enabled) {
+    stopPomodoro();
+    return;
+  }
+  if (!isIntervalOver(pomodoroState, config)) return;
+
+  pomodoroState = holdInterval(pomodoroState, config);
+  clearPomodoroBoundary();
+  clearPomodoroNudges();
+  persistTimers();
+  sendPomodoroNudge();
+}
+
+// Fires when the interval ends and then every two minutes, up to MAX_NUDGES,
+// until the user stops the timer or starts the next interval.
+function sendPomodoroNudge() {
+  const config = getPomodoroConfig();
+  if (!config.enabled) {
+    stopPomodoro();
+    return;
+  }
+  const finished = intervalDescription(pomodoroState.finishedPhase, pomodoroState.finishedPeriodIndex, config);
+  const upcoming = intervalDescription(pomodoroState.phase, pomodoroState.periodIndex, config);
+  const minutes = phaseMinutes(pomodoroState.phase, config);
+  const base = getPublicBaseUrl();
+
+  pomodoroState.nudgeCount++;
+  const reminder = pomodoroState.nudgeCount > 1
+    ? ` (reminder ${pomodoroState.nudgeCount} of ${MAX_NUDGES})`
+    : '';
+
+  // Deliberately not awaited, as with the Task Timer: a notification must never
+  // hold up the timer's own state.
+  sendPushover({
+    title: `Pomodoro — ${finished} done`,
+    message: `${finished} is up. Next: ${upcoming} (${minutes} min).${reminder}`,
+    ...(base ? { url: `${base}/`, urlTitle: 'Open Today' } : {})
+  }).then(result => {
+    if (!result.sent && !/not set|disabled/.test(result.reason || '')) {
+      console.error(`Pushover notification failed: ${result.reason}`);
+    }
+  });
+
+  if (pomodoroState.nudgeCount >= MAX_NUDGES) return;
+  pomodoroNudgeTimeout = setTimeout(() => {
+    pomodoroNudgeTimeout = null;
+    if (pomodoroState.isRunning && pomodoroState.awaitingStart) sendPomodoroNudge();
+  }, NUDGE_INTERVAL_MS);
+  if (typeof pomodoroNudgeTimeout.unref === 'function') pomodoroNudgeTimeout.unref();
+}
+
+function pomodoroButton(action, icon, label, style) {
+  return `<button class="btn btn-sm ${style}" data-timer-action="${action}" onclick="
+    fetch('/api/pomodoro/${action}', {method: 'POST'}).then(function() { location.reload(); });">
+    <i class="fas ${icon}"></i> ${label}
+  </button>`;
+}
+
+// Font Awesome 6 Free has no tomato (fa-tomato is Pro) and a drawn one reads
+// as a bomb at 16px, so the pill wears the emoji. It is the one icon here
+// that is not monochrome, which suits the one timer named after an object.
+// A running timer is one line until you tap it: the emoji, what it is, and the
+// clock. Everything else — the detail and every control — sits behind the
+// disclosure, because a timer you are not touching should cost one row.
+//
+// <details> rather than a script, so it works before the CDN does and is
+// operable from the keyboard for free. role="alert" stays on the outer element
+// because that is what announces a timer starting.
+function timerCard({ key, classes = '', extraClass = '', attrs = '', emoji, title = '', clock = '', detail }) {
+  return `
+      <details class="timer-card family-card ${classes}${extraClass ? ` ${extraClass}` : ''}" role="alert" data-timer-key="${key}"${attrs}>
+        <summary class="timer-summary">
+          ${timerEmoji(emoji)}
+          ${title ? `<span class="timer-title">${title}</span>` : ''}
+          ${clock ? `<span class="timer-clock">${clock}</span>` : ''}
+        </summary>
+        <div class="timer-detail">${detail}
+        </div>
+      </details>`;
+}
+
+const timerEmoji = (glyph, extraClass = '') =>
+  `<span class="activity-emoji${extraClass ? ` ${extraClass}` : ''}" aria-hidden="true">${glyph}</span>`;
+
+// One emoji each, so the three timers are told apart before the labels are
+// read. Font Awesome has no tomato at all, and once one of them was an emoji
+// the other two had to be or the row looked assembled from spare parts.
+const EMOJI_FOCUS = '\u{1F3AF}';
+const EMOJI_TASKS = '\u{1F4CB}';
+const EMOJI_POMODORO = '\u{1F345}';
+const EMOJI_INBOX_SESSION = '\u{1F4F1}';
+
+// Empty unless a phone automation's session is under way. Read-only: the phone
+// that started it is what ends it.
+async function getInboxSessionWidget() {
+  const [source] = getPluginSources('inbox-processing');
+  if (!source) return '';
+
+  let session;
+  try {
+    const plugin = await getPlugin('inbox-processing');
+    const config = applyPluginSettingsDefaults(plugin, source.config);
+    const inboxDir = path.join(__dirname, '..', config.inbox_directory || `${getVaultPath()}/inbox`);
+    session = await readInboxSession(inboxDir, { dedupWindowSeconds: config.dedup_window_seconds });
+  } catch (error) {
+    console.error('Could not read inbox session:', error.message);
+    return '';
+  }
+  if (!session) return '';
+
+  const elapsedMinutes = Math.max(0, Math.floor((Date.now() - session.startTime) / 60000));
+  const hours = Math.floor(elapsedMinutes / 60);
+  const minutes = elapsedMinutes % 60;
+  const started = session.startTime.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: getConfiguredTimezone()
+  });
+  const expires = new Date(session.startTime.getTime() + INBOX_SESSION_MAX_HOURS * 3600000).toISOString();
+
+  return timerCard({
+    key: 'inbox-session',
+    classes: 'family-time',
+    extraClass: 'timer-card-grow',
+    attrs: ` data-timer-start="${session.startTime.toISOString()}" data-timer-expiry="${expires}"`,
+    emoji: EMOJI_INBOX_SESSION,
+    title: escapeHtmlEntities(session.description || 'Session'),
+    clock: `<span class="timer-duration">${hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`}</span>`,
+    detail: `<small>Started at ${started}</small>`
+  });
+}
+
+function getPomodoroWidget() {
+  const config = getPomodoroConfig();
+  if (!config.enabled) return '';
+
+  advancePomodoroIfNeeded();
+  if (pomodoroState.isRunning && !pomodoroState.isPaused &&
+      !pomodoroState.awaitingStart && !pomodoroBoundaryTimeout) {
+    armPomodoroBoundary();
+  }
+
+  if (!pomodoroState.isRunning) {
+    // The schedule is configuration, not status, so it moves to the tooltip:
+    // what you need at a glance is that Pomodoro is here and not running.
+    const schedule = `${config.workPeriods} \u00d7 ${config.workMinutes} min, `
+      + `${config.shortRestMinutes} min breaks, ${config.longRestMinutes} min long break`;
+    return timerCard({
+      key: 'pomodoro',
+      classes: 'family-site',
+      extraClass: 'timer-card-tight',
+      emoji: EMOJI_POMODORO,
+      title: 'Pomodoro',
+      detail: `
+        <div class="d-flex align-items-center gap-2">
+          <button class="timer-go" title="Start pomodoro" aria-label="Start pomodoro — ${schedule}"
+          data-timer-action="start" onclick="
+          fetch('/api/pomodoro/start', {method: 'POST'}).then(function() { location.reload(); });">
+          <i class="fas fa-play"></i>
+        </button>
+          <small>${schedule}</small>
+        </div>`
+    });
+  }
+
+  const upcoming = intervalDescription(pomodoroState.phase, pomodoroState.periodIndex, config);
+
+  if (pomodoroState.awaitingStart) {
+    const finished = intervalDescription(pomodoroState.finishedPhase, pomodoroState.finishedPeriodIndex, config);
+    return timerCard({
+      key: 'pomodoro',
+      classes: 'family-site',
+      extraClass: 'timer-card-tight',
+      attrs: ' data-pomodoro-awaiting="true"',
+      emoji: EMOJI_POMODORO,
+      title: `${finished} complete`,
+      detail: `
+        <div><small>Up next: <strong>${upcoming}</strong> — ${phaseMinutes(pomodoroState.phase, config)} min</small></div>
+        <div class="mt-1 d-flex gap-1">
+          ${pomodoroButton('next', 'fa-play', `Start ${upcoming.toLowerCase()}`, 'btn-outline-dark')}
+          ${pomodoroButton('stop', 'fa-stop', 'Stop', 'btn-outline-secondary')}
+        </div>`
+    });
+  }
+
+  const { isPaused } = pomodoroState;
+  const totalSeconds = phaseMinutes(pomodoroState.phase, config) * 60;
+  const remaining = Math.ceil(remainingMs(pomodoroState, config) / 1000);
+  const initMin = Math.floor(remaining / 60);
+  const initSec = remaining % 60;
+
+  const isWork = pomodoroState.phase === PHASE_WORK;
+  // Tomato, always: the pomodoro looks like the pomodoro whether it is
+  // working, resting, paused or idle. Which of those it is, is text.
+  const familyClass = 'family-site';
+
+  const pausedAttr = isPaused ? ' data-pomodoro-paused="true"' : '';
+  const after = nextInterval(pomodoroState.phase, pomodoroState.periodIndex, config);
+  const afterLabel = intervalDescription(after.phase, after.periodIndex, config);
+
+  return timerCard({
+    key: 'pomodoro',
+    classes: familyClass,
+    attrs: ` data-pomodoro-start="${pomodoroState.startTime}" data-pomodoro-total-seconds="${totalSeconds}"${pausedAttr}`,
+    emoji: EMOJI_POMODORO,
+    extraClass: 'timer-card-tight',
+    clock: `<span class="visually-hidden">Pomodoro, ${phaseLabel(pomodoroState.phase)}${isPaused ? ', paused' : ''}: </span><span class="pomodoro-countdown">${initMin}:${String(initSec).padStart(2, '0')}</span>${isPaused ? ' \u23F8' : ''}`,
+    detail: `
+      <div><small>${phaseLabel(pomodoroState.phase)}${isPaused ? ' (Paused)' : ''} · ${upcoming} · then ${afterLabel}</small></div>
+      <div class="mt-1 d-flex gap-1">
+        ${isPaused
+          ? pomodoroButton('resume', 'fa-play', 'Resume', 'btn-outline-dark')
+          : pomodoroButton('pause', 'fa-pause', 'Pause', 'btn-outline-dark')}
+        ${pomodoroButton('stop', 'fa-stop', 'Stop', 'btn-outline-secondary')}
+        ${pomodoroButton('skip', 'fa-forward', 'Skip', 'btn-outline-secondary')}
+      </div>`
+  });
+}
+
+// ── The activity bar ────────────────────────────────────────────────────────
+// One strip above the page instead of a stack of full-width alerts. All three
+// timers sit on a single row and look the same whether they are running or
+// not; what changes is the text they show and what a tap reveals. Idle has to
+// be cheap, because idle is the usual case.
+//
+// Their colours are FAMILY colours, not status ones. Each takes the family of
+// the content it is about -- the tracker is time logs, the task timer is
+// tasks, the pomodoro is Today's own instrument -- which is why none of them
+// is an .alert any more. They were alert-info, alert-success and alert-danger,
+// chosen only to tell them apart, and that had the pomodoro permanently
+// wearing the colour that means something is wrong.
+//
+// This used to be built inline at three call sites, identically, which is why
+// it lives in one function now.
+
+const EMOJI_FASTING = '\u{1F374}'; // 🍴
+
+const FAST_GOAL_CHOICES = [12, 13, 14, 15, 16, 17, 18, 20, 24, 36, 48];
+
+function fastGoalSelect(selected) {
+  const choices = FAST_GOAL_CHOICES.includes(selected)
+    ? FAST_GOAL_CHOICES
+    : [...FAST_GOAL_CHOICES, selected].sort((a, b) => a - b);
+  return `<select class="form-select form-select-sm fast-goal-input" aria-label="Goal hours">
+            ${choices.map(h => `<option value="${h}"${h === selected ? ' selected' : ''}>${h}h</option>`).join('')}
+          </select>`;
+}
+
+// The start-time and goal inputs, shared by the idle and running cards.
+function fastFields({ startValue, maxValue, goalHours }) {
+  return `
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+          <label class="d-flex align-items-center gap-1 mb-0"><small>Started</small>
+            <input type="datetime-local" class="form-control form-control-sm fast-start-input"
+              value="${startValue}" data-initial="${startValue}" max="${maxValue}" style="width:auto">
+          </label>
+          <label class="d-flex align-items-center gap-1 mb-0"><small>Goal</small>
+            ${fastGoalSelect(goalHours)}
+          </label>
+        </div>`;
+}
+
+async function getFastingWidget() {
+  const tz = getConfiguredTimezone();
+  let fast;
+  try {
+    fast = await getCurrentFast();
+  } catch {
+    return '';
+  }
+  const nowValue = toLocalInputValue(new Date().toISOString());
+
+  if (fast) {
+    const { startTime: startISO, goalHours } = fast;
+    const todayLabel = new Date().toLocaleDateString('en-US', { timeZone: tz });
+    // Time of day, with the weekday when it isn't today.
+    const formatWhen = (date) => date.toLocaleString('en-US', {
+      ...(date.toLocaleDateString('en-US', { timeZone: tz }) === todayLabel ? {} : { weekday: 'short' }),
+      hour: 'numeric', minute: '2-digit', hour12: true, timeZone: tz
+    });
+    const startDate = new Date(startISO);
+    const goalEnd = new Date(startDate.getTime() + goalHours * 3600 * 1000);
+    return timerCard({
+      key: 'fasting',
+      extraClass: 'timer-card-grow',
+      attrs: ` data-fast-start="${startISO}" data-fast-goal-hours="${goalHours}"`,
+      emoji: EMOJI_FASTING,
+      title: `Fasting since ${formatWhen(startDate)}`,
+      clock: `<span class="fast-clock"></span>`,
+      detail: `
+        <div class="fast-progress mb-2">
+          <div class="progress" style="height:6px">
+            <div class="progress-bar fast-progress-bar" role="progressbar" style="width:0%" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
+          </div>
+          <div class="d-flex justify-content-between align-items-baseline gap-2">
+            <small class="text-muted fast-progress-label">— / ${goalHours}h goal</small>
+            <small class="text-muted fast-goal-end">ends ${formatWhen(goalEnd)}</small>
           </div>
         </div>
-      </div>`;
+        ${fastFields({ startValue: toLocalInputValue(startISO), maxValue: nowValue, goalHours })}
+        <div class="d-flex flex-wrap gap-1">
+          <button class="btn btn-sm btn-outline-secondary fast-mode-toggle" onclick="fastToggleClockMode()">Show remaining</button>
+          <button class="btn btn-sm btn-outline-primary" onclick="fastSave(this)">Save changes</button>
+          <button class="btn btn-sm btn-outline-secondary" onclick="fastEnd()">End fast</button>
+        </div>`
+    });
   }
+
+  // No fast running — show time since last fast and a start form.
+  let sinceText = '';
+  try {
+    const lastEnd = await getLastFastEnd();
+    if (lastEnd) {
+      const sinceMs = Date.now() - new Date(lastEnd).getTime();
+      const sinceH = Math.floor(sinceMs / 3600000);
+      const sinceM = Math.floor((sinceMs % 3600000) / 60000);
+      sinceText = sinceH > 0 ? `${sinceH}h ${sinceM}m ago` : `${sinceM}m ago`;
+    }
+  } catch { /* ignore */ }
+
+  return timerCard({
+    key: 'fasting',
+    extraClass: 'timer-card-tight',
+    emoji: EMOJI_FASTING,
+    title: 'Start fast',
+    clock: sinceText ? `<span class="text-muted" style="font-size:.8em">last ended ${sinceText}</span>` : '',
+    detail: `
+        ${fastFields({ startValue: nowValue, maxValue: nowValue, goalHours: getDefaultGoalHours() })}
+        <button class="btn btn-sm btn-primary" onclick="fastStart(this)">Start fast</button>`
+  });
+}
+
+async function getActivityBar({ timer, showFasting = false }) {
+  const taskTimerHtml = await getTaskTimerWidget();
+  const pomodoroHtml = getPomodoroWidget();
+  const inboxSessionHtml = await getInboxSessionWidget();
+  const fastingHtml = showFasting ? await getFastingWidget() : '';
+
+  // All of them on one row, each a card that is one line until you tap it and
+  // looks the same whether it is running or not. There is no banner/pill split
+  // to decide any more: the state is in the text and the clock, not in two
+  // different shapes.
+  const rowed = [inboxSessionHtml, getTimerWidget(timer, getRecentTimersFor(timer)), taskTimerHtml, pomodoroHtml, fastingHtml].filter(Boolean);
+
+  return `
+    <div class="activity-bar mb-3">
+      ${rowed.length ? `<div class="timer-row">${rowed.join('\n')}</div>` : ''}
+    </div>`;
 }
 
 // Initialize markdown file cache
@@ -1174,6 +2026,136 @@ function getPlanHierarchyLevel(filename) {
   }
 }
 
+// ── The calm tab ────────────────────────────────────────────────────────────
+// A still photograph, the time, a greeting and one question, after
+// momentumdash.com. Everything on it that depends on the clock — the time
+// itself, the greeting, which photograph, which quote — is filled in by the
+// page, because this markup is cached to disk and would otherwise be stuck
+// saying "Good morning" all evening. Only the name is baked in, since that
+// does not change between renders.
+// Which stage each day of the week belongs to, indexed the way Date#getDay()
+// counts. The stages plugin is optional, so this is null when it is off and
+// the calm tab simply shows the date on its own.
+//
+// The row of links across the top is a sibling of .moment-inner rather than
+// part of it: that block is centred in the panel, and the links belong to the
+// corner. It arrives empty and the page fills it from /api/links.
+//
+// The whole week goes to the page rather than just today's name, because this
+// markup is cached to disk: a panel rendered on Sunday would still be calling
+// it Sunday on Wednesday. The day mapping is configuration, which does not
+// move between renders, so handing over all seven and letting the page pick
+// is both correct and cheaper than defeating the cache.
+const MOMENT_WEEKDAY_KEYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+// Mirrors the defaults in plugins/stages/plugin.toml, for a source that is
+// enabled without overriding anything — which is the common case.
+const MOMENT_DEFAULT_STAGE_DAYS = {
+  sunday: 'back',
+  monday: 'front',
+  tuesday: 'off',
+  wednesday: 'front',
+  thursday: 'back',
+  friday: 'off',
+  saturday: 'front'
+};
+
+function getStageNamesByWeekday() {
+  const [source] = getPluginSources('stages');
+  if (!source) return null;
+
+  const settings = source.config || {};
+  const names = {
+    front: settings.front_stage_name || 'Front Stage',
+    back: settings.back_stage_name || 'Back Stage',
+    off: settings.off_stage_name || 'Off Stage'
+  };
+
+  return MOMENT_WEEKDAY_KEYS.map((day) => {
+    const key = settings[day] || MOMENT_DEFAULT_STAGE_DAYS[day];
+    return names[key] || names.front;
+  });
+}
+
+function renderMomentPanel(displayName, stageNames, links = []) {
+  const stages = stageNames && stageNames.length
+    ? ` data-stages="${escapeHtmlEntities(JSON.stringify(stageNames))}"`
+    : '';
+  // Whether the diary and the plan exist at all is configuration, not time, so
+  // unlike the date these can be rendered here and cached with the panel.
+  const linksHtml = links.length
+    ? `
+                <p class="moment-links">${links
+      .map(link => `<a href="${link.href}">${escapeHtmlEntities(link.label)}</a>`)
+      .join('<span class="moment-links-sep" aria-hidden="true"> • </span>')}</p>`
+    : '';
+  return `
+            <div class="moment" id="momentPanel" data-name="${escapeHtmlEntities(displayName || '')}"${stages}>
+              <div class="moment-photo" id="momentPhoto" aria-hidden="true"></div>
+              <div class="moment-scrim" aria-hidden="true"></div>
+              <div class="moment-inner">
+                <p class="moment-clock" id="momentClock"></p>
+                <p class="moment-greeting" id="momentGreeting"></p>
+                <p class="moment-date" id="momentDate"></p>${linksHtml}
+                <p class="moment-quote" id="momentQuote"></p>
+              </div>
+              <nav class="moment-bookmarks" id="momentBookmarks" aria-label="Links"></nav>
+            </div>`;
+}
+
+// ── The home page's one card ────────────────────────────────────────────────
+// Vault, Now, Plans and Recent Pages used to be four stacked cards, three of
+// them collapsed, so reaching the vault listing meant scrolling past three
+// headers that were shut. They are one card with tabs now, Vault first,
+// because the listing is what the page is for.
+//
+// The tabs are driven by the page's own script rather than by MDB's tab
+// plugin: that arrives from a CDN, and a card whose only content is behind a
+// tab should not depend on a third-party script to open.
+function renderHomeTabCard(tabs, links = null) {
+  const renderTab = (tab, index) => `
+            <li class="nav-item" role="presentation">
+              <button type="button" role="tab" id="homeTab-${tab.id}" data-home-tab="${tab.id}"
+                class="nav-link${index === 0 ? ' active' : ''}"
+                aria-controls="homePanel-${tab.id}" aria-selected="${index === 0 ? 'true' : 'false'}"
+                tabindex="${index === 0 ? '0' : '-1'}" onclick="selectHomeTab('${tab.id}')">
+                <i class="fas ${tab.icon} me-2" aria-hidden="true"></i>${tab.label}
+              </button>
+            </li>`;
+  // A trailing tab sits after the links, at the far end of the row.
+  const nav = tabs.map((tab, index) => (tab.trailing ? '' : renderTab(tab, index))).join('');
+  const trailingNav = tabs.map((tab, index) => (tab.trailing ? renderTab(tab, index) : '')).join('');
+
+  // Deliberately a second list, outside the tablist. These leave the page
+  // rather than swapping a panel, and a link inside role="tablist" would tell
+  // a screen reader it is a tab and then not behave like one.
+  const linkNav = (links || []).map(link => `
+            <li class="nav-item">
+              <a class="nav-link home-tab-link" href="${link.href}"${link.detail ? ` title="${link.detail}"` : ''}>
+                <i class="fas ${link.icon} me-2" aria-hidden="true"></i>${link.label}
+                ${link.count === undefined || link.count === null ? '' : `<span class="home-tab-count">${link.count}</span>`}
+              </a>
+            </li>`).join('');
+
+  const panels = tabs.map((tab, index) => `
+          <div class="home-tab-panel" role="tabpanel" id="homePanel-${tab.id}"
+            data-home-panel="${tab.id}" aria-labelledby="homeTab-${tab.id}"${index === 0 ? '' : ' hidden'}>
+            ${tab.body}
+          </div>`).join('');
+
+  return `
+        <div class="card shadow-sm mb-3">
+          <div class="card-header home-tabbar">
+            <ul class="nav home-tabs" role="tablist" onkeydown="moveHomeTab(event)">${nav}
+            </ul>${linkNav ? `
+            <ul class="nav home-tabs home-tab-links">${linkNav}
+            </ul>` : ''}${trailingNav ? `
+            <ul class="nav home-tabs" role="tablist" onkeydown="moveHomeTab(event)">${trailingNav}
+            </ul>` : ''}
+          </div>${panels}
+        </div>`;
+}
+
 // Directory listing
 async function renderDirectory(dirPath, urlPath) {
   let items = await fs.readdir(dirPath, { withFileTypes: true });
@@ -1203,7 +2185,10 @@ async function renderDirectory(dirPath, urlPath) {
   
   // Build breadcrumb items
   const breadcrumbParts = urlPath ? urlPath.split('/').filter(Boolean) : [];
-  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/"><i class="fas fa-home"></i></a></li>';
+  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/" aria-label="Home"><i class="fas fa-home" aria-hidden="true"></i></a></li>';
+  // On the home page the breadcrumb is a single crumb linking to the page you
+  // are already on, so the whole nav goes rather than rendering as an empty bar.
+  const showBreadcrumb = breadcrumbParts.length > 0;
   let currentPath = '';
   breadcrumbParts.forEach((part, index) => {
     currentPath += '/' + part;
@@ -1215,33 +2200,62 @@ async function renderDirectory(dirPath, urlPath) {
   });
 
   let contentHtml = '';
+  // The home page's two shortcuts sit on the card's tab row, after the tabs.
+  // They are links rather than tabs: they leave the page instead of swapping
+  // a panel, which is why they are kept out of the tablist below.
+  let homeLinks = null;
+  // The home page's one card: Vault plus whichever of Now/Plans/Recents the
+  // configured plugins give us. Vault is added last, so it can carry the
+  // directory listing that is built further down, and shown first.
+  let homeTabs = null;
+  // Today's diary and plan, shown on the calm panel under the date. Hoisted
+  // for the same reason as the two above: they are filled in inside the home
+  // page branch and read from the tab block, which is a sibling of it.
+  let homeMomentLinks = [];
 
   // Special homepage content
   if (!urlPath) {
     // Use Eastern timezone for consistency with other scripts
     const easternTime = new Date(new Date().toLocaleString("en-US", {timeZone: "America/New_York"}));
     const today = easternTime;
-    const year = today.getFullYear();
-    const quarter = `Q${Math.floor(today.getMonth() / 3) + 1}`;
-    const month = String(today.getMonth() + 1).padStart(2, '0');
-    const week = getWeekNumber(today);
-    const day = String(today.getDate()).padStart(2, '0');
+    const todayISO = formatDate(today);
+    const todayDisplay = `${getDayName(today)}, ${formatDisplayDate(today)}`;
+    const planComponents = getPlanDateComponents(today);
+    const { year, quarter, week } = planComponents;
+    const todayPlanFile = path.basename(getPlanFilePath(today));
+    const [yearPlan, quarterPlan, monthPlan, weekPlan] = getPlanFileHierarchy(planComponents);
+    const yearPlanFile = path.basename(yearPlan.path);
+    const quarterPlanFile = path.basename(quarterPlan.path);
+    const monthPlanFile = path.basename(monthPlan.path);
+    const weekPlanFile = path.basename(weekPlan.path);
     
     // Get task count for today from database cache
     let taskCount = 0;
     try {
       const db = getReadOnlyDatabase();
-      const todayISO = today.toISOString().split('T')[0];
 
       // Query database for open tasks with due/scheduled dates for today or earlier
+      const collapse = isCollapseRoutinesEnabled();
+      const countTodayISO = collapse ? getTodayDate(getConfiguredTimezone()) : todayISO;
       const taskRows = db.prepare(`
-        SELECT COUNT(*) as count
+        SELECT id, metadata
         FROM tasks
         WHERE status = 'open'
           AND (due_date <= ? OR json_extract(metadata, '$.scheduled_date') <= ?)
-      `).get(todayISO, todayISO);
+      `).all(countTodayISO, countTodayISO);
 
-      taskCount = taskRows.count;
+      if (collapse) {
+        const routineInfo = getRoutineInfoMapForDate(db, countTodayISO);
+        taskCount = taskRows.filter(task => !isRoutinePath(
+          routineTaskFilePath(task, getVaultPath()),
+          routineInfo
+        )).length;
+      } else {
+        taskCount = taskRows.length;
+      }
+      if (collapse) {
+        taskCount += getActiveRoutinesNow(db, countTodayISO).length;
+      }
     } catch (error) {
       console.error('Error getting task count from database:', error);
     }
@@ -1249,69 +2263,29 @@ async function renderDirectory(dirPath, urlPath) {
     // Determine "Today" link: diary if markdown-diary enabled, else plan if markdown-plans enabled
     const diaryEnabled = isPluginConfigured('markdown-diary');
     const plansEnabled = isPluginConfigured('markdown-plans');
+    homeMomentLinks = [
+      diaryEnabled && { href: '/_today/diary', label: 'Diary' },
+      plansEnabled && { href: '/_today/plan', label: 'Plan' }
+    ].filter(Boolean);
     const nowUpdatesEnabled = isPluginConfigured('now-updates');
-    const todayISO = today.toISOString().split('T')[0]; // YYYY-MM-DD format for diary
 
-    // Build Today's Plan/Diary and Today's Tasks cards side-by-side on larger screens
-    contentHtml += `<div class="row">`;
+    homeTabs = [];
 
-    // Add Today's Plan/Diary button based on enabled plugins
-    if (diaryEnabled) {
-      contentHtml += `
-              <div class="col-12 col-lg-6 mb-3">
-                <div class="card shadow-sm h-100">
-                  <a href="/diary/${todayISO}.md" class="list-group-item list-group-item-action bg-primary text-white h-100">
-                    <div class="d-flex align-items-center ps-2 py-2">
-                      <i class="fas fa-book me-2"></i>
-                      <div>
-                        <strong>Today's Diary</strong>
-                        <br>
-                        <small>${today.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</small>
-                      </div>
-                    </div>
-                  </a>
-                </div>
-              </div>`;
-    } else if (plansEnabled) {
-      const todayPlanFile = `${year}_${quarter}_${month}_W${String(week).padStart(2, '0')}_${day}.md`;
-      contentHtml += `
-              <div class="col-12 col-lg-6 mb-3">
-                <div class="card shadow-sm h-100">
-                  <a href="/plans/${todayPlanFile}" class="list-group-item list-group-item-action bg-primary text-white h-100">
-                    <div class="d-flex align-items-center ps-2 py-2">
-                      <i class="fas fa-calendar-day me-2"></i>
-                      <div>
-                        <strong>Today's Plan</strong>
-                        <br>
-                        <small>${today.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</small>
-                      </div>
-                    </div>
-                  </a>
-                </div>
-              </div>`;
-    }
-
-    // Add Today's Tasks button
-    contentHtml += `
-              <div class="col-12 ${diaryEnabled || plansEnabled ? 'col-lg-6' : ''} mb-3">
-                <div class="card shadow-sm h-100">
-                  <a href="/tasks/today.md" class="list-group-item list-group-item-action ${taskCount > 0 ? 'bg-warning' : 'bg-secondary'} text-white h-100">
-                    <div class="d-flex align-items-center justify-content-between ps-2 py-2">
-                      <div class="d-flex align-items-center">
-                        <i class="fas fa-tasks me-2"></i>
-                        <div>
-                          <strong>Today's Tasks</strong>
-                          <br>
-                          <small>${taskCount > 0 ? `${taskCount} task${taskCount !== 1 ? 's' : ''} scheduled/due today` : 'No tasks scheduled for today'}</small>
-                        </div>
-                      </div>
-                      ${taskCount > 0 ? `<span class="badge bg-light text-dark fs-6">${taskCount}</span>` : ''}
-                    </div>
-                  </a>
-                </div>
-              </div>`;
-
-    contentHtml += `</div>`;
+    // Today's tasks are a link with a count; they were a saturated full-width
+    // tile, which made the loudest thing on the page a fact that is almost
+    // always true. Today's diary and plan used to sit here too — they are on
+    // the calm panel now, under the date, where the day is already the
+    // subject.
+    homeLinks = [];
+    homeLinks.push({
+      href: '/tasks/today.md',
+      icon: 'fa-tasks',
+      label: 'Tasks',
+      detail: taskCount > 0
+        ? `${taskCount} task${taskCount !== 1 ? 's' : ''} scheduled/due today`
+        : 'No tasks scheduled for today',
+      count: taskCount
+    });
 
     if (nowUpdatesEnabled) {
       const nowPath = path.join(VAULT_PATH, 'now.md');
@@ -1327,110 +2301,119 @@ async function renderDirectory(dirPath, urlPath) {
         }
       }
 
-      contentHtml += `
-            <div class="card shadow-sm mb-3">
-              <div class="card-header" style="cursor: pointer;" onclick="toggleCollapse('nowSection')">
-                <div class="d-flex justify-content-between align-items-center">
-                  <span><i class="fas fa-bolt me-2"></i> Now</span>
-                  <i class="fas fa-chevron-down" id="nowChevron"></i>
-                </div>
-              </div>
-              <div class="collapse" id="nowSection">
+      homeTabs.push({
+        id: 'now',
+        label: 'Now',
+        icon: 'fa-bolt',
+        body: `
                 <div class="card-body">
                   ${nowEntryHtml}
                   <a href="/now.md" class="btn btn-sm btn-outline-primary mt-2">View full now.md</a>
-                </div>
-              </div>
-            </div>`;
+                </div>`
+      });
     }
 
     // Add Plans section (collapsed) - only if markdown-plans plugin is enabled
     if (plansEnabled) {
-      const weekPlanFile = `${year}_${quarter}_${month}_W${String(week).padStart(2, '0')}_00.md`;
-      const monthPlanFile = `${year}_${quarter}_${month}_00.md`;
-      const quarterPlanFile = `${year}_${quarter}_00.md`;
-      const yearPlanFile = `${year}_00.md`;
-
       const plansDir = path.join(dirPath, 'plans');
+      const dayPlanExists = await fs.access(path.join(plansDir, todayPlanFile)).then(() => true).catch(() => false);
       const weekPlanExists = await fs.access(path.join(plansDir, weekPlanFile)).then(() => true).catch(() => false);
       const monthPlanExists = await fs.access(path.join(plansDir, monthPlanFile)).then(() => true).catch(() => false);
       const quarterPlanExists = await fs.access(path.join(plansDir, quarterPlanFile)).then(() => true).catch(() => false);
       const yearPlanExists = await fs.access(path.join(plansDir, yearPlanFile)).then(() => true).catch(() => false);
 
-      contentHtml += `
-            <div class="card shadow-sm mb-3">
-              <div class="card-header" style="cursor: pointer;" onclick="toggleCollapse('plansSection')">
-                <div class="d-flex justify-content-between align-items-center">
-                  <span><i class="fas fa-calendar-alt me-2"></i> Plans</span>
-                  <i class="fas fa-chevron-down" id="plansChevron"></i>
-                </div>
-              </div>
-              <div class="collapse" id="plansSection">
-                <div class="list-group list-group-flush">`;
+      let plansBody = '<div class="list-group list-group-flush">';
 
+      // Today's own plan heads the list: the tab runs day, week, month,
+      // quarter, year, so it reads outward from now.
+      if (dayPlanExists) {
+        plansBody += `
+                  <a href="/plans/${todayPlanFile}" class="list-group-item list-group-item-action">
+                    <i class="fas fa-calendar-day today-text-link me-3"></i>
+                    Today — ${todayDisplay}
+                  </a>`;
+      }
       if (weekPlanExists) {
-        contentHtml += `
+        plansBody += `
                   <a href="/plans/${weekPlanFile}" class="list-group-item list-group-item-action">
                     <i class="fas fa-calendar-week text-info me-3"></i>
                     Week ${week}
                   </a>`;
       }
       if (monthPlanExists) {
-        contentHtml += `
+        plansBody += `
                   <a href="/plans/${monthPlanFile}" class="list-group-item list-group-item-action">
                     <i class="fas fa-calendar text-success me-3"></i>
                     ${today.toLocaleDateString('en-US', { month: 'long' })} ${year}
                   </a>`;
       }
       if (quarterPlanExists) {
-        contentHtml += `
+        plansBody += `
                   <a href="/plans/${quarterPlanFile}" class="list-group-item list-group-item-action">
                     <i class="fas fa-business-time text-warning me-3"></i>
                     Quarter ${quarter.slice(1)} - ${year}
                   </a>`;
       }
       if (yearPlanExists) {
-        contentHtml += `
+        plansBody += `
                   <a href="/plans/${yearPlanFile}" class="list-group-item list-group-item-action">
                     <i class="fas fa-calendar-check text-danger me-3"></i>
                     Year ${year}
                   </a>`;
       }
 
-      contentHtml += `
-                </div>
-              </div>
-            </div>`;
+      plansBody += '</div>';
+
+      homeTabs.push({ id: 'plans', label: 'Plans', icon: 'fa-calendar-alt', body: plansBody });
     }
     
-    // Add Recents section (collapsed) - placeholder for now
-    contentHtml += `
-            <div class="card shadow-sm mb-3">
-              <div class="card-header" style="cursor: pointer;" onclick="toggleCollapse('recentsSection')">
-                <div class="d-flex justify-content-between align-items-center">
-                  <span><i class="fas fa-history me-2"></i> Recent Pages</span>
-                  <i class="fas fa-chevron-down" id="recentsChevron"></i>
-                </div>
-              </div>
-              <div class="collapse" id="recentsSection">
+    // Recents is still a placeholder; the list is filled in by the page.
+    homeTabs.push({
+      id: 'recents',
+      label: 'Recent',
+      icon: 'fa-history',
+      body: `
                 <div class="list-group list-group-flush" id="recentsList">
                   <div class="list-group-item text-muted">
                     <small>Recent pages will appear here</small>
                   </div>
-                </div>
-              </div>
-            </div>`;
+                </div>`
+    });
+
+    if (getConsoleConfig().enabled) {
+      let focusBody = `
+                <div class="list-group list-group-flush" id="focusList">
+                  <div class="list-group-item focus-custom-item">
+                    <div class="d-flex align-items-start gap-2 py-1">
+                      <i class="fas fa-terminal text-muted mt-1 flex-shrink-0" aria-hidden="true"></i>
+                      <div class="flex-grow-1">
+                        <textarea id="focusCustomCommand" class="form-control form-control-sm mb-2"
+                          placeholder="Optional command or question (leave blank for a general session)" rows="2"
+                          style="resize:vertical"></textarea>
+                        <button class="btn btn-sm btn-outline-primary" type="button"
+                          onclick="openFocusConsole('')">Open Today</button>
+                      </div>
+                    </div>
+                  </div>`;
+      for (const [name, preset] of Object.entries(getFocusPresets())) {
+        focusBody += `
+                  <button type="button" class="list-group-item list-group-item-action focus-preset-item"
+                    onclick="openFocusConsole(${escapeHtmlEntities(JSON.stringify(name))})">
+                    <i class="fas fa-crosshairs text-muted me-2" aria-hidden="true"></i>${escapeHtmlEntities(preset.description || name)}
+                  </button>`;
+      }
+      focusBody += `
+                </div>`;
+      homeTabs.push({ id: 'focus', label: 'Focus', icon: 'fa-crosshairs', body: focusBody, trailing: true });
+    }
   }
   
-  contentHtml += `
-            <div class="card shadow-sm h-100">
-              <div class="list-group list-group-flush">
-  `;
+  let listingHtml = '';
   
   // Add parent directory link if not at root
   if (urlPath) {
     const parentPath = path.dirname(urlPath);
-    contentHtml += `
+    listingHtml += `
       <a href="/${parentPath === '.' ? '' : parentPath}" class="list-group-item list-group-item-action">
         <i class="fas fa-level-up-alt text-muted me-3"></i>
         <span class="text-muted">..</span>
@@ -1441,7 +2424,7 @@ async function renderDirectory(dirPath, urlPath) {
   for (const item of items) {
     if (item.isDirectory()) {
       const itemPath = urlPath ? `${urlPath}/${item.name}` : item.name;
-      contentHtml += `
+      listingHtml += `
         <a href="/${itemPath}" class="list-group-item list-group-item-action">
           <i class="fas fa-folder text-warning me-3"></i>
           <strong>${item.name}/</strong>
@@ -1485,7 +2468,7 @@ async function renderDirectory(dirPath, urlPath) {
               icon = 'fa-calendar-week text-info';
               break;
             case 'day':
-              icon = 'fa-calendar-day text-primary';
+              icon = 'fa-calendar-day today-text-link';
               break;
           }
         }
@@ -1523,13 +2506,44 @@ async function renderDirectory(dirPath, urlPath) {
           </div>`;
       }
 
-      contentHtml += `
+      listingHtml += `
         <a href="/${itemPath}" class="list-group-item list-group-item-action" style="${indentStyle}">
           ${displayContent}
         </a>`;
     }
   }
   
+
+  // The listing is the Vault tab's body on the home page, and the whole card
+  // everywhere else, so it is built on its own and placed afterwards. It used
+  // to leave its <div>s unclosed and let the column element close them.
+  if (homeTabs) {
+    homeTabs.unshift({
+      id: 'vault',
+      label: 'Vault',
+      icon: 'fa-folder-open',
+      body: `<div class="list-group list-group-flush">${listingHtml}</div>`
+    });
+    // The calm tab goes in front of Vault and opens first.
+    homeTabs.unshift({
+      id: 'moment',
+      label: 'Today',
+      icon: 'fa-sun',
+      body: renderMomentPanel(
+        getConfig('profile.display_name')
+          || String(getConfig('profile.name') || '').trim().split(/\s+/)[0],
+        getStageNamesByWeekday(),
+        homeMomentLinks
+      )
+    });
+    contentHtml += renderHomeTabCard(homeTabs, homeLinks);
+  } else {
+    contentHtml += `
+            <div class="card shadow-sm h-100">
+              <div class="list-group list-group-flush">${listingHtml}</div>
+            </div>`;
+  }
+
   // Build page using directory template
   const dirTemplate = await loadTemplate('directory');
   const dirInlineScript = `<script>
@@ -1798,23 +2812,17 @@ Contents:
   const html = renderTemplate(dirTemplate, {
     title: `Vault: ${urlPath || '/'}`,
     navbar: getNavbar(),
-    breadcrumb: breadcrumbHtml,
+    breadcrumbNav: showBreadcrumb
+      ? `<nav aria-label="breadcrumb"><ol class="breadcrumb">${breadcrumbHtml}</ol></nav>`
+      : '',
     content: contentHtml,
-    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents'),
+    sidebar: getAIAssistantPanel('Ask questions about this directory and its contents', urlPath, claudeSessionEnabled()),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript: dirInlineScript,
   });
 
   // Inject timer widgets
-  const widgetsHtml = `
-    <div class="row g-3 mb-3">
-      <div class="col-12 col-lg-6">
-        ${getTimerWidget(currentTimer)}
-      </div>
-      <div class="col-12 col-lg-6">
-        ${await getTaskTimerWidget()}
-      </div>
-    </div>`;
+  const widgetsHtml = await getActivityBar({ timer: currentTimer });
 
   return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml);
 }
@@ -1832,7 +2840,7 @@ async function renderEditor(filePath, urlPath) {
   
   // Build breadcrumb
   const breadcrumbParts = urlPath ? urlPath.split('/').filter(Boolean) : [];
-  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/"><i class="fas fa-home"></i></a></li>';
+  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/" aria-label="Home"><i class="fas fa-home" aria-hidden="true"></i></a></li>';
   let currentPath = '';
   breadcrumbParts.forEach((part, index) => {
     currentPath += '/' + part;
@@ -1915,7 +2923,7 @@ async function renderEditor(filePath, urlPath) {
           const saveStatus = document.getElementById('save-status');
 
           saveStatus.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Saving...';
-          saveStatus.className = 'text-primary small me-3';
+          saveStatus.className = 'today-text-link small me-3';
 
           try {
             const response = await fetch('/save/${urlPath}', {
@@ -1991,7 +2999,7 @@ async function renderToml(filePath, urlPath) {
 
   // Build breadcrumb
   const breadcrumbParts = urlPath ? urlPath.split('/').filter(Boolean) : [];
-  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/"><i class="fas fa-home"></i></a></li>';
+  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/" aria-label="Home"><i class="fas fa-home" aria-hidden="true"></i></a></li>';
   let currentPath = '';
   breadcrumbParts.forEach((part, index) => {
     currentPath += '/' + part;
@@ -2035,7 +3043,7 @@ async function renderToml(filePath, urlPath) {
         </nav>
 
         <!-- Time Tracking -->
-        ${getTimerWidget(currentTimer)}
+        ${getTimerWidget(currentTimer, getRecentTimersFor(currentTimer))}
 
         <div class="row">
           <!-- Content column (order-2 on mobile so AI chat appears first) -->
@@ -2066,14 +3074,14 @@ async function renderToml(filePath, urlPath) {
                   </small>
                 </div>
 
-                <pre class="toml-content"><code class="language-toml hljs">${highlightedContent}</code></pre>
+                <pre class="toml-content" tabindex="0"><code class="language-toml hljs">${highlightedContent}</code></pre>
               </div>
             </div>
           </div>
 
           <!-- Chat column (order-1 on mobile so it appears first) -->
           <div class="col-12 col-md-5 mb-3 order-1 order-md-2">
-            ${getAIAssistantPanel('Ask me about this configuration file')}
+            ${getAIAssistantPanel('Ask me about this configuration file', urlPath, claudeSessionEnabled())}
           </div>
         </div>
       </div>
@@ -2290,257 +3298,6 @@ async function renderToml(filePath, urlPath) {
   return html;
 }
 
-// Emoji to Font Awesome icon mapping
-const emojiToFontAwesome = {
-  // Common emojis
-  '✅': '<i class="fas fa-check-circle text-success"></i>',
-  '❌': '<i class="fas fa-times-circle text-danger"></i>',
-  '⚠️': '<i class="fas fa-exclamation-triangle text-warning"></i>',
-  '💡': '<i class="fas fa-lightbulb text-warning"></i>',
-  '📝': '<i class="fas fa-edit text-info"></i>',
-  '📚': '<i class="fas fa-book text-info"></i>',
-  '📖': '<i class="fas fa-book-open text-info"></i>',
-  '📊': '<i class="fas fa-chart-bar text-primary"></i>',
-  '📈': '<i class="fas fa-chart-line text-success"></i>',
-  '📉': '<i class="fas fa-chart-line text-danger"></i>',
-  '🎯': '<i class="fas fa-bullseye text-danger"></i>',
-  '🔍': '<i class="fas fa-search text-secondary"></i>',
-  '🔎': '<i class="fas fa-search-plus text-secondary"></i>',
-  '💭': '<i class="fas fa-comment-dots text-info"></i>',
-  '💬': '<i class="fas fa-comments text-info"></i>',
-  '📅': '<i class="fas fa-calendar-alt text-primary"></i>',
-  '📆': '<i class="fas fa-calendar text-primary"></i>',
-  '⏰': '<i class="fas fa-clock text-warning"></i>',
-  '🕐': '<i class="fas fa-clock text-secondary"></i>',
-  '📧': '<i class="fas fa-envelope text-info"></i>',
-  '📮': '<i class="fas fa-envelope-open text-info"></i>',
-  '📞': '<i class="fas fa-phone text-success"></i>',
-  '🔔': '<i class="fas fa-bell text-warning"></i>',
-  '🔕': '<i class="fas fa-bell-slash text-secondary"></i>',
-  '⭐': '<i class="fas fa-star text-warning"></i>',
-  '🌟': '<i class="fas fa-star text-warning"></i>',
-  '❤️': '<i class="fas fa-heart text-danger"></i>',
-  '💔': '<i class="fas fa-heart-broken text-danger"></i>',
-  '🔥': '<i class="fas fa-fire text-danger"></i>',
-  '🚀': '<i class="fas fa-rocket text-primary"></i>',
-  '💰': '<i class="fas fa-dollar-sign text-success"></i>',
-  '💵': '<i class="fas fa-money-bill text-success"></i>',
-  '🏠': '<i class="fas fa-home text-primary"></i>',
-  '🏢': '<i class="fas fa-building text-secondary"></i>',
-  '🔑': '<i class="fas fa-key text-warning"></i>',
-  '🔒': '<i class="fas fa-lock text-secondary"></i>',
-  '🔓': '<i class="fas fa-lock-open text-warning"></i>',
-  '🔗': '<i class="fas fa-link text-info"></i>',
-  '📎': '<i class="fas fa-paperclip text-secondary"></i>',
-  '✏️': '<i class="fas fa-pencil-alt text-secondary"></i>',
-  '🖊️': '<i class="fas fa-pen text-secondary"></i>',
-  '📁': '<i class="fas fa-folder text-warning"></i>',
-  '📂': '<i class="fas fa-folder-open text-warning"></i>',
-  '💾': '<i class="fas fa-save text-primary"></i>',
-  '🗑️': '<i class="fas fa-trash text-danger"></i>',
-  '⚙️': '<i class="fas fa-cog text-secondary"></i>',
-  '🔧': '<i class="fas fa-wrench text-secondary"></i>',
-  '🔨': '<i class="fas fa-hammer text-secondary"></i>',
-  '🛠️': '<i class="fas fa-tools text-secondary"></i>',
-  '🐛': '<i class="fas fa-bug text-danger"></i>',
-  '💻': '<i class="fas fa-laptop text-primary"></i>',
-  '🖥️': '<i class="fas fa-desktop text-primary"></i>',
-  '📱': '<i class="fas fa-mobile-alt text-primary"></i>',
-  '☁️': '<i class="fas fa-cloud text-info"></i>',
-  '🌐': '<i class="fas fa-globe text-primary"></i>',
-  '📦': '<i class="fas fa-box text-warning"></i>',
-  '🎁': '<i class="fas fa-gift text-danger"></i>',
-  '🏆': '<i class="fas fa-trophy text-warning"></i>',
-  '🥇': '<i class="fas fa-medal text-warning"></i>',
-  '🎓': '<i class="fas fa-graduation-cap text-primary"></i>',
-  '💊': '<i class="fas fa-pills text-danger"></i>',
-  '🏥': '<i class="fas fa-hospital text-danger"></i>',
-  '✈️': '<i class="fas fa-plane text-info"></i>',
-  '🚗': '<i class="fas fa-car text-secondary"></i>',
-  '🚌': '<i class="fas fa-bus text-secondary"></i>',
-  '🚂': '<i class="fas fa-train text-secondary"></i>',
-  '⚡': '<i class="fas fa-bolt text-warning"></i>',
-  '☕': '<i class="fas fa-coffee text-brown"></i>',
-  '🍕': '<i class="fas fa-pizza-slice text-warning"></i>',
-  '🎵': '<i class="fas fa-music text-info"></i>',
-  '🎬': '<i class="fas fa-film text-secondary"></i>',
-  '📷': '<i class="fas fa-camera text-secondary"></i>',
-  '🎮': '<i class="fas fa-gamepad text-primary"></i>',
-  '⚽': '<i class="fas fa-futbol text-success"></i>',
-  '🏀': '<i class="fas fa-basketball-ball text-warning"></i>',
-  '⚾': '<i class="fas fa-baseball-ball text-danger"></i>',
-  '🎾': '<i class="fas fa-table-tennis text-success"></i>',
-  '🏃': '<i class="fas fa-running text-primary"></i>',
-  '🚴': '<i class="fas fa-biking text-primary"></i>',
-  '👍': '<i class="fas fa-thumbs-up text-success"></i>',
-  '👎': '<i class="fas fa-thumbs-down text-danger"></i>',
-  '👏': '<i class="fas fa-hands-clapping text-success"></i>',
-  '🙏': '<i class="fas fa-praying-hands text-info"></i>',
-  '👁️': '<i class="fas fa-eye text-info"></i>',
-  '👀': '<i class="fas fa-eye text-info"></i>',
-  '🧠': '<i class="fas fa-brain text-pink"></i>',
-  '💪': '<i class="fas fa-dumbbell text-primary"></i>',
-  '🌳': '<i class="fas fa-tree text-success"></i>',
-  '🌲': '<i class="fas fa-tree text-success"></i>',
-  '🌱': '<i class="fas fa-seedling text-success"></i>',
-  '🌸': '<i class="fas fa-spa text-pink"></i>',
-  '☀️': '<i class="fas fa-sun text-warning"></i>',
-  '🌙': '<i class="fas fa-moon text-info"></i>',
-  '⛅': '<i class="fas fa-cloud-sun text-info"></i>',
-  '☔': '<i class="fas fa-umbrella text-info"></i>',
-  '❄️': '<i class="fas fa-snowflake text-info"></i>',
-  '🌡️': '<i class="fas fa-thermometer-half text-danger"></i>',
-  '💧': '<i class="fas fa-tint text-info"></i>',
-  '🔴': '<i class="fas fa-circle text-danger"></i>',
-  '🟢': '<i class="fas fa-circle text-success"></i>',
-  '🔵': '<i class="fas fa-circle text-primary"></i>',
-  '🟡': '<i class="fas fa-circle text-warning"></i>',
-  '⚫': '<i class="fas fa-circle text-dark"></i>',
-  '⚪': '<i class="fas fa-circle text-secondary"></i>',
-  '▶️': '<i class="fas fa-play text-success"></i>',
-  '⏸️': '<i class="fas fa-pause text-warning"></i>',
-  '⏹️': '<i class="fas fa-stop text-danger"></i>',
-  '⏪': '<i class="fas fa-backward text-info"></i>',
-  '⏩': '<i class="fas fa-forward text-info"></i>',
-  '🔄': '<i class="fas fa-sync text-info"></i>',
-  '♻️': '<i class="fas fa-recycle text-success"></i>',
-  '➕': '<i class="fas fa-plus text-success"></i>',
-  '➖': '<i class="fas fa-minus text-danger"></i>',
-  '✖️': '<i class="fas fa-times text-danger"></i>',
-  '❓': '<i class="fas fa-question-circle text-info"></i>',
-  '❗': '<i class="fas fa-exclamation-circle text-danger"></i>',
-  '💤': '<i class="fas fa-bed text-info"></i>',
-  '🛏️': '<i class="fas fa-bed text-info"></i>',
-  '🚿': '<i class="fas fa-shower text-info"></i>',
-  '🚽': '<i class="fas fa-toilet text-secondary"></i>',
-  '🍴': '<i class="fas fa-utensils text-secondary"></i>',
-  '🥤': '<i class="fas fa-glass-whiskey text-info"></i>',
-  '🍺': '<i class="fas fa-beer text-warning"></i>',
-  '🍷': '<i class="fas fa-wine-glass-alt text-danger"></i>',
-  '🎂': '<i class="fas fa-birthday-cake text-warning"></i>',
-  '🎉': '<i class="fas fa-glass-cheers text-warning"></i>',
-  '🎊': '<i class="fas fa-glass-cheers text-warning"></i>',
-  '🎈': '<i class="fas fa-gift text-danger"></i>',
-  '📍': '<i class="fas fa-map-marker-alt text-danger"></i>',
-  '🗺️': '<i class="fas fa-map text-info"></i>',
-  '🧭': '<i class="fas fa-compass text-info"></i>',
-  '🚦': '<i class="fas fa-traffic-light text-warning"></i>',
-  '🚧': '<i class="fas fa-exclamation-triangle text-warning"></i>',
-  '⛔': '<i class="fas fa-ban text-danger"></i>',
-  '🚫': '<i class="fas fa-ban text-danger"></i>',
-  '🚭': '<i class="fas fa-smoking-ban text-danger"></i>',
-  '♿': '<i class="fas fa-wheelchair text-info"></i>',
-  '🚻': '<i class="fas fa-restroom text-info"></i>',
-  '🚹': '<i class="fas fa-male text-info"></i>',
-  '🚺': '<i class="fas fa-female text-info"></i>',
-  '🚼': '<i class="fas fa-baby text-info"></i>',
-  '📢': '<i class="fas fa-bullhorn text-warning"></i>',
-  '📣': '<i class="fas fa-megaphone text-warning"></i>',
-  '📡': '<i class="fas fa-satellite-dish text-secondary"></i>',
-  '📻': '<i class="fas fa-broadcast-tower text-secondary"></i>',
-  '📹': '<i class="fas fa-video text-danger"></i>',
-  '🎥': '<i class="fas fa-video text-danger"></i>',
-  '🎤': '<i class="fas fa-microphone text-secondary"></i>',
-  '🎧': '<i class="fas fa-headphones text-secondary"></i>',
-  '🎸': '<i class="fas fa-guitar text-warning"></i>',
-  '🥁': '<i class="fas fa-drum text-secondary"></i>',
-  '🎹': '<i class="fas fa-keyboard text-secondary"></i>',
-  '🎺': '<i class="fas fa-trumpet text-warning"></i>',
-  '🎻': '<i class="fas fa-violin text-warning"></i>',
-  '🎭': '<i class="fas fa-theater-masks text-warning"></i>',
-  '🎨': '<i class="fas fa-palette text-danger"></i>',
-  '🖼️': '<i class="fas fa-image text-info"></i>',
-  '🖌️': '<i class="fas fa-paint-brush text-danger"></i>',
-  '✂️': '<i class="fas fa-cut text-secondary"></i>',
-  '📏': '<i class="fas fa-ruler text-secondary"></i>',
-  '📐': '<i class="fas fa-ruler-combined text-secondary"></i>',
-  '🔬': '<i class="fas fa-microscope text-info"></i>',
-  '🔭': '<i class="fas fa-satellite text-info"></i>',
-  '💉': '<i class="fas fa-syringe text-danger"></i>',
-  '🩺': '<i class="fas fa-stethoscope text-info"></i>',
-  '🩹': '<i class="fas fa-band-aid text-warning"></i>',
-  '🧬': '<i class="fas fa-dna text-info"></i>',
-  '🧪': '<i class="fas fa-vial text-info"></i>',
-  '🧫': '<i class="fas fa-bacteria text-success"></i>',
-  '🧯': '<i class="fas fa-fire-extinguisher text-danger"></i>',
-  '🪜': '<i class="fas fa-ladder text-secondary"></i>',
-  '🧲': '<i class="fas fa-magnet text-danger"></i>',
-  '🔩': '<i class="fas fa-screwdriver text-secondary"></i>',
-  '⚖️': '<i class="fas fa-balance-scale text-secondary"></i>',
-  '🧮': '<i class="fas fa-calculator text-secondary"></i>',
-  '📌': '<i class="fas fa-thumbtack text-danger"></i>',
-  '📋': '<i class="fas fa-clipboard text-secondary"></i>',
-  '📄': '<i class="fas fa-file-alt text-secondary"></i>',
-  '📃': '<i class="fas fa-file text-secondary"></i>',
-  '📑': '<i class="fas fa-bookmark text-warning"></i>',
-  '🔖': '<i class="fas fa-bookmark text-warning"></i>',
-  '🏷️': '<i class="fas fa-tag text-info"></i>',
-  '💳': '<i class="fas fa-credit-card text-primary"></i>',
-  '🧾': '<i class="fas fa-receipt text-secondary"></i>',
-  '📊': '<i class="fas fa-chart-pie text-primary"></i>',
-  '📈': '<i class="fas fa-chart-area text-success"></i>',
-  '📉': '<i class="fas fa-chart-line text-danger"></i>',
-  '🗂️': '<i class="fas fa-folder-tree text-warning"></i>',
-  '🗄️': '<i class="fas fa-archive text-secondary"></i>',
-  '🗃️': '<i class="fas fa-box-archive text-secondary"></i>',
-  '📥': '<i class="fas fa-inbox text-info"></i>',
-  '📤': '<i class="fas fa-share text-info"></i>',
-  '📨': '<i class="fas fa-envelope-open-text text-info"></i>',
-  '📩': '<i class="fas fa-envelope text-info"></i>',
-  '📬': '<i class="fas fa-mailbox text-secondary"></i>',
-  '📭': '<i class="fas fa-mailbox text-secondary"></i>',
-  '🗳️': '<i class="fas fa-box-ballot text-primary"></i>',
-  '✉️': '<i class="fas fa-envelope text-info"></i>',
-  '📜': '<i class="fas fa-scroll text-warning"></i>',
-  '📰': '<i class="fas fa-newspaper text-secondary"></i>',
-  '🗞️': '<i class="fas fa-newspaper text-secondary"></i>',
-  '📖': '<i class="fas fa-book-open text-info"></i>',
-  '📕': '<i class="fas fa-book text-danger"></i>',
-  '📗': '<i class="fas fa-book text-success"></i>',
-  '📘': '<i class="fas fa-book text-info"></i>',
-  '📙': '<i class="fas fa-book text-warning"></i>',
-  '📓': '<i class="fas fa-book text-secondary"></i>',
-  '📒': '<i class="fas fa-book text-warning"></i>',
-  '📔': '<i class="fas fa-book text-secondary"></i>',
-  '🔏': '<i class="fas fa-lock text-secondary"></i>',
-  '🔐': '<i class="fas fa-lock text-warning"></i>',
-  '🔒': '<i class="fas fa-lock text-secondary"></i>',
-  '🔓': '<i class="fas fa-lock-open text-warning"></i>',
-  '🛡️': '<i class="fas fa-shield-alt text-primary"></i>',
-  '🗝️': '<i class="fas fa-key text-warning"></i>',
-  '🔨': '<i class="fas fa-gavel text-secondary"></i>',
-  '⛏️': '<i class="fas fa-hammer text-secondary"></i>',
-  '🪓': '<i class="fas fa-axe text-secondary"></i>',
-  '🧰': '<i class="fas fa-toolbox text-secondary"></i>',
-  '🧱': '<i class="fas fa-cube text-danger"></i>',
-  '🪨': '<i class="fas fa-mountain text-secondary"></i>',
-  '🪵': '<i class="fas fa-tree text-brown"></i>',
-  '🛢️': '<i class="fas fa-oil-can text-dark"></i>',
-  '⛽': '<i class="fas fa-gas-pump text-danger"></i>',
-  '🚨': '<i class="fas fa-siren text-danger"></i>',
-  '🚥': '<i class="fas fa-traffic-light text-warning"></i>',
-  '🚦': '<i class="fas fa-traffic-light text-warning"></i>',
-  '🛑': '<i class="fas fa-stop-sign text-danger"></i>',
-  '🚧': '<i class="fas fa-construction text-warning"></i>'
-};
-
-// Function to convert emojis to Font Awesome icons in HTML
-function convertEmojisToIcons(html) {
-  let convertedHtml = html;
-  
-  // Sort emojis by length (longer emojis first to avoid partial matches)
-  const sortedEmojis = Object.keys(emojiToFontAwesome).sort((a, b) => b.length - a.length);
-  
-  for (const emoji of sortedEmojis) {
-    const icon = emojiToFontAwesome[emoji];
-    // Use a global replace with proper escaping
-    const emojiRegex = new RegExp(emoji.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
-    convertedHtml = convertedHtml.replace(emojiRegex, icon);
-  }
-  
-  return convertedHtml;
-}
-
 // Cache management functions
 function cleanupCache() {
   // Remove expired entries
@@ -2566,14 +3323,24 @@ function cleanupCache() {
 }
 
 // Get cached render or generate new one
+function consoleEnabledForCache() {
+  try {
+    return getConsoleConfig().enabled;
+  } catch {
+    return false;
+  }
+}
+
 async function getCachedRender(filePath, urlPath) {
+  let fileMtime = null;
+  const consoleEnabled = consoleEnabledForCache();
   try {
     const stats = await fs.stat(filePath);
-    const mtime = stats.mtime.getTime();
+    const mtime = fileMtime = stats.mtime.getTime();
     const size = stats.size;
 
     // Create cache key from filepath + urlPath (urlPath is baked into rendered HTML for chat paths)
-    const cacheKey = `${filePath}::${urlPath}`;
+    const cacheKey = `${filePath}::${urlPath}::console=${consoleEnabled}`;
 
     // Check if we have a cached version
     const cached = renderCache.get(cacheKey);
@@ -2597,7 +3364,7 @@ async function getCachedRender(filePath, urlPath) {
     }
 
     // On memory-cache miss, check disk cache before doing a full render
-    const diskHtml = await readFromDiskCache(urlPath, mtime);
+    const diskHtml = await readFromDiskCache(urlPath, mtime, consoleEnabled);
     if (diskHtml) {
       debug(`[DISK CACHE HIT] ${urlPath}`);
       const hasDynamicContent = containsDynamicContent(diskHtml);
@@ -2608,7 +3375,7 @@ async function getCachedRender(filePath, urlPath) {
 
     // Render and cache the result
     debug(`[CACHE MISS] ${urlPath} - rendering...`);
-    const rendered = await renderMarkdownUncached(filePath, urlPath);
+    const rendered = await renderMarkdownUncached(filePath, urlPath, { deferBlocks: true, fileMtime });
     
     // Flag pages with dynamic content (task queries or dataview blocks) — these are
     // excluded from the disk cache because their content changes independently of
@@ -2628,7 +3395,7 @@ async function getCachedRender(filePath, urlPath) {
 
     // Persist to disk cache for non-dynamic files (survives server restarts)
     if (!hasDynamicContent) {
-      writeToDiskCache(urlPath, rendered, mtime).catch(err => {
+      writeToDiskCache(urlPath, rendered, mtime, consoleEnabled).catch(err => {
         debug('Disk cache write error:', err.message);
       });
     }
@@ -2642,7 +3409,7 @@ async function getCachedRender(filePath, urlPath) {
   } catch (error) {
     console.error(`Error in getCachedRender for ${filePath}:`, error);
     // Fall back to uncached rendering
-    return renderMarkdownUncached(filePath, urlPath);
+    return renderMarkdownUncached(filePath, urlPath, { deferBlocks: true, fileMtime });
   }
 }
 
@@ -2747,38 +3514,6 @@ function registerLinkRenderer() {
   });
 }
 
-// Generate table of contents from parsed headings (using marked-gfm-heading-id)
-function generateTableOfContents() {
-  // Get headings from the most recent marked.parse() call
-  const headings = getHeadingList();
-
-  // Filter to h2-h6 only (skip h1 which is usually the title)
-  const tocHeadings = headings.filter(h => h.level >= 2 && h.level <= 6);
-
-  if (tocHeadings.length === 0) return '';
-
-  // Generate TOC HTML for header
-  let tocHtml = '';
-  tocHtml += '<details class="toc-header">\n';
-  tocHtml += '<summary class="text-muted small" style="cursor: pointer; user-select: none;"><i class="fas fa-list me-1"></i>Table of Contents</summary>\n';
-  tocHtml += '<div class="toc-links mt-1">\n';
-  tocHtml += '<ul class="list-unstyled small mb-0">\n';
-
-  tocHeadings.forEach(heading => {
-    const indent = (heading.level - 2) * 15; // Start from h2, each level adds 15px
-    tocHtml += `<li style="margin-left: ${indent}px; margin-bottom: 0.15rem; line-height: 1.3;">`;
-    tocHtml += `<a href="#${heading.id}">`;
-    tocHtml += heading.text;
-    tocHtml += '</a></li>\n';
-  });
-
-  tocHtml += '</ul>\n';
-  tocHtml += '</div>\n';
-  tocHtml += '</details>\n';
-
-  return tocHtml;
-}
-
 // The replaceTagsWithEmojis function is now imported from tag-emoji-mappings.js
 
 // Convert markdown links [text](url) to HTML <a> tags in task display text
@@ -2812,7 +3547,7 @@ function renderProperties(properties) {
     <summary class="text-muted small" style="cursor: pointer; user-select: none;">
       <i class="fas fa-code me-1"></i>Properties (${propCount})
     </summary>
-    <pre class="mt-2 p-2 bg-light rounded small" style="max-height: 300px; overflow: auto;"><code>${escapedYaml}</code></pre>
+    <pre class="mt-2 p-2 rounded small" tabindex="0" style="max-height: 300px; overflow: auto;"><code>${escapedYaml}</code></pre>
   </details>`;
 }
 
@@ -2826,84 +3561,39 @@ class DataviewAPI {
     this._outputBuffer = []; // Accumulates rendered HTML
   }
 
-  // Cached version - reuses result for 5 minutes to avoid reading 13k+ files on every render
-  static _cachedFiles = null;
-  static _cachedFilesTime = 0;
-  static _cachedFilesPath = null;
-  static async getCachedAllFiles(vaultPath) {
-    const now = Date.now();
-    if (DataviewAPI._cachedFiles && DataviewAPI._cachedFilesPath === vaultPath && now - DataviewAPI._cachedFilesTime < 5 * 60 * 1000) {
-      return DataviewAPI._cachedFiles;
+  // One index per vault path. Reading all ~10k files takes seconds, so after
+  // the first build a stale index is served while it refreshes in the
+  // background (see src/vault-file-index.js).
+  static _fileIndexes = new Map();
+  static getCachedAllFiles(vaultPath) {
+    let index = DataviewAPI._fileIndexes.get(vaultPath);
+    if (!index) {
+      index = new VaultFileIndex(vaultPath, {
+        onError: (error) => console.error('Vault file index refresh failed:', error.message)
+      });
+      DataviewAPI._fileIndexes.set(vaultPath, index);
     }
-    const files = await DataviewAPI.getAllFiles(vaultPath);
-    DataviewAPI._cachedFiles = files;
-    DataviewAPI._cachedFilesTime = now;
-    DataviewAPI._cachedFilesPath = vaultPath;
-    return files;
-  }
-
-  // Get all files in the vault with their frontmatter (static method for initialization)
-  static async getAllFiles(vaultPath) {
-    const files = [];
-
-    async function walkDir(dir, relativePath = '') {
-      const entries = await fs.readdir(dir, { withFileTypes: true });
-
-      for (const entry of entries) {
-        // Skip hidden files and node_modules
-        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-
-        const fullPath = path.join(dir, entry.name);
-        const relPath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
-
-        if (entry.isDirectory()) {
-          await walkDir(fullPath, relPath);
-        } else if (entry.name.endsWith('.md')) {
-          try {
-            const content = await fs.readFile(fullPath, 'utf-8');
-            const { properties } = parseFrontmatter(content);
-
-            files.push({
-              ...(properties || {}),
-              path: relPath,
-              name: entry.name.replace('.md', ''),
-              folder: path.dirname(relPath),
-              frontmatter: properties || {},
-              file: {
-                path: relPath,
-                name: entry.name.replace('.md', ''),
-                folder: path.dirname(relPath)
-              }
-            });
-          } catch (error) {
-            // Silently skip files we can't read (error already logged in parseFrontmatter)
-            // This prevents flooding logs when scanning large vaults
-          }
-        }
-      }
-    }
-
-    await walkDir(vaultPath);
-    return files;
+    return index.get();
   }
 
   // Query pages by folder or tag (now synchronous since files are pre-loaded)
   pages(source) {
-    const allFiles = this.allFiles;
+    let files = this.allFiles;
 
     // Handle folder queries like "projects" or '"projects"'
     const folderMatch = source.match(/^["']?([^"']+)["']?$/);
     if (folderMatch) {
       const folder = folderMatch[1];
-      const filtered = allFiles.filter(file => {
+      files = files.filter(file => {
         return file.folder === folder || file.path.startsWith(folder + '/');
       });
-
-      return new DataviewArray(...filtered);
     }
 
-    // Default: return all files
-    return new DataviewArray(...allFiles);
+    return DataviewArray.from(files, file => this._withTasks(file));
+  }
+
+  _withTasks(record) {
+    return withLazyTasks(record, path.join(this.vaultPath, record.path), tasks => DataviewArray.from(tasks));
   }
 
   // Parse date string and return a date with duration methods
@@ -2991,30 +3681,7 @@ class DataviewAPI {
     const relPath = this.currentFilePath.replace(this.vaultPath + '/', '').replace(/^\//, '');
     const page = this.allFiles.find(f => f.path === relPath);
 
-    // Parse tasks from the current file
-    let tasks = [];
-    try {
-      const content = fsSync.readFileSync(this.currentFilePath, 'utf-8');
-      // Match tasks including those inside blockquotes (> prefix)
-      const taskRegex = /^(?:\s*>)*\s*- \[([x\s-])\]\s*(.+)$/gim;
-      let match;
-      while ((match = taskRegex.exec(content)) !== null) {
-        const isCompleted = match[1].toLowerCase() === 'x';
-        const isCancelled = match[1] === '-';
-        tasks.push({
-          text: match[2].trim(),
-          completed: isCompleted,
-          fullyCompleted: isCompleted,
-          cancelled: isCancelled,
-          status: isCompleted ? 'done' : (isCancelled ? 'cancelled' : 'open')
-        });
-      }
-    } catch (e) {
-      debug('[DataviewAPI.current] Error reading file:', this.currentFilePath, e.message);
-    }
-
-    // Create a DataviewArray for tasks with .where() method
-    const taskArray = new DataviewArray(...tasks);
+    const taskArray = DataviewArray.from(readTasks(this.currentFilePath));
 
     const fileObj = {
       path: relPath,
@@ -3044,7 +3711,7 @@ class DataviewAPI {
     );
 
     if (page) {
-      return { ...page, ...page.frontmatter, file: page.file };
+      return { ...page, ...page.frontmatter, file: this._withTasks(page).file };
     }
     return null;
   }
@@ -3218,7 +3885,7 @@ class DataviewAPI {
       // Execute the script in a sandbox with dv, input, and moment available
       const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
       const scriptFn = new AsyncFunction('dv', 'input', 'moment', scriptContent);
-      await scriptFn(viewDv, input, moment);
+      await scriptFn(viewDv, input, getVaultScriptMoment(getConfiguredTimezone()));
 
       // Get the output from the view
       const output = viewDv.getOutput();
@@ -3362,7 +4029,7 @@ async function executeDataviewJS(code, vaultPath, currentFilePath, allFiles) {
     // Create async function and execute (moment provided for Obsidian compatibility)
     const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
     const fn = new AsyncFunction('dv', 'console', 'moment', code);
-    await fn(dv, context.console, moment);
+    await fn(dv, context.console, getVaultScriptMoment(getConfiguredTimezone()));
 
     // Return both manual capture and buffer output
     const bufferOutput = dv.getOutput();
@@ -3371,6 +4038,18 @@ async function executeDataviewJS(code, vaultPath, currentFilePath, allFiles) {
     debug('DataviewJS execution error:', error);
     return `<div class="alert alert-danger"><strong>DataviewJS Error:</strong> ${error.message}</div>`;
   }
+}
+
+// Replace dataview and dataviewjs blocks with placeholders the page loads
+// from /_block. Uses the same patterns as processDataviewDQLBlocks and
+// processDataviewJSBlocks, and registers each block's full markdown so
+// /_block can render it through renderMarkdownUncached.
+function deferDataviewBlocks(content, filePath, urlPath, mtime) {
+  const defer = (fullMatch) =>
+    deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'markdown', fullMatch, mtime));
+  return content
+    .replace(/```dataview\n[\s\S]*?```/g, defer)
+    .replace(/```dataviewjs\s*[\s\S]*?```/g, defer);
 }
 
 // Process dataviewjs code blocks in markdown content
@@ -3403,13 +4082,13 @@ async function processDataviewJSBlocks(content, vaultPath, currentFilePath, allF
       const html = await executeDataviewJS(code, vaultPath, currentFilePath, allFiles);
 
       // Replace the code block with the rendered HTML
-      processedContent = processedContent.replace(fullMatch, html);
+      processedContent = processedContent.replace(fullMatch, () => markDynamic(html));
     } catch (error) {
       debug('Error executing dataviewjs block:', error);
       const errorHtml = `<div class="alert alert-danger" role="alert">
         <strong>Dataview Error:</strong> ${error.message}
       </div>`;
-      processedContent = processedContent.replace(fullMatch, errorHtml);
+      processedContent = processedContent.replace(fullMatch, () => markDynamic(errorHtml));
     }
   }
 
@@ -3439,13 +4118,13 @@ async function processDataviewDQLBlocks(content, vaultPath, currentFilePath, pro
 
     try {
       const html = await executeDQLQuery(code, vaultPath, currentFilePath, currentProperties, allFiles);
-      processedContent = processedContent.replace(fullMatch, html);
+      processedContent = processedContent.replace(fullMatch, () => markDynamic(html));
     } catch (error) {
       debug('Error executing dataview DQL block:', error);
       const errorHtml = `<div class="alert alert-danger" role="alert">
         <strong>Dataview DQL Error:</strong> ${error.message}
       </div>`;
-      processedContent = processedContent.replace(fullMatch, errorHtml);
+      processedContent = processedContent.replace(fullMatch, () => markDynamic(errorHtml));
     }
   }
 
@@ -3663,40 +4342,29 @@ async function executeDQLTable(lines, vaultPath, currentFilePath, properties, al
 // Process inline dataview expressions ($= syntax and =this.property syntax)
 async function processInlineDataview(content, properties, vaultPath, currentFilePath, allFiles) {
   // First, handle simple =this.property syntax (Obsidian Dataview style)
-  // Match =this.property where property is alphanumeric/underscore
+  // Match =this.property where property segments are alphanumeric/underscore
   // Must not be inside backticks or code blocks
-  const thisPropertyRegex = /=this\.([a-zA-Z_][a-zA-Z0-9_]*)/g;
+  const thisPropertyRegex = /=this\.([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)/g;
 
   let thisMatch;
   const thisMatches = [];
   while ((thisMatch = thisPropertyRegex.exec(content)) !== null) {
     thisMatches.push({
       fullMatch: thisMatch[0],
-      propName: thisMatch[1],
+      propPath: thisMatch[1],
       index: thisMatch.index
     });
   }
 
   // Process =this.property matches in reverse to maintain indices
   for (let i = thisMatches.length - 1; i >= 0; i--) {
-    const { fullMatch, propName, index } = thisMatches[i];
-    const value = properties?.[propName];
+    const { fullMatch, propPath, index } = thisMatches[i];
+    const value = resolveDataviewPath(properties, propPath);
+    const displayValue = formatInlineDataviewValue(value, '');
 
-    if (value !== undefined) {
-      // Format the value appropriately
-      let displayValue;
-      if (Array.isArray(value)) {
-        displayValue = value.join(', ');
-      } else if (value instanceof Date) {
-        displayValue = value.toISOString().split('T')[0];
-      } else {
-        displayValue = String(value);
-      }
-
-      content = content.substring(0, index) +
-                displayValue +
-                content.substring(index + fullMatch.length);
-    }
+    content = content.substring(0, index) +
+              displayValue +
+              content.substring(index + fullMatch.length);
   }
 
   // Then handle $= expressions inside backticks: `$= expression`
@@ -3721,8 +4389,7 @@ async function processInlineDataview(content, properties, vaultPath, currentFile
 
       // Handle this.property syntax
       if (expression.startsWith('this.')) {
-        const propName = expression.substring(5);
-        result = properties?.[propName];
+        result = formatInlineDataviewValue(resolveDataviewPath(properties, expression.substring(5)), '');
       } else if (expression.includes('dv.')) {
         // Execute dv expressions (dv.pages, dv.current, etc.) using DataviewAPI
         if (!allFiles) allFiles = await DataviewAPI.getCachedAllFiles(vaultPath);
@@ -3730,6 +4397,8 @@ async function processInlineDataview(content, properties, vaultPath, currentFile
         // Inline expressions are synchronous, so we can just evaluate directly
         const fn = new Function('dv', `return ${expression}`);
         result = fn(dv);
+        // Marked so pages whose only query is inline still get a short cache TTL
+        if (result !== undefined) result = markDynamic(String(result));
       } else {
         result = fullMatch; // Keep original if we can't process
       }
@@ -3776,7 +4445,31 @@ class LRUMap {
 const taskQueryCache = new LRUMap(200);
 const TASK_QUERY_CACHE_TTL = 30000; // 30 seconds
 
+// Postpone (⏩) button shown at the end of an open task that has a scheduled
+// and/or due date, like Obsidian Tasks. Clicks are handled by event delegation
+// in the markdown page script and POST to /task/postpone.
+function postponeButtonHtml(filePath, lineNumber) {
+  return ` <button type="button" class="task-postpone" data-file="${filePath}" data-line="${lineNumber}" title="Postpone task" aria-label="Postpone task"><i class="fas fa-forward"></i></button>`;
+}
+
+// Postpone button for a task from executeTasksQuery, or '' if it can't be postponed
+function taskPostponeButton(task) {
+  if (task.isDone || task.isCancelled) return '';
+  if (!task.scheduledDate && !task.dueDate) return '';
+  if (!task.filePath || !task.lineNumber) return '';
+  return postponeButtonHtml(task.filePath, task.lineNumber);
+}
+
 // Execute Obsidian Tasks query and return matching tasks
+// Obsidian Tasks priority markers, keyed on the priority name: the numeric
+// score can't tell "lowest" (0) from no priority at all.
+const PRIORITY_MARKERS = { highest: '🔺', high: '⏫', medium: '🔼', low: '🔽', lowest: '⏬' };
+
+function priorityMarker(task) {
+  const marker = PRIORITY_MARKERS[task.priorityText];
+  return marker ? `${marker} ` : '';
+}
+
 async function executeTasksQuery(query, queryContext = {}) {
   const db = getReadOnlyDatabase();
 
@@ -3921,8 +4614,11 @@ async function executeTasksQuery(query, queryContext = {}) {
     const doneDate = row.completed_at ? new Date(row.completed_at) : null;
     const createdDate = metadata.created_date ? new Date(metadata.created_date + 'T00:00:00') : null;
 
-    // Get file path from metadata (strip 'vault/' prefix if present for consistent matching)
-    const filePath = metadata.file_path ? metadata.file_path.replace(/^vault\//, '') : null;
+    // Get vault-relative file path from metadata
+    const vaultPrefix = `${getVaultPath()}/`;
+    const filePath = metadata.file_path
+      ? (metadata.file_path.startsWith(vaultPrefix) ? metadata.file_path.slice(vaultPrefix.length) : metadata.file_path)
+      : null;
     const lineNumber = metadata.line_number || null;
 
     return {
@@ -3968,6 +4664,19 @@ async function executeTasksQuery(query, queryContext = {}) {
     filtered = filtered.filter(task => runTasksFilterFunction(task, filterCode, queryContext, debug));
   }
 
+  // Queries scoped to routines (e.g. a routine's own checklist) keep their individual steps
+  if (isCollapseRoutinesEnabled()) {
+    const routineInfo = getRoutineInfoMapForDate(db, todayStr);
+    const queryTargetsRoutines = filters.some(filter => {
+      if (!filter.startsWith('path includes ')) return false;
+      const pathPattern = filter.replace('path includes ', '').trim();
+      return [...routineInfo.keys()].some(filePath => filePath.includes(pathPattern));
+    });
+    if (!queryTargetsRoutines && filtered.some(t => isRoutinePath(t.filePath, routineInfo))) {
+      filtered = collapseRoutineTasks(filtered, routineInfo, currentHHMM(tz));
+    }
+  }
+
   // Sort - apply directives in order (first = primary, last = least significant)
   sortTasks(filtered, sortDirectives, debug);
 
@@ -3976,7 +4685,7 @@ async function executeTasksQuery(query, queryContext = {}) {
     const grouped = new Map();
     for (const task of filtered) {
       const date = task.happens;
-      const key = date ? date.toISOString().split('T')[0] : 'No date';
+      const key = date ? formatDate(date) : 'No date';
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(task);
     }
@@ -3995,7 +4704,7 @@ async function executeTasksQuery(query, queryContext = {}) {
     const grouped = new Map();
     for (const task of filtered) {
       const key = task.createdDate
-        ? `${task.createdDate.getFullYear()}-${String(task.createdDate.getMonth() + 1).padStart(2, '0')}-${String(task.createdDate.getDate()).padStart(2, '0')}`
+        ? formatDate(task.createdDate)
         : 'No date';
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(task);
@@ -4103,26 +4812,30 @@ async function processTasksCodeBlocks(content, skipBlockquotes = false) {
 
         replacement += `<h4>${dateHeader}</h4>\n<ul>\n`;
         for (const task of tasks) {
+          if (task.type === 'routine') {
+            replacement += renderRoutineSummaryItem(task);
+            continue;
+          }
           const checkbox = task.isDone ? 'checked' : '';
           const taskClass = task.isCancelled ? 'task-cancelled' : (task.isDone ? 'task-done' : '');
-          const priorityIcon = task.priority === 3 ? '🔺 ' : task.priority === 2 ? '🔼 ' : task.priority === 1 ? '⏫ ' : '';
+          const priorityIcon = priorityMarker(task);
           // Strip blockquote markers from task text (tasks inside callouts have "> - [ ] text")
           let displayText = renderMarkdownLinks(replaceTagsWithEmojis(task.text.replace(/^>\s*-\s*\[([ xX-])\]\s*/, '')));
           // Add completion date if task is done
           if (task.isDone && task.doneDate) {
-            const dateStr = task.doneDate.toISOString().split('T')[0];
+            const dateStr = formatDate(task.doneDate);
             displayText += ` ✅ ${dateStr}`;
           }
           // Add cancelled indicator if task is cancelled
           if (task.isCancelled) {
-            displayText += ` <span class="text-muted">(cancelled)</span>`;
+            displayText += ` <span class="text-muted task-cancelled-suffix">(cancelled)</span>`;
           }
 
           // Use task.id directly for the link (tasks come from tasks table)
           const taskLink = task.id ? `/task/${task.id}` : '';
 
           replacement += `<li data-task-id="${task.id || ''}" class="${taskClass}">`;
-          replacement += `<input type="checkbox" ${checkbox} class="task-checkbox" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
+          replacement += `<input type="checkbox" ${checkbox}${task.isCancelled ? ` ${CANCELLED_CHECKBOX_ATTRS}` : ''} class="task-checkbox${task.isCancelled ? ' task-cancelled' : ''}" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
           if (taskLink) {
             replacement += `<a href="${taskLink}" style="text-decoration: none; color: inherit;" onmouseover="this.style.textDecoration='underline'" onmouseout="this.style.textDecoration='none'">${priorityIcon}${displayText}</a>`;
           } else {
@@ -4139,23 +4852,23 @@ async function processTasksCodeBlocks(content, skipBlockquotes = false) {
         for (const task of result.tasks) {
           const checkbox = task.isDone ? 'checked' : '';
           const taskClass = task.isCancelled ? 'task-cancelled' : (task.isDone ? 'task-done' : '');
-          const priorityIcon = task.priority === 4 ? '🔺 ' : task.priority === 3 ? '⏫ ' : task.priority === 2 ? '🔼 ' : task.priority === 1 ? '🔽 ' : '';
+          const priorityIcon = priorityMarker(task);
           let displayText = renderMarkdownLinks(replaceTagsWithEmojis(task.text));
           // Add completion date if task is done
           if (task.isDone && task.doneDate) {
-            const dateStr = task.doneDate.toISOString().split('T')[0];
+            const dateStr = formatDate(task.doneDate);
             displayText += ` ✅ ${dateStr}`;
           }
           // Add cancelled indicator if task is cancelled
           if (task.isCancelled) {
-            displayText += ` <span class="text-muted">(cancelled)</span>`;
+            displayText += ` <span class="text-muted task-cancelled-suffix">(cancelled)</span>`;
           }
 
           // Use task.id directly for the link
           const taskLink = task.id ? `/task/${task.id}` : '';
 
           replacement += `<li data-task-id="${task.id || ''}" class="${taskClass}">`;
-          replacement += `<input type="checkbox" ${checkbox} class="task-checkbox" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
+          replacement += `<input type="checkbox" ${checkbox}${task.isCancelled ? ` ${CANCELLED_CHECKBOX_ATTRS}` : ''} class="task-checkbox${task.isCancelled ? ' task-cancelled' : ''}" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
           if (taskLink) {
             replacement += `<a href="${taskLink}" style="text-decoration: none; color: inherit;" onmouseover="this.style.textDecoration='underline'" onmouseout="this.style.textDecoration='none'">${priorityIcon}${displayText}</a>`;
           } else {
@@ -4178,9 +4891,123 @@ async function processTasksCodeBlocks(content, skipBlockquotes = false) {
 }
 
 
+// Inner HTML of a ```tasks block's result list (without the wrapper div)
+function renderRoutineSummaryItem(task) {
+  const remaining = task.remainingSteps
+    ? ` <span class="text-muted">(${task.remainingSteps} remaining)</span>`
+    : '';
+  return `<li class="routine-summary"><a href="/${escapeHtmlEntities(encodeURI(task.filePath))}">${escapeHtmlEntities(task.text)}</a>${remaining}</li>\n`;
+}
+
+// One task in a ```tasks block's result list.
+//
+// An embed gets the same checkbox, priority and text, but none of what only
+// the page's own script can use: the ids, the file and line, the link to the
+// task page and the postpone button. Those were most of each item's bytes,
+// and the TRMNL display's polling refuses a page over 100 KB, which a day
+// with a long "Completed Today" list was enough to pass.
+function renderQueryTaskItem(task, { embed = false } = {}) {
+  if (task.type === 'routine') return renderRoutineSummaryItem(task);
+
+  const checkbox = task.isDone ? 'checked' : '';
+  const taskClass = task.isCancelled ? 'task-cancelled' : (task.isDone ? 'task-done' : '');
+  const priorityIcon = priorityMarker(task);
+  // Strip blockquote markers from task text (tasks inside callouts have "> - [ ] text")
+  let displayText = renderMarkdownLinks(replaceTagsWithEmojis(task.text.replace(/^>\s*-\s*\[([ xX-])\]\s*/, '')));
+  if (task.isDone && task.doneDate) {
+    const dateStr = formatDate(task.doneDate);
+    displayText += ` ✅ ${dateStr}`;
+  }
+  // Add cancelled indicator if task is cancelled
+  if (task.isCancelled) {
+    displayText += ` <span class="text-muted task-cancelled-suffix">(cancelled)</span>`;
+  }
+
+  if (embed) {
+    const classAttr = taskClass ? ` class="${taskClass}"` : '';
+    return `<li${classAttr}><input type="checkbox" ${checkbox} class="task-checkbox"> ${priorityIcon}${displayText}</li>\n`;
+  }
+
+  const taskLink = task.id ? `/task/${task.id}` : '';
+  let html = `<li data-task-id="${task.id || ''}" class="${taskClass}">`;
+  html += `<input type="checkbox" ${checkbox}${task.isCancelled ? ` ${CANCELLED_CHECKBOX_ATTRS}` : ''} class="task-checkbox${task.isCancelled ? ' task-cancelled' : ''}" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
+  if (taskLink) {
+    html += `<a href="${taskLink}" style="text-decoration: none; color: inherit;">${priorityIcon}${displayText}</a>`;
+  } else {
+    html += `${priorityIcon}${displayText}`;
+  }
+  html += taskPostponeButton(task);
+  html += `</li>\n`;
+  return html;
+}
+
+function renderTasksQueryListHtml(queryResult, { embed = false } = {}) {
+  let tasksHtml = '';
+  if (queryResult.grouped) {
+    for (const [groupKey, tasks] of queryResult.grouped) {
+      if (tasks.length === 0) continue;
+
+      // Format header
+      let dateHeader = groupKey;
+      if (queryResult.groupType !== 'custom' && groupKey !== 'No date') {
+        const d = new Date(groupKey + 'T00:00:00');
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const tomorrow = new Date(today);
+        tomorrow.setDate(tomorrow.getDate() + 1);
+
+        if (!isNaN(d.getTime())) {
+          if (d.toDateString() === today.toDateString()) {
+            dateHeader = 'Today';
+          } else if (d.toDateString() === tomorrow.toDateString()) {
+            dateHeader = 'Tomorrow';
+          } else {
+            dateHeader = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+          }
+        }
+      }
+
+      tasksHtml += `<h4>${dateHeader}</h4>\n<ul>\n`;
+      for (const task of tasks) {
+        tasksHtml += renderQueryTaskItem(task, { embed });
+      }
+      tasksHtml += '</ul>\n';
+    }
+  } else {
+    if (queryResult.tasks.length > 0) {
+      tasksHtml += '<ul>\n';
+      for (const task of queryResult.tasks) {
+        tasksHtml += renderQueryTaskItem(task, { embed });
+      }
+      tasksHtml += '</ul>\n';
+    } else {
+      tasksHtml += '<p class="text-muted">No matching tasks</p>\n';
+    }
+  }
+  return tasksHtml;
+}
+
+// The source of a rendered code block, from marked's escaped <code> text
+function decodeCodeText(text) {
+  return text.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&#x27;/g, "'");
+}
+
+async function renderTasksQueryResult(query, urlPath, { embed = false } = {}) {
+  const queryResult = await executeTasksQuery(query, buildTasksQueryContext(urlPath));
+  // Query results are inserted after the page-wide emoji conversion has run.
+  return `<div class="tasks-query-result">\n${convertEmojisToIcons(renderTasksQueryListHtml(queryResult, { embed }))}</div>`;
+}
+
 // Uncached Markdown rendering (original implementation)
+// Options:
+//   embed        - minimal HTML for embedding; no postpone buttons
+//   deferBlocks  - leave placeholders for query blocks; the page loads them from /_block
+//   bodyMarkdown - render this markdown instead of the file's body (the file still
+//                  supplies frontmatter); used to render a single deferred block
+//   bodyOnly     - return the rendered content HTML without the page around it
 async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   debug('renderMarkdown called for:', urlPath);
+  const fileMtime = options.fileMtime ?? null;
   let content = await fs.readFile(filePath, 'utf-8');
 
   // IMPORTANT: Save the original content BEFORE any modifications
@@ -4189,7 +5016,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
 
   // Parse YAML frontmatter
   const { properties, contentWithoutFrontmatter } = parseFrontmatter(content);
-  content = contentWithoutFrontmatter;
+  content = options.bodyMarkdown ?? contentWithoutFrontmatter;
 
   // Calculate frontmatter offset for accurate line numbers
   const frontmatterOffset = originalContent.length - contentWithoutFrontmatter.length > 0
@@ -4207,6 +5034,9 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   // Updated regex to also match tasks inside blockquotes (lines starting with >) and cancelled tasks
   const taskRegex = /^((?:\s*>)*\s*)- \[[ x-]\] (.+)$/i;
   const contentLines = content.split('\n'); // content is WITHOUT frontmatter
+  // Embeds have no page script, so a postpone button there would do nothing
+  const showPostpone = !options.embed;
+  const postponableLines = new Set(); // original file line numbers
 
   for (let i = 0; i < contentLines.length; i++) {
     const line = contentLines[i];
@@ -4217,6 +5047,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
       const isChecked = line.includes('[x]') || line.includes('[X]');
       const isCancelled = line.includes('[-]');
       const taskText = match[2];
+      if (showPostpone && isPostponable(line)) postponableLines.add(lineNumber);
 
       // Add metadata as a suffix that marked.js will preserve
       // Convert cancelled tasks to unchecked for markdown parser, but preserve cancelled state in metadata
@@ -4232,9 +5063,13 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   // processing below for <pre><code class="language-tasks"> blocks.
 
   // Process dataview code blocks before rendering (only scan vault if needed)
-  const vaultPath = path.join(process.cwd(), 'vault');
-  const hasDataview = content.includes('```dataview') || content.includes('```dataviewjs') || content.includes('=this.');
-  if (hasDataview) {
+  const vaultPath = VAULT_PATH;
+  const hasDataview = content.includes('```dataview') || content.includes('```dataviewjs') || content.includes('=this.') || content.includes('$=');
+  if (hasDataview && options.deferBlocks) {
+    content = deferDataviewBlocks(content, filePath, urlPath, fileMtime);
+    // Inline expressions stay inline; they fetch the file index only if they use dv
+    content = await processInlineDataview(content, properties, vaultPath, filePath);
+  } else if (hasDataview) {
     const allFiles = await DataviewAPI.getCachedAllFiles(vaultPath);
     content = await processDataviewDQLBlocks(content, vaultPath, filePath, properties, allFiles);
     content = await processDataviewJSBlocks(content, vaultPath, filePath, allFiles);
@@ -4243,6 +5078,13 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
     content = await processInlineDataview(content, properties, vaultPath, filePath, allFiles);
   }
 
+  // Role-agent sections (in daily plans; older diaries) render as cards (plugins/roles/web-cards.js)
+  content = roleBlocksToCards(content);
+
+  // A daily plan's Completed Today list folds into one line with its count,
+  // except on an embed: the TRMNL display can't open a fold
+  if (!options.embed) content = collapseCompletedToday(content);
+
   // Don't process collapsible sections here - we'll do it after markdown rendering
 
   const lines = content.split('\n');
@@ -4250,7 +5092,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   // Extract title from first H1 if it exists
   let pageTitle = path.basename(urlPath, '.md');
   let contentToRender = content;
-  const titleMatch = content.match(/^# (.+)$/m);
+  const titleMatch = options.bodyOnly ? null : content.match(/^# (.+)$/m);
   if (titleMatch) {
     pageTitle = titleMatch[1];
     // Remove the title from content so it's not duplicated
@@ -4292,7 +5134,9 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
   let htmlContent = marked.parse(contentToRender, { breaks: true });
 
   // Generate TOC from the parsed headings (must be called after marked.parse)
-  const toc = generateTableOfContents();
+  const headings = getHeadingList();
+  const toc = generateTableOfContentsHtml(headings);
+  htmlContent = renderTableOfContentsCodeBlocks(htmlContent, headings);
 
   // Convert emojis to Font Awesome icons
   htmlContent = convertEmojisToIcons(htmlContent);
@@ -4318,7 +5162,7 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
         type: match[1],
         modifier: match[2],
         title: match[3],
-        query: match[4],
+        query: decodeCodeText(match[4]),
         additionalContent: match[5]
       });
     }
@@ -4327,93 +5171,10 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
     for (const { fullMatch, type, modifier, title, query, additionalContent } of matches) {
       debug(`Processing Obsidian callout with tasks query`);
 
-      // Execute the tasks query
-      const queryResult = await executeTasksQuery(query, buildTasksQueryContext(urlPath));
-
-      // Build the tasks HTML
-      let tasksHtml = '';
-      if (queryResult.grouped) {
-        for (const [groupKey, tasks] of queryResult.grouped) {
-          if (tasks.length === 0) continue;
-
-          // Format header
-          let dateHeader = groupKey;
-          if (queryResult.groupType !== 'custom' && groupKey !== 'No date') {
-            const d = new Date(groupKey + 'T00:00:00');
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
-            const tomorrow = new Date(today);
-            tomorrow.setDate(tomorrow.getDate() + 1);
-
-            if (!isNaN(d.getTime())) {
-              if (d.toDateString() === today.toDateString()) {
-                dateHeader = 'Today';
-              } else if (d.toDateString() === tomorrow.toDateString()) {
-                dateHeader = 'Tomorrow';
-              } else {
-                dateHeader = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-              }
-            }
-          }
-
-          tasksHtml += `<h4>${dateHeader}</h4>\n<ul>\n`;
-          for (const task of tasks) {
-            const checkbox = task.isDone ? 'checked' : '';
-            const taskClass = task.isCancelled ? 'task-cancelled' : (task.isDone ? 'task-done' : '');
-            const priorityIcon = task.priority === 3 ? '🔺 ' : task.priority === 2 ? '🔼 ' : task.priority === 1 ? '⏫ ' : '';
-            // Strip blockquote markers from task text (tasks inside callouts have "> - [ ] text")
-            let displayText = renderMarkdownLinks(replaceTagsWithEmojis(task.text.replace(/^>\s*-\s*\[([ xX-])\]\s*/, '')));
-            if (task.isDone && task.doneDate) {
-              const dateStr = task.doneDate.toISOString().split('T')[0];
-              displayText += ` ✅ ${dateStr}`;
-            }
-            // Add cancelled indicator if task is cancelled
-            if (task.isCancelled) {
-              displayText += ` <span class="text-muted">(cancelled)</span>`;
-            }
-            const taskLink = task.id ? `/task/${task.id}` : '';
-            tasksHtml += `<li data-task-id="${task.id || ''}" class="${taskClass}">`;
-            tasksHtml += `<input type="checkbox" ${checkbox} class="task-checkbox" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
-            if (taskLink) {
-              tasksHtml += `<a href="${taskLink}" style="text-decoration: none; color: inherit;">${priorityIcon}${displayText}</a>`;
-            } else {
-              tasksHtml += `${priorityIcon}${displayText}`;
-            }
-            tasksHtml += `</li>\n`;
-          }
-          tasksHtml += '</ul>\n';
-        }
-      } else {
-        if (queryResult.tasks.length > 0) {
-          tasksHtml += '<ul>\n';
-          for (const task of queryResult.tasks) {
-            const checkbox = task.isDone ? 'checked' : '';
-            const taskClass = task.isCancelled ? 'task-cancelled' : (task.isDone ? 'task-done' : '');
-            const priorityIcon = task.priority === 4 ? '🔺 ' : task.priority === 3 ? '⏫ ' : task.priority === 2 ? '🔼 ' : task.priority === 1 ? '🔽 ' : '';
-            let displayText = renderMarkdownLinks(replaceTagsWithEmojis(task.text));
-            if (task.isDone && task.doneDate) {
-              const dateStr = task.doneDate.toISOString().split('T')[0];
-              displayText += ` ✅ ${dateStr}`;
-            }
-            // Add cancelled indicator if task is cancelled
-            if (task.isCancelled) {
-              displayText += ` <span class="text-muted">(cancelled)</span>`;
-            }
-            const taskLink = task.id ? `/task/${task.id}` : '';
-            tasksHtml += `<li data-task-id="${task.id || ''}" class="${taskClass}">`;
-            tasksHtml += `<input type="checkbox" ${checkbox} class="task-checkbox" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
-            if (taskLink) {
-              tasksHtml += `<a href="${taskLink}" style="text-decoration: none; color: inherit;">${priorityIcon}${displayText}</a>`;
-            } else {
-              tasksHtml += `${priorityIcon}${displayText}`;
-            }
-            tasksHtml += `</li>\n`;
-          }
-          tasksHtml += '</ul>\n';
-        } else {
-          tasksHtml += '<p class="text-muted">No matching tasks</p>\n';
-        }
-      }
+      // Execute the tasks query, or leave a placeholder the browser fills in
+      const tasksResultHtml = options.deferBlocks
+        ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime), { countsTasks: true })
+        : await renderTasksQueryResult(query, urlPath, { embed: options.embed });
 
       // Build the callout HTML
       const calloutType = type.toLowerCase();
@@ -4421,12 +5182,13 @@ async function renderMarkdownUncached(filePath, urlPath, options = {}) {
       const openAttr = isCollapsed ? '' : ' open';
       const calloutTitle = title.trim() || calloutType.charAt(0).toUpperCase() + calloutType.slice(1);
 
+      // A folded list says how many tasks it hides
+      const countAttr = taskCountAttr({ collapsed: isCollapsed, deferred: options.deferBlocks, resultHtml: tasksResultHtml });
+
       const replacement = `<details${openAttr} class="task-section callout-${calloutType}">
-<summary>${calloutTitle}</summary>
+<summary${countAttr}>${calloutTitle}</summary>
 <div class="section-content">
-<div class="tasks-query-result">
-${tasksHtml}
-</div>
+${tasksResultHtml}
 ${additionalContent.trim()}
 </div>
 </details>`;
@@ -4467,97 +5229,14 @@ ${cleanContent}
     while ((match = tasksCodeBlockRegex.exec(htmlContent)) !== null) {
       matches.push({
         fullMatch: match[0],
-        query: match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&#x27;/g, "'")
+        query: decodeCodeText(match[1])
       });
     }
 
     for (const { fullMatch, query } of matches) {
-      const queryResult = await executeTasksQuery(query, buildTasksQueryContext(urlPath));
-
-      let replacement = '<div class="tasks-query-result">\n';
-
-      if (queryResult.grouped) {
-        for (const [groupKey, tasks] of queryResult.grouped) {
-          if (tasks.length === 0) continue;
-
-          let dateHeader = groupKey;
-          if (queryResult.groupType !== 'custom' && groupKey !== 'No date') {
-            const d = new Date(groupKey + 'T00:00:00');
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
-            const tomorrow = new Date(today);
-            tomorrow.setDate(tomorrow.getDate() + 1);
-
-            if (!isNaN(d.getTime())) {
-              if (d.toDateString() === today.toDateString()) {
-                dateHeader = 'Today';
-              } else if (d.toDateString() === tomorrow.toDateString()) {
-                dateHeader = 'Tomorrow';
-              } else {
-                dateHeader = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-              }
-            }
-          }
-
-          replacement += `<h4>${dateHeader}</h4>\n<ul>\n`;
-          for (const task of tasks) {
-            const checkbox = task.isDone ? 'checked' : '';
-            const taskClass = task.isCancelled ? 'task-cancelled' : (task.isDone ? 'task-done' : '');
-            const priorityIcon = task.priority === 3 ? '🔺 ' : task.priority === 2 ? '🔼 ' : task.priority === 1 ? '⏫ ' : '';
-            let displayText = renderMarkdownLinks(replaceTagsWithEmojis(task.text.replace(/^>\s*-\s*\[([ xX-])\]\s*/, '')));
-            if (task.isDone && task.doneDate) {
-              const dateStr = task.doneDate.toISOString().split('T')[0];
-              displayText += ` ✅ ${dateStr}`;
-            }
-            if (task.isCancelled) {
-              displayText += ` <span class="text-muted">(cancelled)</span>`;
-            }
-
-            const taskLink = task.id ? `/task/${task.id}` : '';
-            replacement += `<li data-task-id="${task.id || ''}" class="${taskClass}">`;
-            replacement += `<input type="checkbox" ${checkbox} class="task-checkbox" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
-            if (taskLink) {
-              replacement += `<a href="${taskLink}" style="text-decoration: none; color: inherit;">${priorityIcon}${displayText}</a>`;
-            } else {
-              replacement += `${priorityIcon}${displayText}`;
-            }
-            replacement += `</li>\n`;
-          }
-          replacement += '</ul>\n';
-        }
-      } else {
-        if (queryResult.tasks.length > 0) {
-          replacement += '<ul>\n';
-          for (const task of queryResult.tasks) {
-            const checkbox = task.isDone ? 'checked' : '';
-            const taskClass = task.isCancelled ? 'task-cancelled' : (task.isDone ? 'task-done' : '');
-            const priorityIcon = task.priority === 4 ? '🔺 ' : task.priority === 3 ? '⏫ ' : task.priority === 2 ? '🔼 ' : task.priority === 1 ? '🔽 ' : '';
-            let displayText = renderMarkdownLinks(replaceTagsWithEmojis(task.text));
-            if (task.isDone && task.doneDate) {
-              const dateStr = task.doneDate.toISOString().split('T')[0];
-              displayText += ` ✅ ${dateStr}`;
-            }
-            if (task.isCancelled) {
-              displayText += ` <span class="text-muted">(cancelled)</span>`;
-            }
-
-            const taskLink = task.id ? `/task/${task.id}` : '';
-            replacement += `<li data-task-id="${task.id || ''}" class="${taskClass}">`;
-            replacement += `<input type="checkbox" ${checkbox} class="task-checkbox" data-task-id="${task.id || ''}" data-file="${task.filePath || ''}" data-line="${task.lineNumber || ''}"> `;
-            if (taskLink) {
-              replacement += `<a href="${taskLink}" style="text-decoration: none; color: inherit;">${priorityIcon}${displayText}</a>`;
-            } else {
-              replacement += `${priorityIcon}${displayText}`;
-            }
-            replacement += `</li>\n`;
-          }
-          replacement += '</ul>\n';
-        } else {
-          replacement += '<p class="text-muted">No matching tasks</p>\n';
-        }
-      }
-
-      replacement += '</div>';
+      const replacement = options.deferBlocks
+        ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime))
+        : await renderTasksQueryResult(query, urlPath, { embed: options.embed });
       result = result.replace(fullMatch, replacement);
     }
 
@@ -4589,46 +5268,19 @@ ${cleanContent}
     </div>`;
   });
   
-  // Replace details/summary elements with simple collapsible sections
-  let collapseId = 0;
-  htmlContent = htmlContent.replace(/<details[^>]*>([\s\S]*?)<\/details>/gi, (match, content) => {
-    collapseId++;
-    const id = `details-${Date.now()}-${collapseId}`;
-    
-    // Extract summary and content
-    const summaryMatch = content.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
-    let summaryText = summaryMatch ? summaryMatch[1].trim() : 'Click to expand';
-    const detailsContent = content.replace(/<summary[^>]*>[\s\S]*?<\/summary>/i, '').trim();
-    
-    // Convert emojis in the summary text
-    summaryText = convertEmojisToIcons(summaryText);
-    
-    // Check if it should be open by default
-    const isOpen = match.includes('open');
-    
-    return `
-      <div class="mb-3">
-        <div class="d-flex align-items-center p-2 bg-light rounded" 
-             style="cursor: pointer; user-select: none;"
-             onclick="const content = this.nextElementSibling; const icon = this.querySelector('.fa-chevron-right, .fa-chevron-down'); 
-                      if(content.style.display === 'none') {
-                        content.style.display = 'block'; 
-                        icon.classList.remove('fa-chevron-right'); 
-                        icon.classList.add('fa-chevron-down');
-                      } else {
-                        content.style.display = 'none';
-                        icon.classList.remove('fa-chevron-down'); 
-                        icon.classList.add('fa-chevron-right');
-                      }">
-          <i class="fas fa-chevron-${isOpen ? 'down' : 'right'} me-2 text-secondary"></i>
-          <strong>${summaryText}</strong>
-        </div>
-        <div style="display: ${isOpen ? 'block' : 'none'}; padding: 1rem; border-left: 3px solid #dee2e6; margin-left: 0.5rem;">
-          ${detailsContent}
-        </div>
-      </div>
-    `;
+  // Keep <details> native (keyboard- and screen-reader-operable) and give
+  // plain ones the themed task-section styling; only convert summary emojis.
+  htmlContent = htmlContent.replace(/<details([^>]*)>/gi, (match, attrs) => {
+    if (/\bclass\s*=/.test(attrs)) {
+      return match;
+    }
+    return `<details${attrs} class="task-section">`;
   });
+  htmlContent = htmlContent.replace(/<summary([^>]*)>([\s\S]*?)<\/summary>/gi,
+    (match, attrs, summaryText) => `<summary${attrs}>${convertEmojisToIcons(summaryText.trim())}</summary>`);
+
+  // Code blocks scroll sideways on a phone; a tab stop lets keyboard users scroll them.
+  htmlContent = htmlContent.replace(/<pre(?![^>]*\btabindex=)(\s|>)/gi, '<pre tabindex="0"$1');
   
   // Process metadata markers and add them to checkboxes
   // The markers look like {data-file="..." data-line="..."} and were added before marked.js
@@ -4652,32 +5304,20 @@ ${cleanContent}
       const taskLink = `/task/${taskId}`;
       // Wrap the task text in a link (but keep any leading space outside the link)
       const linkedText = textBetween.replace(/^(\s*)(.+)$/, `$1<a href="${taskLink}" style="text-decoration: none; color: inherit;" onmouseover="this.style.textDecoration='underline'" onmouseout="this.style.textDecoration='none'">$2</a>`);
-      return `<input type="checkbox"${taskClass} data-file="${file}" data-line="${line}"${isChecked ? ' checked' : ''}>${linkedText}`;
+      const postponeButton = postponableLines.has(Number(line)) ? postponeButtonHtml(file, line) : '';
+      return `<input type="checkbox"${taskClass} data-file="${file}" data-line="${line}"${isChecked ? ' checked' : ''}>${linkedText}${postponeButton}`;
     }
   );
 
   // Also add data attributes to the parent <li> for easier targeting
-  htmlContent = htmlContent.replace(
-    /<li>([\s\S]*?)<input([^>]*data-file="([^"]+)"[^>]*data-line="(\d+)"[^>]*)>/gi,
-    (match, before, checkboxAttrs, file, line) => {
-      // Check if this is a cancelled task by looking at the checkbox class
-      const isCancelled = checkboxAttrs.includes('task-cancelled');
-      const liClass = isCancelled ? ` class="task-cancelled"` : '';
-      return `<li data-file="${file}" data-line="${line}"${liClass}>${before}<input${checkboxAttrs}>`;
-    }
-  );
+  htmlContent = markTaskListItems(htmlContent);
 
   // Clean up any remaining metadata markers that weren't processed (handle both " and &quot;)
   htmlContent = htmlContent.replace(/\{data-file=(&quot;|")[^"&]+(&quot;|")\s+data-line=(&quot;|")\d+(&quot;|")(?:\s+data-cancelled=(&quot;|")true(&quot;|"))?\}/g, '');
 
-  // Enable any remaining checkboxes (from ```tasks blocks that already have data attributes)
-  htmlContent = htmlContent.replace(
-    /<input[^>]*type="checkbox"[^>]*>/gi,
-    (match) => {
-      // Just enable all checkboxes
-      return match.replace(/\s*disabled="?"?/gi, '');
-    }
-  );
+  // Enable the remaining checkboxes (from ```tasks blocks that already have
+  // data attributes); canceled ones stay disabled
+  htmlContent = enableTaskCheckboxes(htmlContent);
   
   // Make tasks with IDs clickable - wrap the task text in a link
   htmlContent = htmlContent.replace(
@@ -4732,13 +5372,17 @@ ${cleanContent}
   // Tasks are now rendered with links directly from the tasks table
   // No post-processing needed for task links
 
+  if (options.bodyOnly) return htmlContent;
+
   const fileName = pageTitle || path.basename(urlPath);
 
   // Embed mode: return minimal HTML with just the content
   if (options.embed) {
+    // data-zoom is read by the text-size bootstrap script; the style is a no-JS fallback
+    const zoomAttr = options.zoom ? ` data-zoom="${options.zoom}"` : '';
     const zoomStyle = options.zoom ? `<style>html { font-size: ${options.zoom}%; }</style>` : '';
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${zoomAttr}>
 <head>
   <title>${fileName}</title>
   ${pageStyle}
@@ -4756,7 +5400,7 @@ ${cleanContent}
 
   // Build breadcrumb
   const breadcrumbParts = urlPath ? urlPath.split('/').filter(Boolean) : [];
-  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/"><i class="fas fa-home"></i></a></li>';
+  let breadcrumbHtml = '<li class="breadcrumb-item"><a href="/" aria-label="Home"><i class="fas fa-home" aria-hidden="true"></i></a></li>';
   let currentPath = '';
   breadcrumbParts.forEach((part, index) => {
     currentPath += '/' + part;
@@ -5223,11 +5867,15 @@ ${cleanContent}
             const currentContent = document.querySelector('.card-body.markdown-content');
             
             if (newContent && currentContent) {
-              // Preserve scroll position
+              // Preserve scroll position and callout state across the refresh
               const scrollTop = currentContent.scrollTop;
+              const detailsState = captureDetailsState(currentContent);
+              const deferredDetailsState = captureDeferredDetailsState(currentContent);
               
               // Replace the content
               currentContent.innerHTML = newContent.innerHTML;
+              restoreDetailsState(currentContent, detailsState);
+              loadDeferredBlocks(currentContent, deferredDetailsState);
               
               // Restore scroll position
               currentContent.scrollTop = scrollTop;
@@ -5278,6 +5926,27 @@ ${cleanContent}
           return;
         }
         
+        // Fill in query blocks the server left as placeholders (see src/deferred-blocks.js)
+        function loadDeferredBlocks(root, deferredDetailsState = new Map()) {
+          return Promise.all(deferredBlocksByKey(root).map(async function({ block, key }) {
+            try {
+              const response = await fetch(block.dataset.deferredSrc, { credentials: 'same-origin' });
+              // A redirect means the session expired and we got the login page
+              if (response.redirected) { location.reload(); return; }
+              block.innerHTML = await response.text();
+              // An error or reload notice is not an empty list
+              if (response.ok) updateTaskCount(block);
+              restoreDeferredDetailsState(block, deferredDetailsState.get(key));
+            } catch (error) {
+              console.error('Error loading deferred block:', error);
+              block.innerHTML = '<span class="text-danger small">Could not load this section. <a href="javascript:location.reload()">Reload</a></span>';
+            }
+          }));
+        }
+        document.addEventListener('DOMContentLoaded', function() {
+          loadDeferredBlocks(document);
+        });
+
         // Add interactivity to task checkboxes using event delegation
         document.addEventListener('DOMContentLoaded', function() {
           console.log('DOMContentLoaded - Setting up event handlers');
@@ -5357,6 +6026,41 @@ ${cleanContent}
                 checkbox.disabled = false;
               }
           });
+
+          // Postpone (⏩) buttons - delegated so they keep working after refreshContentArea()
+          document.addEventListener('click', async function(event) {
+            const button = event.target.closest('.task-postpone');
+            if (!button) return;
+            event.preventDefault();
+
+            button.disabled = true;
+            try {
+              const response = await fetch('/task/postpone', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                  filePath: button.dataset.file,
+                  lineNumber: parseInt(button.dataset.line, 10)
+                })
+              });
+
+              if (!response.ok) {
+                throw new Error('Failed to postpone task');
+              }
+
+              // Re-render so the task leaves views it no longer matches (e.g. due
+              // today) and shows its new date everywhere else
+              await refreshContentArea();
+            } catch (error) {
+              console.error('Error postponing task:', error);
+              alert('Failed to postpone task. Please try again.');
+            } finally {
+              button.disabled = false;
+            }
+          });
         });
 
         // Track page visits for recents
@@ -5390,7 +6094,7 @@ ${cleanContent}
     toc: toc ? `<div class="mt-2 pt-2 border-top">${toc}</div>` : '',
     properties: renderProperties(properties),
     content: htmlContent,
-    aiPanel: getAIAssistantPanel('Start a conversation about this document'),
+    aiPanel: getAIAssistantPanel('Start a conversation about this document', urlPath, claudeSessionEnabled()),
     floatingToggle: getFloatingToggleBtn(),
     inlineScript,
   });
@@ -5404,19 +6108,69 @@ async function renderMarkdown(filePath, urlPath) {
   const html = await getCachedRender(filePath, urlPath);
   // Inject live timer widgets on every request (not cached)
   const currentTimer = await getCurrentTimer();
-
-  const widgetsHtml = `
-    <div class="row g-3 mb-3">
-      <div class="col-12 col-lg-6">
-        ${getTimerWidget(currentTimer)}
-      </div>
-      <div class="col-12 col-lg-6">
-        ${await getTaskTimerWidget()}
-      </div>
-    </div>`;
+  const showFasting = /^\/?diary\//.test(urlPath);
+  const widgetsHtml = await getActivityBar({ timer: currentTimer, showFasting });
 
   return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml);
 }
+
+// Resolve a vault-relative URL path to a markdown file the way the vault
+// route does (with an implicit .md extension), or null if there isn't one.
+async function resolveVaultMarkdownFile(urlPath) {
+  const candidates = [path.join(VAULT_PATH, urlPath)];
+  if (!path.extname(urlPath)) candidates.push(candidates[0] + '.md');
+  for (const candidate of candidates) {
+    const relative = path.relative(VAULT_PATH, candidate);
+    if (relative.startsWith('..') || path.isAbsolute(relative) || !candidate.endsWith('.md')) continue;
+    try {
+      const stats = await fs.stat(candidate);
+      if (stats.isFile()) return { filePath: candidate, mtime: stats.mtime.getTime() };
+    } catch {
+      // try the next candidate
+    }
+  }
+  return null;
+}
+
+// Render one deferred query block (see src/deferred-blocks.js)
+app.get(DEFERRED_BLOCK_ENDPOINT, authMiddleware, async (req, res) => {
+  const urlPath = typeof req.query.path === 'string' ? req.query.path : '';
+  const id = typeof req.query.id === 'string' ? req.query.id : '';
+  res.set('Cache-Control', 'no-store');
+  try {
+    let block = deferredBlocks.get(urlPath, id);
+    let needsRegistration = !block;
+    if (block) {
+      const currentFile = await resolveVaultMarkdownFile(urlPath);
+      if (!currentFile || currentFile.mtime !== block.mtime) {
+        deferredBlocks.invalidatePage(urlPath);
+        block = null;
+        needsRegistration = true;
+      }
+    }
+    if (needsRegistration) {
+      // Not registered since the last restart or file change: re-render the
+      // page shell (cheap, since it runs no queries) to register its blocks.
+      const currentFile = await resolveVaultMarkdownFile(urlPath);
+      if (currentFile) {
+        await renderMarkdownUncached(currentFile.filePath, urlPath, { deferBlocks: true, fileMtime: currentFile.mtime });
+        block = deferredBlocks.get(urlPath, id);
+      }
+    }
+    if (!block) {
+      // The block was edited or removed since the page was rendered
+      return res.status(404).send('<div class="alert alert-warning small mb-0">This section has changed. <a href="javascript:location.reload()">Reload the page</a> to see it.</div>');
+    }
+
+    const html = block.kind === 'tasks'
+      ? await renderTasksQueryResult(block.source, block.urlPath)
+      : await renderMarkdownUncached(block.filePath, block.urlPath, { bodyMarkdown: block.source, bodyOnly: true });
+    res.send(html);
+  } catch (error) {
+    console.error(`Error rendering deferred block ${id} of ${urlPath}:`, error);
+    res.status(500).send(`<div class="alert alert-danger small mb-0">Couldn't load this section: ${escapeHtmlEntities(error.message)}</div>`);
+  }
+});
 
 // Cache status endpoint
 app.get('/_cache/status', sessionAuth, (req, res) => {
@@ -5467,12 +6221,12 @@ app.post('/_cache/clear', sessionAuth, async (req, res) => {
 // Restricted to localhost so no session auth is required (safe for cron jobs).
 let cacheWarmInProgress = false;
 app.post('/_cache/warm', async (req, res) => {
-  // Use the raw socket address (not req.ip) to bypass trust-proxy header spoofing.
-  // This endpoint must only be reachable from the local machine.
+  // The local machine, or a caller with the warm token (the scheduler in its
+  // own container). Uses the raw socket address, not req.ip, which trusts
+  // proxy headers.
   const ip = req.socket?.remoteAddress || '';
-  const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-  if (!isLocal) {
-    return res.status(403).json({ error: 'Forbidden - localhost only' });
+  if (!warmRequestAllowed(ip, req.get(WARM_TOKEN_HEADER), process.env.SESSION_SECRET)) {
+    return res.status(403).json({ error: 'Forbidden - localhost or warm token only' });
   }
 
   if (cacheWarmInProgress) {
@@ -5509,7 +6263,7 @@ app.post('/_cache/warm', async (req, res) => {
             // share cache keys and bake identical (correct) /edit/ links.
             const urlPath = normalizeUrlPath(path.relative(VAULT_PATH, fullPath));
 
-            const diskHtml = await readFromDiskCache(urlPath, mtime);
+            const diskHtml = await readFromDiskCache(urlPath, mtime, consoleEnabledForCache());
             if (diskHtml) {
               skipped++;
               continue; // disk cache is fresh — nothing to do
@@ -5555,6 +6309,124 @@ function gitExec(args, options = {}) {
 }
 
 // ── Git page & API routes ────────────────────────────────────────────────────
+
+// The console: a shell on the server, inside the web view (src/web-console.js).
+// Off unless [console] enabled = true, and read on every request so a config
+// change needs no restart. xterm.js is served out of node_modules.
+const consoleVendor = express.Router();
+for (const [name, pkg] of Object.entries({
+  xterm: '@xterm/xterm',
+  'addon-fit': '@xterm/addon-fit',
+  'addon-web-links': '@xterm/addon-web-links'
+})) {
+  consoleVendor.use(`/${name}`, express.static(path.join(__dirname, '..', 'node_modules', pkg), { maxAge: '1d' }));
+}
+app.use(`${CONSOLE_PATH}/vendor`, (req, res, next) => (getConsoleConfig().enabled ? next() : res.status(404).end()), consoleVendor);
+
+// The MCP endpoint has its own bearer token rather than the session login, so
+// a connector holds a secret that can be revoked without changing the password.
+attachMcp(app, { token: () => process.env[MCP_TOKEN_ENV] });
+
+const shellQuote = (value) => `'${String(value).replace(/'/g, `'"'"'`)}'`;
+
+// The Focus tab's launch: the command is built here from a configured preset
+// or the typed request, never taken from the browser. A POST with a matching
+// Origin, so another site can't start one with the user's session.
+app.post(`${CONSOLE_PATH}/launch`, authMiddleware, express.json(), (req, res) => {
+  if (!getConsoleConfig().enabled) return res.status(404).json({ error: 'The console is switched off.' });
+  if (!originMatchesHost(req)) return res.status(403).json({ error: 'Forbidden' });
+
+  const { preset, request } = req.body || {};
+  let todayCommand;
+  let windowName;
+  if (preset !== undefined) {
+    if (typeof preset !== 'string' || !Object.hasOwn(getFocusPresets(), preset)) {
+      return res.status(400).json({ error: 'Unknown focus preset.' });
+    }
+    todayCommand = `bin/today --focus ${shellQuote(preset)} --no-sync`;
+    windowName = preset;
+  } else {
+    const text = typeof request === 'string' ? request.replace(/[\r\n]+/g, ' ').trim() : '';
+    todayCommand = text ? `bin/today --no-sync ${shellQuote(text)}` : 'bin/today --no-sync';
+    windowName = 'today';
+  }
+  const command = `tmux has-session 2>/dev/null && tmux new-window -n ${shellQuote(windowName)} ${shellQuote(todayCommand)} && tmux attach || ${todayCommand}`;
+  res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}` });
+});
+
+// Launch (or reattach to) a named Claude Code session for a specific vault page.
+// Each page gets its own dedicated tmux session so attaching from one page never
+// changes another page's current window.
+app.post('/api/claude-session/launch', authMiddleware, express.json(), (req, res) => {
+  if (!getConsoleConfig().enabled) return res.status(404).json({ error: 'The console is switched off.' });
+  if (!originMatchesHost(req)) return res.status(403).json({ error: 'Forbidden' });
+  const interactiveProvider = getConfig('ai')?.interactive_provider || 'anthropic';
+  if (interactiveProvider !== 'anthropic') {
+    return res.status(400).json({ error: 'Claude Code sessions require the Anthropic provider.' });
+  }
+
+  const { urlPath } = req.body || {};
+  if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
+
+  const sessionName = pageSessionName(urlPath);
+  const sessQ = shellQuote(sessionName);
+
+  // Each page gets its own tmux session so its current-window selection is never
+  // shared with another page's terminal.
+  // Claude gets this server's config folder, so the remote link route finds its records.
+  const envArgs = claudeConfigEnvArgs().map(shellQuote).join(' ');
+  const todayCommand = `env ${envArgs} bin/today --no-sync ${shellQuote(`I'm looking at the page /${urlPath.replace(/^\/+/, '')}`)}`;
+  const command = `if tmux has-session -t ${sessQ} 2>/dev/null; then tmux attach-session -t ${sessQ}; else tmux new-session -d -s ${sessQ} -n ${sessQ} ${shellQuote(todayCommand)} && tmux attach-session -t ${sessQ}; fi`;
+
+  res.json({ url: `${CONSOLE_PATH}?launch=${createConsoleLaunch(command)}&frame=1&page=${encodeURIComponent(urlPath)}` });
+});
+
+// The claude.ai link to a page's Claude Code session, while that session is
+// running with Remote Control on; url is null otherwise. The panel polls this.
+app.get('/api/claude-session/remote', authMiddleware, (req, res) => {
+  if (!claudeSessionEnabled()) return res.status(404).json({ error: 'Claude Code sessions are switched off.' });
+  const { urlPath } = req.query;
+  if (!urlPath || typeof urlPath !== 'string') return res.status(400).json({ error: 'urlPath is required.' });
+  res.set('Cache-Control', 'no-store');
+  res.json({ url: findRemoteSessionUrl(pageSessionName(urlPath)) });
+});
+
+app.get(CONSOLE_PATH, authMiddleware, async (req, res) => {
+  if (!getConsoleConfig().enabled) {
+    res.status(404).send(await renderError(404,
+      'The console is switched off. Add a [console] section with enabled = true to config.toml to turn it on.'));
+    return;
+  }
+  const launchToken = typeof req.query.launch === 'string' && /^[0-9a-f]{48}$/.test(req.query.launch) ? req.query.launch : '';
+  const commandAttr = launchToken ? ` data-launch="${launchToken}"` : '';
+  const isFrame = req.query.frame === '1';
+  // In frame mode, pass the originating page path so reconnect can fetch a fresh launch token.
+  const rawPage = isFrame && typeof req.query.page === 'string' ? req.query.page : '';
+  const pageUrlAttr = rawPage ? ` data-page-url="${rawPage.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : '';
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>Console</title>
+  ${pageStyle}
+  <link href="${CONSOLE_PATH}/vendor/xterm/css/xterm.css" rel="stylesheet"/>
+</head>
+<body class="console-page${isFrame ? ' console-frame' : ''}">
+  ${isFrame ? '' : getNavbar('Console', 'fa-terminal', { showSearch: false })}
+  <main class="console-main">
+    <div id="terminal" class="console-terminal" role="region" aria-label="Terminal"></div>
+    <div class="console-status">
+      <span id="consoleStatus" aria-live="polite">Connecting…</span>
+      <button id="consoleReconnect" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" type="button">Reconnect</button>
+    </div>
+  </main>
+  <script src="${CONSOLE_PATH}/vendor/xterm/lib/xterm.js"></script>
+  <script src="${CONSOLE_PATH}/vendor/addon-fit/lib/addon-fit.js"></script>
+  <script src="${CONSOLE_PATH}/vendor/addon-web-links/lib/addon-web-links.js"></script>
+  <script src="/static/js/console.js?v=${STATIC_VERSION}" data-socket-path="${CONSOLE_SOCKET_PATH}"${commandAttr}${pageUrlAttr}></script>
+  ${pageScripts}
+</body>
+</html>`);
+});
 
 app.get('/_git', authMiddleware, async (req, res) => {
   try {
@@ -5640,13 +6512,13 @@ app.get('/_git', authMiddleware, async (req, res) => {
         const dirFiles = byDir[dir];
         if (dir && dirFiles.length > 1) {
           const escaped = JSON.stringify(dirFiles).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-          html += `<div class="list-group-item d-flex justify-content-between align-items-center py-1" style="background: var(--bs-tertiary-bg, #f0f0f0);">
-            <span style="font-size:0.8rem; font-weight:600; opacity:0.7;">${dir}</span>
+          html += `<div class="list-group-item d-flex justify-content-between align-items-center py-1 git-dir-header">
+            <span class="git-dir-name">${dir}</span>
             <button class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.7rem;" onclick="${action}(JSON.parse(this.dataset.files))" data-files="${escaped}">${action === 'stageAll' ? 'Stage' : 'Unstage'}</button>
           </div>`;
         }
         if (dir && dirFiles.length > 1) {
-          html += `<div style="border-left: 3px solid var(--bs-secondary-bg, #ccc); margin-left: 0;">`;
+          html += `<div class="git-dir-files">`;
           html += dirFiles.map(f => fileItem(f, section)).join('');
           html += `</div>`;
         } else {
@@ -5657,17 +6529,28 @@ app.get('/_git', authMiddleware, async (req, res) => {
     };
 
     const html = `<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <title>Git Changes</title>
   ${pageStyle}
   <link rel="stylesheet" href="/static/vendor/diff2html/diff2html.min.css?v=${STATIC_VERSION}" />
   <style>
-    .file-item.active { background-color: var(--mdb-primary); color: #fff !important; }
-    .file-item.active span { color: #fff !important; }
+    .file-item.active { background-color: var(--mdb-primary); color: var(--today-brand-text) !important; }
+    .file-item.active span { color: var(--today-brand-text) !important; }
     .diff-container { min-height: 200px; }
     .commit-list { max-height: 300px; overflow-y: auto; }
     .d2h-wrapper { font-size: 0.82rem; }
+    /* diff2html sizes its text in fixed px, so it ignored Today's text size
+       (Dynamic Type, the display menu, zoom) and stayed 13px while the rest of
+       the page shrank around it (#740). These are its sizes in rem, scaled
+       from the 17px default root, with the code a step under the file list. */
+    .d2h-diff-table { font-size: 0.75rem; }
+    .d2h-file-name-wrapper { font-size: 0.88rem; }
+    .d2h-file-stats { font-size: 0.82rem; }
+    .d2h-file-collapse { font-size: 0.7rem; }
+    .d2h-tag, .d2h-file-switch { font-size: 0.6rem; }
+    /* diff2html fixes the file header at 35px; let it grow with larger text. */
+    .d2h-file-header { height: auto; min-height: 35px; }
     .action-bar { position: sticky; top: 0; z-index: 100; }
   </style>
 </head>
@@ -5685,7 +6568,7 @@ app.get('/_git', authMiddleware, async (req, res) => {
         ${ahead > 0 ? `<span class="badge bg-primary">${ahead} ahead</span>` : ''}
         ${behind > 0 ? `<span class="badge bg-secondary">${behind} behind</span>` : ''}
         <div class="ms-auto d-flex gap-2">
-          ${hasRemote ? `<button class="btn btn-sm btn-outline-success" onclick="gitPull()" id="pullBtn">
+          ${hasRemote ? `<button class="btn btn-sm btn-outline-dark" onclick="gitPull()" id="pullBtn">
             <i class="fas fa-download me-1"></i>Pull${behind > 0 ? ' (' + behind + ')' : ''}
           </button>` : ''}
           ${hasRemote ? `<button class="btn btn-sm btn-outline-primary" onclick="gitPush()" id="pushBtn">
@@ -5800,25 +6683,44 @@ app.get('/_git', authMiddleware, async (req, res) => {
   <script>
     let currentFile = null;
     let currentSection = null;
+    let diffRequestId = 0;
     const stagedFiles = ${JSON.stringify(staged)};
     const modifiedFiles = ${JSON.stringify(modified)};
     const untrackedFiles = ${JSON.stringify(untracked)};
 
+    // diff2html bakes its colour scheme into the markup, so redraw the open
+    // diff when the theme changes.
+    new MutationObserver(() => {
+      const active = document.querySelector('.file-item.active');
+      if (active) loadDiff(active);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
     async function loadDiff(el) {
+      const requestId = ++diffRequestId;
       document.querySelectorAll('.file-item').forEach(i => i.classList.remove('active'));
       el.classList.add('active');
 
       const file = el.dataset.file;
       const section = el.dataset.section;
-      currentFile = file;
-      currentSection = section;
 
       const type = section === 'staged' ? 'staged' : (section === 'untracked' ? 'untracked' : 'unstaged');
 
       try {
         const resp = await fetch('/_git/diff?file=' + encodeURIComponent(file) + '&type=' + type);
+        if (requestId !== diffRequestId) return;
         const data = await resp.json();
-        if (!resp.ok) { document.getElementById('diffContent').innerHTML = '<div class="p-3 text-danger">' + (data.error || 'Error') + '</div>'; return; }
+        if (requestId !== diffRequestId) return;
+
+        currentFile = file;
+        currentSection = section;
+
+        if (!resp.ok) {
+          currentFile = null;
+          currentSection = null;
+          document.getElementById('diffContent').innerHTML = '<div class="p-3 text-danger">' + (data.error || 'Error') + '</div>';
+          document.getElementById('diffActions').innerHTML = '';
+          return;
+        }
 
         const diffEl = document.getElementById('diffContent');
         diffEl.innerHTML = '';
@@ -5828,6 +6730,7 @@ app.get('/_git', authMiddleware, async (req, res) => {
             outputFormat: 'side-by-side',
             highlight: true,
             fileListToggle: false,
+            colorScheme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
           };
           if (typeof Diff2HtmlUI === 'undefined') {
             throw new Error('the diff2html script failed to load — try a hard reload (empty caches)');
@@ -5835,6 +6738,8 @@ app.get('/_git', authMiddleware, async (req, res) => {
           const ui = new Diff2HtmlUI(diffEl, data.diff, config);
           ui.draw();
           ui.highlightCode();
+          // The side-by-side panes scroll sideways; a tab stop lets keyboards scroll them.
+          diffEl.querySelectorAll('.d2h-file-side-diff, .d2h-file-diff').forEach((pane) => { pane.tabIndex = 0; });
           // Make diff2html's filename header link to the file's page on the site.
           diffEl.querySelectorAll('.d2h-file-name').forEach((nameEl) => {
             if (nameEl.querySelector('a')) return;
@@ -5863,7 +6768,11 @@ app.get('/_git', authMiddleware, async (req, res) => {
         }
         actions.innerHTML = btns;
       } catch (err) {
+        if (requestId !== diffRequestId) return;
+        currentFile = null;
+        currentSection = null;
         document.getElementById('diffContent').innerHTML = '<div class="p-3 text-danger">Failed to load diff: ' + err.message + '</div>';
+        document.getElementById('diffActions').innerHTML = '';
       }
     }
 
@@ -5980,6 +6889,23 @@ app.get('/_git', authMiddleware, async (req, res) => {
       }
     }
 
+    // The alert text for a Pull result, or '' when there's nothing to say.
+    // Files set aside are listed on failure too, since they've moved.
+    function pullResultMessage(data) {
+      const aside = data.setAside && data.setAside.length > 0 ? data.setAside.join('\\n') : '';
+      if (data.error) {
+        return aside ? data.error + '\\n\\nYour copies of these files were moved aside and kept as:\\n' + aside : data.error;
+      }
+      const notes = [];
+      if (data.resolved && data.resolved.length > 0) {
+        notes.push('Conflicts in ' + data.resolved.length + ' file(s) were auto-resolved (union merge):\\n' + data.resolved.join('\\n'));
+      } else if (data.stashed) {
+        notes.push('Local changes were stashed and re-applied.');
+      }
+      if (aside) notes.push('Your copies of these files differed from the pulled versions and were kept as:\\n' + aside);
+      return notes.length ? 'Pull succeeded.\\n\\n' + notes.join('\\n\\n') : '';
+    }
+
     async function gitPull() {
       const btn = document.getElementById('pullBtn');
       if (!btn) return;
@@ -5987,12 +6913,9 @@ app.get('/_git', authMiddleware, async (req, res) => {
       btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Pulling...';
       try {
         const data = await postGit('/_git/pull', {});
-        if (data.error) { alert(data.error); return; }
-        if (data.resolved && data.resolved.length > 0) {
-          alert('Pull succeeded. Conflicts in ' + data.resolved.length + ' file(s) were auto-resolved (union merge):\\n\\n' + data.resolved.join('\\n'));
-        } else if (data.stashed) {
-          alert('Pull succeeded (local changes were stashed and re-applied).');
-        }
+        const message = pullResultMessage(data);
+        if (data.error) { alert(message); return; }
+        if (message) alert(message);
         location.reload();
       } catch (err) {
         alert('Pull failed: ' + err.message);
@@ -6111,61 +7034,9 @@ app.post('/_git/commit', authMiddleware, (req, res) => {
 });
 
 app.post('/_git/pull', authMiddleware, (req, res) => {
-  try {
-    gitExec(['pull'], { timeout: 30000 });
-    res.json({ ok: true });
-  } catch (pullErr) {
-    // Pull failed — try stash, pull, stash pop
-    try {
-      gitExec(['stash', '--include-untracked'], { timeout: 10000 });
-      try {
-        gitExec(['pull'], { timeout: 30000 });
-      } catch (retryErr) {
-        // Pull still failed after stash — restore stash and report error
-        try { gitExec(['stash', 'pop']); } catch {}
-        console.error('Error pulling (after stash):', retryErr);
-        return res.status(500).json({ error: retryErr.stderr || 'Pull failed even after stashing changes' });
-      }
-      let resolved = [];
-      try {
-        gitExec(['stash', 'pop']);
-      } catch {
-        // stash pop produced merge conflicts — auto-resolve with union merge
-        try {
-          const conflicted = gitExec(['diff', '--name-only', '--diff-filter=U']).trim();
-          if (conflicted) {
-            const files = conflicted.split('\n');
-            const tmpDir = fsSync.mkdtempSync(path.join(require('os').tmpdir(), 'git-union-'));
-            for (const file of files) {
-              try {
-                // Extract the three merge stages from the index:
-                // stage 1 = base, stage 2 = ours (pulled), stage 3 = theirs (stashed)
-                const base = path.join(tmpDir, 'base');
-                const ours = path.join(tmpDir, 'ours');
-                const theirs = path.join(tmpDir, 'theirs');
-                try { fsSync.writeFileSync(base, gitExec(['show', ':1:' + file])); }
-                catch { fsSync.writeFileSync(base, ''); } // no base = new file on one side
-                fsSync.writeFileSync(ours, gitExec(['show', ':2:' + file]));
-                fsSync.writeFileSync(theirs, gitExec(['show', ':3:' + file]));
-                // merge-file writes result into the first file; --union keeps both sides
-                try { execFileSync('git', ['merge-file', '--union', ours, base, theirs], { cwd: VAULT_PATH, encoding: 'utf8' }); } catch {}
-                fsSync.copyFileSync(ours, path.join(VAULT_PATH, file));
-                gitExec(['add', '--', file]);
-                resolved.push(file);
-              } catch (e) {
-                console.error('Union merge failed for ' + file + ':', e.message);
-              }
-            }
-            try { fsSync.rmSync(tmpDir, { recursive: true }); } catch {}
-          }
-        } catch {}
-      }
-      res.json({ ok: true, stashed: true, resolved });
-    } catch (stashErr) {
-      console.error('Error pulling:', pullErr);
-      res.status(500).json({ error: pullErr.stderr || 'Failed to pull' });
-    }
-  }
+  const { status, body } = pullVault(VAULT_PATH);
+  if (status !== 200) console.error('Error pulling:', body.error);
+  res.status(status).json(body);
 });
 
 app.post('/_git/push', authMiddleware, (req, res) => {
@@ -6200,6 +7071,154 @@ app.post('/_git/discard', authMiddleware, async (req, res) => {
   } catch (err) {
     console.error('Error discarding file:', err);
     res.status(500).json({ error: 'Failed to discard changes' });
+  }
+});
+
+// ── Plan summaries review page (#541) ────────────────────────────────────────
+
+app.get('/_summaries', authMiddleware, (req, res) => {
+  try {
+    const plans = listPlanSummaries({ vaultPath: VAULT_PATH, today: getTodayDate(), gitExec });
+    const typeHeadings = { year: 'Years', quarter: 'Quarters', month: 'Months', week: 'Weeks', day: 'Days' };
+    // One editable text box with a Save button. kind selects the endpoint
+    // and request field on the client ('summary' or 'priorities').
+    const editorCard = ({ p, kind, heading, text, status, rows, placeholder, ariaLabel, extraClass = '' }) => `
+      <div class="card mb-3 editor-card ${extraClass}" data-file="${escapeHtmlEntities(p.file)}" data-kind="${kind}">
+        <div class="card-body">
+          <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+            ${heading}
+            ${getPlanStatusBadge(status)}
+            ${p.inProgress ? '<span class="badge bg-secondary">In progress</span>' : ''}
+            ${p.upcoming ? '<span class="badge bg-primary">Tomorrow</span>' : ''}
+          </div>
+          <textarea class="form-control editor-text" rows="${rows}" aria-label="${escapeHtmlEntities(ariaLabel)}" placeholder="${escapeHtmlEntities(placeholder)}">${escapeHtmlEntities(text)}</textarea>
+          <div class="d-flex align-items-center gap-2 mt-2">
+            <button class="btn btn-sm btn-primary save-btn" onclick="saveCard(this)">
+              <i class="fas fa-save me-1"></i>Save
+            </button>
+            <span class="save-status small text-muted"></span>
+          </div>
+        </div>
+      </div>`;
+
+    const planLink = (p) => `<a href="/${escapeHtmlEntities(p.file)}" class="fw-bold">${escapeHtmlEntities(p.label)}</a>`;
+
+    const summaryCard = (p) => editorCard({
+      p,
+      kind: 'summary',
+      heading: planLink(p),
+      text: p.summary,
+      status: p.status,
+      rows: 4,
+      placeholder: `What happened during this ${p.type}?`,
+      ariaLabel: `Summary for ${p.label}`,
+    });
+
+    // Daily plans: Top Priorities (when the plan has the section) sit above
+    // the summary as a reference for writing it. Either card may be absent.
+    const prioritiesCard = (p) => editorCard({
+      p,
+      kind: 'priorities',
+      heading: `<span class="fw-bold">📋 Top Priorities</span><span class="text-muted">·</span>${planLink(p)}`,
+      text: p.priorities,
+      status: p.prioritiesStatus,
+      rows: Math.max(3, p.priorities.split('\n').length + 1),
+      placeholder: '- [ ] A priority for the day',
+      ariaLabel: `Top Priorities for ${p.label}`,
+      extraClass: 'priorities-card',
+    });
+
+    const planCards = (p) => (p.priorities !== null ? prioritiesCard(p) : '') + (p.status ? summaryCard(p) : '');
+
+    const sections = PLAN_TYPE_ORDER
+      .map((type) => {
+        const group = plans.filter((p) => p.type === type);
+        if (group.length === 0) return '';
+        return `<h5 class="mt-4 mb-3">${typeHeadings[type]} <span class="text-muted small">(${group.length})</span></h5>
+          ${group.map(planCards).join('')}`;
+      })
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>Plan Summaries</title>
+  ${pageStyle}
+  <style>
+    .priorities-card .editor-text { font-family: var(--bs-font-monospace, monospace); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  ${getNavbar('Plan Summaries', 'fa-pen-to-square', { showSearch: false })}
+  <div class="container mt-3 px-3" style="max-width: 900px;">
+    <p class="text-muted">
+      Today's plan and plans from the last 30 days whose summary is blank or not yet committed,
+      with each day's Top Priorities for reference (and tomorrow's, for planning ahead). Saving keeps a plan here; it drops off once its
+      summary and priorities are committed on the <a href="/_git">Git page</a>.
+    </p>
+    ${plans.length === 0
+    ? '<div class="alert alert-success"><i class="fas fa-check me-1"></i>All summaries are written and committed.</div>'
+    : sections}
+  </div>
+  <script>
+    const SAVE_ENDPOINTS = { summary: '/_summaries/save', priorities: '/_summaries/priorities' };
+    const STATUS_BADGES = ${JSON.stringify(PLAN_STATUS_BADGES)};
+
+    async function saveCard(btn) {
+      const card = btn.closest('.editor-card');
+      const kind = card.dataset.kind;
+      const status = card.querySelector('.save-status');
+      btn.disabled = true;
+      status.textContent = 'Saving…';
+      status.className = 'save-status small text-muted';
+      try {
+        const resp = await fetch(SAVE_ENDPOINTS[kind], {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file: card.dataset.file, [kind]: card.querySelector('.editor-text').value }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || resp.statusText);
+        card.querySelector('.status-badge').outerHTML = STATUS_BADGES[data.status]
+          || '<span class="status-badge"></span>';
+        status.textContent = 'Saved ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        status.className = 'save-status small text-success';
+      } catch (err) {
+        status.textContent = 'Save failed: ' + err.message;
+        status.className = 'save-status small text-danger';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+  ${pageScripts}
+</body>
+</html>`;
+
+    res.send(html);
+  } catch (err) {
+    console.error('Error rendering plan summaries page:', err);
+    res.status(500).send('Failed to load plan summaries');
+  }
+});
+
+app.post('/_summaries/save', authMiddleware, (req, res) => {
+  try {
+    res.json(savePlanSummary({ vaultPath: VAULT_PATH, file: req.body.file, summary: req.body.summary, gitExec }));
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('Error saving plan summary:', err);
+    res.status(500).json({ error: 'Failed to save summary' });
+  }
+});
+
+app.post('/_summaries/priorities', authMiddleware, (req, res) => {
+  try {
+    res.json(savePlanPriorities({ vaultPath: VAULT_PATH, file: req.body.file, priorities: req.body.priorities, gitExec }));
+  } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ error: err.message });
+    console.error('Error saving plan priorities:', err);
+    res.status(500).json({ error: 'Failed to save priorities' });
   }
 });
 
@@ -6893,6 +7912,22 @@ app.get('/edit/*path', authMiddleware, async (req, res) => {
 });
 
 // Toggle checkbox route handler
+// Reply to a role agent from the form under its block in today's diary
+app.post(`${ROLE_REPLY_ENDPOINT}/*path`, authMiddleware, (req, res) => {
+  const urlPath = Array.isArray(req.params.path) ? req.params.path.join('/') : req.params.path;
+  const fullPath = path.resolve(VAULT_PATH, urlPath);
+  const relativePath = path.relative(VAULT_PATH, fullPath);
+  if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+  const { role, text } = req.body || {};
+  const { status, body } = saveRoleReply(VAULT_PATH, relativePath, role, text);
+  if (status === 200) {
+    console.log(`Role reply saved: ${relativePath} (${role})`);
+  }
+  res.status(status).json(body);
+});
+
 app.post('/toggle-checkbox/*path', authMiddleware, async (req, res) => {
   try {
     const urlPath = Array.isArray(req.params.path) ? req.params.path.join('/') : req.params.path; // Get the wildcard path
@@ -6975,68 +8010,6 @@ app.post('/toggle-checkbox/*path', authMiddleware, async (req, res) => {
 });
 
 // Save route handler
-// Obsidian Tasks date/metadata emoji that terminate a 🔁 recurrence rule.
-// Kept in one place so the /task/toggle (parse) and /task/edit (preserve)
-// routes can't drift on which tokens end the rule — a mismatch here silently
-// breaks recurring-task regeneration (see issue #358). Alternation, not a
-// character class, so multi-code-unit emoji (📅 🛫) match correctly.
-const RECURRENCE_TERMINATOR_TOKENS = ['⏳', '📅', '🛫', '✅', '➕'];
-const RECURRENCE_TERMINATOR_PATTERN = `${RECURRENCE_TERMINATOR_TOKENS.join('|')}|#`;
-
-// Helper function to calculate next recurrence date
-function calculateNextRecurrence(pattern, fromDate) {
-  // Parse patterns like:
-  // - "every day" / "every 2 days" / "every 0.6 days"
-  // - "every week" / "every 3 weeks"
-  // - "every month" / "every 6 months"
-  // - "every year" / "every 2 years"
-  // - "every day when done" / "every 5 days when done"
-
-  const baseDate = new Date(fromDate + 'T00:00:00');
-
-  // Remove "when done" if present - it doesn't affect the calculation
-  const cleanPattern = pattern.replace(/\s+when\s+done\s*$/i, '').trim();
-
-  // Match the pattern
-  const match = cleanPattern.match(/^every\s+(?:(\d+(?:\.\d+)?)\s+)?(day|days|week|weeks|month|months|year|years)$/i);
-
-  if (!match) {
-    console.error(`[TASK] Could not parse recurrence pattern: "${pattern}"`);
-    return null;
-  }
-
-  const quantity = parseFloat(match[1] || '1');
-  const unit = match[2].toLowerCase();
-
-  // Calculate the next date
-  const nextDate = new Date(baseDate);
-
-  switch (unit) {
-    case 'day':
-    case 'days':
-      nextDate.setDate(nextDate.getDate() + Math.round(quantity));
-      break;
-    case 'week':
-    case 'weeks':
-      nextDate.setDate(nextDate.getDate() + Math.round(quantity * 7));
-      break;
-    case 'month':
-    case 'months':
-      nextDate.setMonth(nextDate.getMonth() + Math.round(quantity));
-      break;
-    case 'year':
-    case 'years':
-      nextDate.setFullYear(nextDate.getFullYear() + Math.round(quantity));
-      break;
-    default:
-      console.error(`[TASK] Unsupported recurrence unit: "${unit}"`);
-      return null;
-  }
-
-  // Return in YYYY-MM-DD format
-  return nextDate.toISOString().split('T')[0];
-}
-
 // Handle task checkbox toggling
 app.post('/task/toggle', authMiddleware, async (req, res) => {
   try {
@@ -7068,91 +8041,36 @@ app.post('/task/toggle', authMiddleware, async (req, res) => {
 
     // Validate that this is actually a task line
     // Updated regex to match tasks in blockquotes too
+    if (isCancelledTaskLine(taskLine)) {
+      debug(`[TASK] Line ${line} is a cancelled task: "${taskLine}"`);
+      return res.status(409).json({ error: 'This task is cancelled; reopen it before checking it off' });
+    }
     if (!taskLine.match(/^(?:\s*>)*\s*- \[[ xX]\]/)) {
       debug(`[TASK] Line ${line} is not a task: "${taskLine}"`);
       return res.status(400).json({ error: 'Not a task line' });
     }
 
-    // Note: markdown_tasks cache was removed - proceeding with file version directly
     debug(`[TASK] Processing task from file: "${taskLine}"`);
 
-    // Check if this is a recurring task (has 🔁 pattern).
-    // Stop capturing at the next date token (RECURRENCE_TERMINATOR_TOKENS) OR a
-    // #tag — anything placed between the rule and a date would otherwise be
-    // swept into the pattern and break calculateNextRecurrence (issue #358).
-    const recurringMatch = taskLine.match(
-      new RegExp(`🔁\\s+(.+?)(?:\\s+(?:${RECURRENCE_TERMINATOR_PATTERN})|$)`)
-    );
-    const isRecurring = !!recurringMatch;
-    let newTaskLine = null;
-
-    // Update the task
-    let updatedLine;
-    if (completed) {
-      // Mark as done and add completion date
-      const today = new Date().toISOString().split('T')[0];
-      updatedLine = taskLine
-        .replace(/^((?:\s*>)*\s*)- \[ \]/, '$1- [x]')  // Keep any blockquote prefix
-        .replace(/✅ \d{4}-\d{2}-\d{2}/, '') // Remove old completion date if exists
-        + ` ✅ ${today}`;
-
-      // If this is a recurring task, create the new occurrence
-      if (isRecurring) {
-        const recurrencePattern = recurringMatch[1].trim();
-        debug(`[TASK] Processing recurring task with pattern: ${recurrencePattern}`);
-
-        // Parse the recurrence pattern and calculate next date
-        const nextDate = calculateNextRecurrence(recurrencePattern, today);
-
-        if (nextDate) {
-          // Create new task line by copying the original but with:
-          // 1. Unchecked checkbox
-          // 2. Updated scheduled date (⏳)
-          // 3. No completion date
-          newTaskLine = taskLine
-            .replace(/^((?:\s*>)*\s*)- \[[ xX]\]/, '$1- [ ]')  // Unchecked
-            .replace(/✅ \d{4}-\d{2}-\d{2}/, '');  // Remove any completion date
-
-          // Update or add scheduled date (⏳)
-          if (newTaskLine.includes('⏳')) {
-            newTaskLine = newTaskLine.replace(/⏳ \d{4}-\d{2}-\d{2}/, `⏳ ${nextDate}`);
-          } else {
-            // Add scheduled date before any existing dates
-            if (newTaskLine.includes('📅')) {
-              newTaskLine = newTaskLine.replace(/📅/, `⏳ ${nextDate} 📅`);
-            } else if (newTaskLine.includes('➕')) {
-              newTaskLine = newTaskLine.replace(/➕/, `⏳ ${nextDate} ➕`);
-            } else {
-              newTaskLine = newTaskLine + ` ⏳ ${nextDate}`;
-            }
-          }
-
-          // Preserve creation date if original task doesn't have one
-          if (!newTaskLine.includes('➕') && !taskLine.includes('➕')) {
-            // Add today as creation date for the new task
-            newTaskLine = newTaskLine + ` ➕ ${today}`;
-          }
-
-          debug(`[TASK] Created new recurring task: ${newTaskLine}`);
-        }
-      }
-    } else {
-      // Mark as not done and remove completion date
-      updatedLine = taskLine
-        .replace(/^((?:\s*>)*\s*)- \[x\]/i, '$1- [ ]')  // Keep any blockquote prefix
-        .replace(/\s+✅ \d{4}-\d{2}-\d{2}/, '');  // Handle multiple spaces before ✅
+    // Builds the checked/unchecked line and, for a 🔁 task, its next
+    // occurrence. A task already in the requested state is left alone, so a
+    // repeated "complete" can't add a second next occurrence (issue #688).
+    const result = toggleTaskInLines(lines, line, completed, getTodayDate());
+    if (result.error) {
+      return res.status(400).json({ error: result.error });
     }
+    const { updatedLine, newTaskLine, changed } = result;
 
-    // Update the file
-    lines[line - 1] = updatedLine;
-
-    // If we have a new recurring task, insert it after the completed one
+    if (!changed) {
+      debug(`[TASK] Line ${line} is already ${completed ? 'done' : 'open'}; nothing to change`);
+      return res.json({ success: true, updatedLine, unchanged: true });
+    }
     if (newTaskLine) {
-      lines.splice(line, 0, newTaskLine); // Insert at position line (after line-1)
+      debug(`[TASK] Created new recurring task: ${newTaskLine}`);
     }
 
     {
-      const { conflict } = await writeFileAtomicCASAsync(filePath, lines.join('\n'), content);
+      const { conflict } = await writeFileAtomicCASAsync(filePath, result.lines.join('\n'), content);
       if (conflict) {
         return res.status(409).json({ error: 'Concurrent update; retry' });
       }
@@ -7166,7 +8084,7 @@ app.post('/task/toggle', authMiddleware, async (req, res) => {
       const db = getReadOnlyDatabase();
       const taskId = `markdown-tasks/local:${dbFilePath}:${line}`;
       const newStatus = completed ? 'done' : 'open';
-      const today = new Date().toISOString().split('T')[0];
+      const today = getTodayDate();
 
       if (completed) {
         db.prepare(`
@@ -7196,9 +8114,80 @@ app.post('/task/toggle', authMiddleware, async (req, res) => {
   }
 });
 
+// Postpone a task (the ⏩ button): move its scheduled/due dates off today
+app.post('/task/postpone', authMiddleware, async (req, res) => {
+  try {
+    const { filePath: file, lineNumber: line } = req.body;
+    debug(`[TASK] Postponing task - file: ${file}, line: ${line}`);
+
+    if (!file || !line) {
+      return res.status(400).json({ error: 'Missing file path or line number' });
+    }
+
+    const filePath = safeVaultPath(file);
+    if (!filePath) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
+
+    const content = await fs.readFile(filePath, 'utf-8');
+    const lines = content.split('\n');
+    const taskLine = lines[line - 1];
+
+    if (!taskLine) {
+      return res.status(400).json({ error: 'Task line not found' });
+    }
+
+    const postponed = postponeTaskLine(taskLine, getTodayDate());
+    if (!postponed) {
+      return res.status(400).json({ error: 'Not an open task with a scheduled or due date' });
+    }
+
+    lines[line - 1] = postponed.line;
+
+    {
+      const { conflict } = await writeFileAtomicCASAsync(filePath, lines.join('\n'), content);
+      if (conflict) {
+        return res.status(409).json({ error: 'Concurrent update; retry' });
+      }
+    }
+
+    // Clear the task query cache so the next page load reflects the change
+    taskQueryCache.clear();
+
+    // Update the database so date-based queries see the new dates right away
+    try {
+      const db = getReadOnlyDatabase();
+      const taskId = `markdown-tasks/local:${path.join(getVaultPath(), file)}:${line}`;
+      if (postponed.dueDate) {
+        db.prepare('UPDATE tasks SET due_date = ? WHERE id = ?').run(postponed.dueDate, taskId);
+      }
+      if (postponed.scheduledDate) {
+        db.prepare(`
+          UPDATE tasks
+          SET metadata = json_set(COALESCE(metadata, '{}'), '$.scheduled_date', ?)
+          WHERE id = ?
+        `).run(postponed.scheduledDate, taskId);
+      }
+    } catch (dbError) {
+      // Log but don't fail - file is the source of truth
+      console.error('[TASK] Failed to update database:', dbError.message);
+    }
+
+    res.json({
+      success: true,
+      updatedLine: postponed.line,
+      scheduledDate: postponed.scheduledDate,
+      dueDate: postponed.dueDate
+    });
+  } catch (error) {
+    console.error('Error postponing task:', error);
+    res.status(500).json({ error: 'Failed to postpone task', details: error.message });
+  }
+});
+
 app.post('/task/edit', authMiddleware, async (req, res) => {
   try {
-    const { filePath: file, lineNumber: line, title, priority, dueDate, scheduledDate, startDate, tags, completed } = req.body;
+    const { filePath: file, lineNumber: line, title, priority, dueDate, scheduledDate, startDate, tags, completed, status } = req.body;
     debug(`[TASK] Editing task - file: ${file}, line: ${line}`);
 
     if (!file || !line) {
@@ -7207,7 +8196,6 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
     if (!title || !title.trim()) {
       return res.status(400).json({ error: 'Task title is required' });
     }
-
     const filePath = path.join(VAULT_PATH, file);
 
     // Security: prevent directory traversal
@@ -7223,15 +8211,20 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Task line not found' });
     }
 
-    if (!taskLine.match(/^(?:\s*>)*\s*- \[[ xX]\]/)) {
+    if (!EDITABLE_TASK_LINE.test(taskLine)) {
       return res.status(400).json({ error: 'Not a task line' });
+    }
+
+    const newStatus = requestedTaskStatus({ status, completed }, taskStatusOfLine(taskLine));
+    if (!newStatus) {
+      return res.status(400).json({ error: 'Unknown task status' });
     }
 
     // Preserve leading whitespace / blockquote prefix
     const prefixMatch = taskLine.match(/^((?:\s*>)*\s*)/);
     const prefix = prefixMatch ? prefixMatch[1] : '';
 
-    const checkbox = completed === true || completed === 'true' ? '[x]' : '[ ]';
+    const checkbox = checkboxForStatus(newStatus);
 
     const priorityEmojis = { highest: '🔺', high: '⏫', medium: '🔼', low: '🔽', lowest: '⏬' };
     const priorityEmoji = priority && priorityEmojis[priority] ? priorityEmojis[priority] : '';
@@ -7246,17 +8239,9 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
     const creationMatch = taskLine.match(/➕\s*(\d{4}-\d{2}-\d{2})/);
     const creationDate = creationMatch ? `➕ ${creationMatch[1]}` : '';
 
-    // Handle completion date
-    let completionDate = '';
-    const isCompleted = completed === true || completed === 'true';
-    if (isCompleted) {
-      const existingCompletion = taskLine.match(/✅\s*(\d{4}-\d{2}-\d{2})/);
-      if (existingCompletion) {
-        completionDate = `✅ ${existingCompletion[1]}`;
-      } else {
-        completionDate = `✅ ${new Date().toISOString().split('T')[0]}`;
-      }
-    }
+    // ✅ for Completed, ❌ for Canceled; Todo and In Progress carry neither
+    const completionDate = closingDateToken(newStatus, taskLine, getTodayDate());
+    const isCompleted = newStatus === 'done';
 
     // Normalise tags input (array or comma/space-separated string)
     let tagList = [];
@@ -7300,12 +8285,13 @@ app.post('/task/edit', authMiddleware, async (req, res) => {
       const db = getReadOnlyDatabase();
       const dbFilePath = path.join('vault', file);
       const taskId = `markdown-tasks/local:${dbFilePath}:${line}`;
-      const newStatus = isCompleted ? 'done' : 'open';
+      // In Progress is still open work, so it stays in open-task lists
+      const dbStatus = { todo: 'open', in_progress: 'open', done: 'done', cancelled: 'cancelled' }[newStatus];
       if (isCompleted) {
-        const today = new Date().toISOString().split('T')[0];
-        db.prepare('UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?').run(newStatus, today, taskId);
+        const today = getTodayDate();
+        db.prepare('UPDATE tasks SET status = ?, completed_at = ? WHERE id = ?').run(dbStatus, today, taskId);
       } else {
-        db.prepare('UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?').run(newStatus, taskId);
+        db.prepare('UPDATE tasks SET status = ?, completed_at = NULL WHERE id = ?').run(dbStatus, taskId);
       }
     } catch (dbError) {
       console.error('[TASK] Failed to update database after edit:', dbError.message);
@@ -7336,12 +8322,7 @@ app.post('/api/track/start', authMiddleware, express.json(), async (req, res) =>
       return res.status(400).json({ success: false, message: 'Description required' });
     }
 
-    const { execSync } = await import('child_process');
-    execSync(`bin/track start "${description.replace(/"/g, '\\"')}"`, {
-      cwd: path.join(__dirname, '..'),
-      encoding: 'utf8',
-      stdio: 'pipe'
-    });
+    await runTrackCommand(['start', '--', description]);
     res.json({ success: true, message: 'Timer started' });
   } catch (error) {
     console.error('Error starting timer:', error);
@@ -7352,16 +8333,85 @@ app.post('/api/track/start', authMiddleware, express.json(), async (req, res) =>
 // Stop time tracking timer
 app.post('/api/track/stop', authMiddleware, async (req, res) => {
   try {
-    const { execSync } = await import('child_process');
-    execSync('bin/track stop', {
-      cwd: path.join(__dirname, '..'),
-      encoding: 'utf8',
-      stdio: 'pipe'
-    });
+    await runTrackCommand(['stop']);
     res.json({ success: true, message: 'Timer stopped' });
   } catch (error) {
     console.error('Error stopping timer:', error);
     res.status(500).json({ success: false, message: 'Failed to stop timer' });
+  }
+});
+
+// ── Fasting timer API ────────────────────────────────────────────────────────
+
+// RangeError from fasting.js = a start time that is in the future or overlaps
+// the last fast; TypeError = malformed input.
+function fastErrorResponse(res, error, fallback) {
+  if (error.code === 'EEXIST') {
+    return res.status(409).json({ success: false, message: 'A fast is already in progress' });
+  }
+  if (error.message === 'No fast in progress') {
+    return res.status(409).json({ success: false, message: error.message });
+  }
+  if (error instanceof RangeError || error instanceof TypeError) {
+    return res.status(400).json({ success: false, message: error.message });
+  }
+  console.error(`${fallback}:`, error);
+  return res.status(500).json({ success: false, message: fallback });
+}
+
+function readFastBody(body) {
+  const { startTime, goalHours } = body ?? {};
+  if (startTime !== undefined && typeof startTime !== 'string') {
+    throw new TypeError('startTime must be a valid timestamp');
+  }
+  if (goalHours !== undefined && !isValidGoalHours(goalHours)) {
+    throw new TypeError('goalHours must be a positive number of hours');
+  }
+  return { startTime, goalHours };
+}
+
+app.post('/api/fast/start', authMiddleware, express.json(), async (req, res) => {
+  try {
+    const { startTime, goalHours } = readFastBody(req.body);
+    const fast = await startFast(startTime ?? null, goalHours ?? null);
+    res.json({ success: true, ...fast });
+  } catch (error) {
+    fastErrorResponse(res, error, 'Failed to start fast');
+  }
+});
+
+app.post('/api/fast/update', authMiddleware, express.json(), async (req, res) => {
+  try {
+    const { startTime, goalHours } = readFastBody(req.body);
+    const fast = await updateFast({ startTime, goalHours });
+    res.json({ success: true, ...fast });
+  } catch (error) {
+    fastErrorResponse(res, error, 'Failed to update fast');
+  }
+});
+
+app.post('/api/fast/stop', authMiddleware, express.json(), async (req, res) => {
+  try {
+    const { goalHours } = readFastBody({ goalHours: req.body?.goalHours });
+    const result = await stopFast(goalHours ?? null);
+    res.json({ success: true, ...result });
+  } catch (error) {
+    fastErrorResponse(res, error, 'Failed to stop fast');
+  }
+});
+
+app.get('/api/fast/status', authMiddleware, async (req, res) => {
+  try {
+    const fast = await getCurrentFast();
+    if (!fast) {
+      const lastEnd = await getLastFastEnd();
+      return res.json({ running: false, lastEnd });
+    }
+    const elapsedMs = Date.now() - new Date(fast.startTime).getTime();
+    res.json({ running: true, startTime: fast.startTime, elapsedMs, goalHours: fast.goalHours });
+  } catch (error) {
+    console.error('Error getting fast status:', error);
+    res.status(500).json({ success: false, message: 'Failed to get fast status' });
   }
 });
 
@@ -7393,6 +8443,8 @@ app.post('/api/task-timer/start', authMiddleware, express.json(), async (req, re
     taskTimerSyncedItems = null;
     triggerTaskTimerSync();
 
+    armTaskTimerBoundary();
+    await persistTimers();
     res.json({ success: true, message: 'Task timer started', item: items[0] });
   } catch (error) {
     console.error('Error starting task timer:', error);
@@ -7418,6 +8470,8 @@ app.post('/api/task-timer/stop', authMiddleware, async (req, res) => {
     };
     taskTimerSyncedItems = null;
 
+    clearTaskTimerBoundary();
+    await persistTimers();
     res.json({ success: true, message: 'Task timer stopped' });
   } catch (error) {
     console.error('Error stopping task timer:', error);
@@ -7449,6 +8503,7 @@ app.post('/api/task-timer/skip', authMiddleware, async (req, res) => {
       const freshItems = (await getTodayTaskTimerItems()).filter(item => !taskTimerState.seenIds.has(item.id));
       if (freshItems.length === 0) {
         taskTimerState.isRunning = false;
+        await persistTimers();
         return res.json({ success: true, message: 'All tasks completed!' });
       }
       taskTimerState.items = freshItems;
@@ -7463,6 +8518,8 @@ app.post('/api/task-timer/skip', authMiddleware, async (req, res) => {
     taskTimerState.isPaused = false;
     taskTimerState.pausedAt = null;
 
+    armTaskTimerBoundary();
+    await persistTimers();
     res.json({ success: true, message: 'Skipped to next item', item: taskTimerState.currentItem });
   } catch (error) {
     console.error('Error skipping task timer:', error);
@@ -7476,6 +8533,8 @@ app.post('/api/task-timer/pause', authMiddleware, async (req, res) => {
   }
   taskTimerState.isPaused = true;
   taskTimerState.pausedAt = new Date().toISOString();
+  clearTaskTimerBoundary();
+  await persistTimers();
   res.json({ success: true });
 });
 
@@ -7489,9 +8548,70 @@ app.post('/api/task-timer/resume', authMiddleware, async (req, res) => {
   taskTimerState.startTime = adjustedStart.toISOString();
   taskTimerState.isPaused = false;
   taskTimerState.pausedAt = null;
+  armTaskTimerBoundary();
+  await persistTimers();
   res.json({ success: true });
 });
 
+
+// Pomodoro timer API endpoints
+app.post('/api/pomodoro/start', authMiddleware, async (req, res) => {
+  if (!getPomodoroConfig().enabled) {
+    return res.status(400).json({ success: false, message: 'Pomodoro timer is not enabled' });
+  }
+  clearPomodoroNudges();
+  pomodoroState = startPomodoro();
+  armPomodoroBoundary();
+  await persistTimers();
+  res.json({ success: true, message: 'Pomodoro started' });
+});
+
+app.post('/api/pomodoro/stop', authMiddleware, async (req, res) => {
+  await stopPomodoro();
+  res.json({ success: true, message: 'Pomodoro stopped' });
+});
+
+app.post('/api/pomodoro/next', authMiddleware, async (req, res) => {
+  if (!pomodoroState.isRunning || !pomodoroState.awaitingStart) {
+    return res.status(400).json({ success: false, message: 'No interval waiting to start' });
+  }
+  clearPomodoroNudges();
+  pomodoroState = startHeldInterval(pomodoroState);
+  armPomodoroBoundary();
+  await persistTimers();
+  res.json({ success: true, message: 'Next interval started' });
+});
+
+app.post('/api/pomodoro/skip', authMiddleware, async (req, res) => {
+  if (!pomodoroState.isRunning || pomodoroState.awaitingStart) {
+    return res.status(400).json({ success: false, message: 'No interval running' });
+  }
+  clearPomodoroNudges();
+  pomodoroState = skipInterval(pomodoroState, getPomodoroConfig());
+  armPomodoroBoundary();
+  await persistTimers();
+  res.json({ success: true, message: 'Skipped to next interval' });
+});
+
+app.post('/api/pomodoro/pause', authMiddleware, async (req, res) => {
+  if (!pomodoroState.isRunning || pomodoroState.isPaused || pomodoroState.awaitingStart) {
+    return res.status(400).json({ success: false });
+  }
+  pomodoroState = pausePomodoro(pomodoroState);
+  clearPomodoroBoundary();
+  await persistTimers();
+  res.json({ success: true });
+});
+
+app.post('/api/pomodoro/resume', authMiddleware, async (req, res) => {
+  if (!pomodoroState.isRunning || !pomodoroState.isPaused) {
+    return res.status(400).json({ success: false });
+  }
+  pomodoroState = resumePomodoro(pomodoroState);
+  armPomodoroBoundary();
+  await persistTimers();
+  res.json({ success: true });
+});
 
 // Task detail page - uses tasks table (from plugins)
 // Use wildcard to capture task IDs with slashes (e.g., markdown-tasks/local:vault/file.md:123)
@@ -7508,6 +8628,10 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
     let rawScheduledDate = null;
     let rawStartDate = null;
     let rawTags = [];
+    // The checkbox on disk (Todo, In Progress, Completed or Canceled). The
+    // file decides when it can: the markdown-tasks sync reads only [ ] and
+    // [x] lines, so the database can't tell In Progress or Canceled apart.
+    let rawStatus = null;
 
     // For markdown tasks, always parse the raw line from the file so the edit form
     // reflects the current on-disk state (dates/tags may have been edited since the
@@ -7525,7 +8649,9 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
           const lines = content.split('\n');
           const taskLine = lines[lineNumber - 1];
 
-          if (taskLine && /^\s*- \[[ xX-]\]/.test(taskLine)) {
+          if (taskLine && EDITABLE_TASK_LINE.test(taskLine)) {
+            rawStatus = taskStatusOfLine(taskLine);
+
             // Extract dates (always needed so the edit form shows current values)
             const dueDateMatch = taskLine.match(/📅\s*(\d{4}-\d{2}-\d{2})/);
             const scheduledDateMatch = taskLine.match(/⏳\s*(\d{4}-\d{2}-\d{2})/);
@@ -7542,15 +8668,12 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
             if (!task) {
               // Extract task text (remove checkbox and metadata)
               let title = taskLine
-                .replace(/^\s*- \[[ xX-]\]\s*/, '')  // Remove checkbox
+                .replace(/^(?:\s*>)*\s*- \[[ xX/-]\]\s*/, '')  // Remove checkbox
                 .replace(/[⏫🔼🔽⏬🔺]\s*/g, '')     // Remove priority icons
-                .replace(/[➕⏳📅🛫✅]\s*\d{4}-\d{2}-\d{2}/g, '')  // Remove dates
+                .replace(/(?:➕|⏳|📅|🛫|✅|❌)\s*\d{4}-\d{2}-\d{2}/gu, '')  // Remove dates
                 .replace(/🔁\s+\S+(?:\s+\S+)*/g, '')  // Remove recurrence
                 .replace(/#[\w/-]+/g, '')            // Remove tags
                 .trim();
-
-              // Check completion status
-              const isCompleted = /^\s*- \[[xX]\]/.test(taskLine);
 
               // Extract priority
               let priority = null;
@@ -7564,7 +8687,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
               task = {
                 id: taskId,
                 title: title || '(empty task)',
-                status: isCompleted ? 'done' : 'open',
+                status: rawStatus === 'done' ? 'done' : 'open',
                 priority,
                 source: 'markdown-tasks/local',
                 description: null,
@@ -7598,6 +8721,10 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
 
     const esc = escapeHtmlEntities;
 
+    // Status the edit form starts on: the file's checkbox, else the database's
+    const currentStatus = rawStatus
+      || ({ done: 'done', completed: 'done', cancelled: 'cancelled' }[task.status] || 'todo');
+
     // Build body content based on whether this is an editable markdown task
     let bodyContent;
     if (isMarkdownTask) {
@@ -7614,9 +8741,11 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
 
           <!-- Status -->
           <div class="mb-3">
-            <div class="form-check">
-              <input class="form-check-input" type="checkbox" id="taskCompleted" name="completed" value="true" ${task.status === 'done' ? 'checked' : ''}>
-              <label class="form-check-label fw-semibold" for="taskCompleted">Completed</label>
+            <div class="form-label fw-semibold" id="taskStatusLabel">Status</div>
+            <div class="btn-group w-100 task-status-group" role="radiogroup" aria-labelledby="taskStatusLabel">
+              ${TASK_STATUSES.map(s => `
+              <input type="radio" class="btn-check" name="status" id="taskStatus-${s.value}" value="${s.value}" autocomplete="off" ${s.value === currentStatus ? 'checked' : ''}>
+              <label class="btn btn-outline-primary flex-fill px-1" for="taskStatus-${s.value}"><i class="${s.icon} me-1"></i>${s.label}</label>`).join('')}
             </div>
           </div>
 
@@ -7685,7 +8814,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
         <div class="mb-4">
           <h6 class="text-muted mb-2">Source</h6>
           <div><i class="fas fa-plug me-2"></i>${esc(task.source)}</div>
-          ${editFileRelPath ? `<div class="mt-1"><a href="/${esc(editFileRelPath)}" class="text-primary"><i class="fas fa-file-alt me-1"></i>${esc(editFilePath)}</a></div>` : ''}
+          ${editFileRelPath ? `<div class="mt-1"><a href="/${esc(editFileRelPath)}"><i class="fas fa-file-alt me-1"></i>${esc(editFilePath)}</a></div>` : ''}
         </div>
         <div class="d-flex gap-2 flex-wrap">
           ${editFileRelPath ? `<a href="/${esc(editFileRelPath)}" class="btn btn-primary"><i class="fas fa-edit me-2"></i>Edit File</a>` : ''}
@@ -7709,7 +8838,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
           scheduledDate: form.scheduledDate.value || null,
           startDate: form.startDate.value || null,
           tags: form.tags.value.trim() || null,
-          completed: form.completed.checked
+          status: form.status.value
         };
         try {
           const resp = await fetch('/task/edit', {
@@ -7779,7 +8908,8 @@ app.get('/*path', authMiddleware, async (req, res) => {
     let fullPath = path.join(VAULT_PATH, urlPath);
 
     // Security: prevent directory traversal
-    if (!fullPath.startsWith(VAULT_PATH)) {
+    const relativePath = path.relative(VAULT_PATH, fullPath);
+    if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
       return res.status(403).send('Access denied');
     }
 
@@ -7791,7 +8921,8 @@ app.get('/*path', authMiddleware, async (req, res) => {
       if (error.code === 'ENOENT' && !path.extname(urlPath)) {
         // No extension and file not found - try adding .md
         const mdPath = fullPath + '.md';
-        if (mdPath.startsWith(VAULT_PATH)) {
+        const mdRelativePath = path.relative(VAULT_PATH, mdPath);
+        if (!mdRelativePath.startsWith('..') && !path.isAbsolute(mdRelativePath)) {
           try {
             stats = await fs.stat(mdPath);
             fullPath = mdPath;
@@ -7826,18 +8957,13 @@ app.get('/*path', authMiddleware, async (req, res) => {
           : await getCachedRender(fullPath, urlPath);
         // Inject live timer widgets (not cached)
         const currentTimer = await getCurrentTimer();
+        const showFasting = /^\/?diary\//.test(urlPath);
+        const widgetsHtml = await getActivityBar({ timer: currentTimer, showFasting });
 
-        const widgetsHtml = `
-          <div class="row g-3 mb-3">
-            <div class="col-12 col-lg-6">
-              ${getTimerWidget(currentTimer)}
-            </div>
-            <div class="col-12 col-lg-6">
-              ${await getTaskTimerWidget()}
-            </div>
-          </div>`;
-
-        const html = cachedHtml.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml);
+        const html = injectRoleReplyForms(
+          cachedHtml.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml),
+          path.relative(VAULT_PATH, fullPath)
+        );
         res.send(html);
       } else if (fullPath.endsWith('.toml')) {
         const html = await renderToml(fullPath, urlPath);
@@ -7862,11 +8988,102 @@ app.get('/*path', authMiddleware, async (req, res) => {
   }
 });
 
+/**
+ * Bring back the Task Timer and the Pomodoro that were running when this
+ * process's predecessor exited (#655).
+ *
+ * The saved state is only the starting point: both timers derive their
+ * remaining time from a start time, so the catch-up for the downtime is the
+ * same catch-up as for a tab nobody looked at. advanceTimerIfNeeded() walks
+ * the Task Timer through whatever work and rest phases elapsed (stopping it if
+ * the items ran out), and advancePomodoroIfNeeded() ends an interval that
+ * finished while the server was down, leaving it held for the user exactly as
+ * it would have been. Neither invents a parallel path.
+ *
+ * A paused timer comes back paused, and the time the server spent down does
+ * not count against it: remaining time is frozen at pausedAt, and resuming
+ * shifts startTime forward by the whole pause. That is what pausing already
+ * means here -- a pause buys the time back -- and a restart is not a reason to
+ * change it. The staleness rule in timer-state-store.js is what stops a pause
+ * left overnight from reappearing.
+ */
+async function restoreTimers() {
+  let restored;
+  try {
+    restored = await loadTimerState();
+  } catch (error) {
+    console.error('Could not read saved timer state:', error.message);
+    return;
+  }
+
+  if (restored.discarded) {
+    console.log(`Saved timer state discarded (${restored.discarded}).`);
+    return;
+  }
+
+  // Install both saved states before catch-up: advancing either timer can
+  // persist the pair, so the other must already be restored.
+  let restoreTaskTimer = false;
+  if (restored.taskTimer) {
+    restoreTaskTimer = restored.taskTimer.isRunning;
+    taskTimerState = restored.taskTimer;
+  }
+
+  if (restored.pomodoro?.isRunning) {
+    pomodoroState = restored.pomodoro;
+  }
+
+  if (restoreTaskTimer) {
+    advanceTimerIfNeeded();
+    armTaskTimerBoundary();
+    // advanceTimerIfNeeded() stops a timer whose items all elapsed while the
+    // server was down, so this reads the state after the catch-up.
+    console.log(taskTimerState.isRunning
+      ? 'Task timer restored.'
+      : 'Task timer restored, and finished: no items left.');
+  }
+
+  if (restored.pomodoro?.isRunning) {
+    advancePomodoroIfNeeded();
+    armPomodoroBoundary();
+    console.log('Pomodoro restored.');
+  }
+}
+
+try {
+  await restoreTimers();
+} catch (error) {
+  console.error('Timer restore failed:', error.message);
+}
+
 // Start server with extended timeout
-const server = app.listen(PORT, '127.0.0.1', () => {
+// Bind to loopback by default (nginx fronts it on a VPS). Docker sets
+// WEB_HOST=0.0.0.0 so the published port can reach the container.
+const HOST = process.env.WEB_HOST || '127.0.0.1';
+const server = app.listen(PORT, HOST, () => {
   console.log(`Web server running on http://localhost:${PORT}`);
   console.log(`Username: ${process.env.WEB_USER || 'admin'}`);
   console.log(`Password: ${process.env.WEB_PASSWORD || '(set WEB_PASSWORD in .env)'}`);
+  if (getMcpConfig().enabled) {
+    getOrCreateMcpToken();
+    console.log(`MCP endpoint: http://localhost:${PORT}${MCP_PATH} (bearer token in .env as ${MCP_TOKEN_ENV})`);
+  }
+  // Build the vault file index now so the first dataview page doesn't wait for it
+  DataviewAPI.getCachedAllFiles(VAULT_PATH).catch((error) => {
+    console.error('Initial vault file index build failed:', error.message);
+  });
+});
+
+attachConsole(server, {
+  authenticate: (req, { bearerOnly = false } = {}) => new Promise((resolve) => {
+    sessionParser(req, {}, () => resolve(
+      bearerOnly
+        ? Boolean(req.headers.authorization &&
+          req.headers.authorization.startsWith('Bearer ') &&
+          req.headers.authorization.slice(7) === validPassword)
+        : isAuthenticatedRequest(req)
+    ));
+  })
 });
 
 // Set server timeout to 5 minutes to match AI processing time

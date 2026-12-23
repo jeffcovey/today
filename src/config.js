@@ -1,9 +1,10 @@
 // Configuration helper for JavaScript modules
-import { readFileSync, existsSync, mkdirSync, unlinkSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, statSync, unlinkSync } from 'fs';
 import { writeFileAtomic } from './fs-atomic.js';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { parse, stringify } from 'smol-toml';
+import { APP_DIRNAME } from './vault-app-files.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -11,6 +12,8 @@ const PROJECT_ROOT = join(__dirname, '..');
 
 let configCache = null;
 let lastReadTime = 0;
+let cachedConfigPath = null;
+let cachedConfigMtime = null;
 const CACHE_TTL = 60000; // Cache for 1 minute
 
 const CONFIG_PATH_FILE = join(PROJECT_ROOT, '.data', 'config-path');
@@ -175,12 +178,22 @@ function parseConfigWithRecovery(content) {
 
 function readConfig() {
   const now = Date.now();
-  if (configCache && (now - lastReadTime) < CACHE_TTL) {
+  const configPath = getConfigPath();
+  let configMtime = null;
+  try {
+    configMtime = statSync(configPath).mtimeMs;
+  } catch {
+    // The TTL remains the fallback when the config file cannot be statted.
+  }
+  if (configCache &&
+      cachedConfigPath === configPath &&
+      (configMtime === null || cachedConfigMtime === configMtime) &&
+      (now - lastReadTime) < CACHE_TTL) {
     return configCache;
   }
 
   try {
-    const configContent = readFileSync(getConfigPath(), 'utf8');
+    const configContent = readFileSync(configPath, 'utf8');
     const { config } = parseConfigWithRecovery(configContent);
 
     // Apply deployment-specific AI overrides at runtime
@@ -199,8 +212,13 @@ function readConfig() {
 
     configCache = config;
     lastReadTime = now;
+    cachedConfigPath = configPath;
+    cachedConfigMtime = configMtime;
     return configCache;
   } catch {
+    configCache = null;
+    cachedConfigPath = null;
+    cachedConfigMtime = null;
     // Return defaults if config can't be read (file missing, permissions, etc.)
     return {
       timezone: 'America/New_York'
@@ -215,6 +233,8 @@ function readConfig() {
 export function clearConfigCache() {
   configCache = null;
   lastReadTime = 0;
+  cachedConfigPath = null;
+  cachedConfigMtime = null;
 }
 
 export function getTimezone() {
@@ -294,6 +314,20 @@ export function getAbsoluteVaultPath() {
 }
 
 /**
+ * The directory inside the vault that holds Today's own files — the themes it
+ * offers, the calm panel's quotes and links. `today` by default; an empty
+ * string keeps them at the vault root, which is where they used to live.
+ *
+ * Only a name, not a path: these files are in the vault because they are
+ * edited like notes, so they stay inside it.
+ */
+export function getAppDirectory() {
+  const config = readConfig();
+  const configured = config.app_directory;
+  return configured === undefined ? APP_DIRNAME : String(configured);
+}
+
+/**
  * Get all focus presets from config.
  * Returns an object mapping preset names to their config.
  */
@@ -329,4 +363,23 @@ export function applyDeploymentOverrides(aiOverrides, outputPath) {
   }
 
   writeFileAtomic(outputPath, stringify(config));
+}
+/**
+ * Public https base for this deployment, e.g. https://today.example.com.
+ *
+ * The deployment name is recorded in .data/deployment-name but the provider is
+ * not, so the domain has to be looked up across providers. Returns null when
+ * this deployment has no domain — a laptop, typically — and callers should
+ * then leave links out rather than inventing one.
+ */
+export function getPublicBaseUrl() {
+  const name = getDeploymentName();
+  if (!name) return null;
+
+  const deployments = getConfig('deployments') || {};
+  for (const provider of Object.values(deployments)) {
+    const domain = provider?.[name]?.domain;
+    if (domain) return `https://${domain.replace(/^https?:\/\//, '').replace(/\/$/, '')}`;
+  }
+  return null;
 }

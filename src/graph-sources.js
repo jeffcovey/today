@@ -42,7 +42,12 @@ const sources = {
     buildQuery(metric, dateModifier) {
       const dbName = this.resolveMetric(metric);
       return `SELECT date, value, units FROM health_metrics WHERE metric_name = '${dbName}' AND date >= DATE('now', '${dateModifier}') ORDER BY date ASC`;
-    }
+    },
+    // Health data arrives in exports, and an export may stop partway through
+    // its newest day. That day, across every metric, is taken as the day the
+    // data was collected: if the export ran later, the cost is a day drawn
+    // one export late, never a partial day drawn as a whole one.
+    collectedQuery: 'SELECT MAX(date) FROM health_metrics'
   },
 
   finance: {
@@ -50,7 +55,8 @@ const sources = {
     listMetrics(db) {
       const builtIn = [
         { name: 'Expenses', description: 'Total expenses (negative amounts)' },
-        { name: 'Income', description: 'Total income (positive amounts)' }
+        { name: 'Income', description: 'Total income (positive amounts)' },
+        { name: 'Debt', description: 'Total owed on credit cards, loans and other debt accounts, month by month' }
       ];
 
       // Get dynamic category groups from database
@@ -59,10 +65,21 @@ const sources = {
           const rows = db.prepare(
             "SELECT DISTINCT category_group FROM financial_transactions WHERE category_group IS NOT NULL AND category_group != '' ORDER BY category_group"
           ).all();
-          const categories = rows.map(r => ({
-            name: r.category_group,
-            description: `Category group: ${r.category_group}`
-          }));
+          const groups = rows.map(r => r.category_group);
+          const literal = new Set(groups);
+          // A group literally named "X: Income" keeps that name, so the
+          // directional metric it would shadow is not offered (buildQuery
+          // resolves the name to the literal group too).
+          const categories = groups.flatMap(group => [
+            { name: group, description: `${group} (category group, net)` },
+            ...['Income', 'Expenses']
+              .map(direction => `${group}: ${direction}`)
+              .filter(name => !literal.has(name))
+              .map(name => ({
+                name,
+                description: `${name} (category group, ${name.endsWith('Income') ? 'inflows' : 'outflows'} only)`
+              }))
+          ]);
           return [...builtIn, ...categories];
         } catch {
           return builtIn;
@@ -75,18 +92,91 @@ const sources = {
     },
     buildQuery(metric, dateModifier) {
       const monthExpr = "strftime('%Y-%m', date)";
+      const quote = (s) => `'${String(s).replace(/'/g, "''")}'`;
       let amountFilter;
 
-      if (metric === 'Expenses') {
+      // "<group>: Income" and "<group>: Expenses" split one category group by
+      // direction, so a group holding both, like a side business whose income
+      // has its own category, can be graphed as income against expenses.
+      const split = metric.match(/^(.+):\s*(Income|Expenses)$/);
+
+      if (metric === 'Debt') {
+        // Only today's balances are stored, so each month-end balance is
+        // today's minus the transactions dated after that month ended.
+        // A month is a reading at its last day, so it is kept when that day
+        // falls in the window, and only when the stored transactions reach
+        // back far enough to undo everything since.
+        return `WITH RECURSIVE months_gen(n) AS (
+  SELECT 0
+  UNION ALL
+  SELECT n + 1 FROM months_gen
+  WHERE date('now', 'start of month', (-n) || ' months', '-1 day') >= DATE('now', '${dateModifier}')
+),
+months AS (
+  SELECT
+    strftime('%Y-%m', date('now', 'start of month', -n || ' months')) AS month,
+    date('now', 'start of month', (1-n) || ' months', '-1 day') AS month_end
+  FROM months_gen
+  WHERE date('now', 'start of month', (1-n) || ' months', '-1 day') >= DATE('now', '${dateModifier}')
+),
+debt_accounts AS (
+  SELECT source, budget_id, account_id, account, balance,
+    (SELECT DATE(MIN(date), '-1 day') FROM financial_transactions
+      WHERE source = ab.source AND superseded_by IS NULL) AS complete_from
+  FROM account_balances ab
+  WHERE type IN ('creditCard', 'lineOfCredit', 'otherDebt', 'mortgage', 'autoLoan', 'studentLoan', 'personalLoan', 'medicalDebt', 'otherLiability')
+),
+monthly_debt AS (
+  SELECT
+    m.month,
+    SUM(da.balance - COALESCE((
+      SELECT SUM(ft.amount)
+      FROM financial_transactions ft
+      WHERE ft.source = da.source
+        AND json_extract(ft.metadata, '$.budget_id') = da.budget_id
+        AND json_extract(ft.metadata, '$.account_id') = da.account_id
+        AND ft.superseded_by IS NULL
+        AND IFNULL(ft.scheduled, 0) = 0
+        AND DATE(ft.date) > m.month_end
+        AND DATE(ft.date) <= DATE('now')
+    ), 0)) AS total_debt,
+    MIN(m.month_end >= IFNULL(da.complete_from, DATE('now'))) AS complete
+  FROM months m
+  CROSS JOIN debt_accounts da
+  GROUP BY m.month
+  HAVING complete
+)
+SELECT month, ABS(total_debt) AS value, '$' AS units
+FROM monthly_debt
+ORDER BY month ASC`;
+      } else if (metric === 'Expenses') {
         amountFilter = 'amount < 0';
       } else if (metric === 'Income') {
         amountFilter = 'amount > 0';
+      } else if (split) {
+        // A category group whose literal name is the metric wins, so a group
+        // named "Business: Income" before this syntax existed still means
+        // what it did; only otherwise is the name split by direction.
+        const [, group, direction] = split;
+        const directional = `category_group = ${quote(group.trim())} AND amount ${direction === 'Income' ? '>' : '<'} 0`;
+        amountFilter = `(category_group = ${quote(metric)} OR (${directional} AND NOT EXISTS (SELECT 1 FROM financial_transactions WHERE category_group = ${quote(metric)})))`;
       } else {
         // Treat as a category_group name
-        amountFilter = `category_group = '${metric.replace(/'/g, "''")}'`;
+        amountFilter = `category_group = ${quote(metric)}`;
       }
 
-      return `SELECT ${monthExpr} as month, ABS(SUM(amount)) as total, '$' as units FROM financial_transactions WHERE ${amountFilter} AND date >= DATE('now', '${dateModifier}') GROUP BY ${monthExpr} ORDER BY month ASC`;
+      // Count only what happened, once, as bin/finance does: not a row a
+      // higher-precedence source superseded (the same transaction from a
+      // second plugin), not a scheduled or future projection, and not a
+      // transfer between accounts, which is neither income nor expense.
+      const reportable = [
+        'superseded_by IS NULL',
+        'IFNULL(scheduled, 0) = 0',
+        'IFNULL(transfer, 0) = 0',
+        "date <= DATE('now')"
+      ].join(' AND ');
+
+      return `SELECT ${monthExpr} as month, ABS(SUM(amount)) as total, '$' as units FROM financial_transactions WHERE ${amountFilter} AND ${reportable} AND date >= DATE('now', '${dateModifier}') GROUP BY ${monthExpr} ORDER BY month ASC`;
     }
   },
 
@@ -194,6 +284,16 @@ export function buildQuery(sourceName, metric, dateModifier) {
     throw new Error(`Unknown source: "${sourceName}". Available: ${Object.keys(sources).join(', ')}`);
   }
   return source.buildQuery(metric, dateModifier);
+}
+
+/**
+ * SQL for the day a source's data was last collected, for sources gathered
+ * now and then rather than as things happen; null for the rest.
+ * @param {string} sourceName - Source name
+ * @returns {string|null} SQL query producing one YYYY-MM-DD value
+ */
+export function collectedDateQuery(sourceName) {
+  return sources[sourceName]?.collectedQuery || null;
 }
 
 /**

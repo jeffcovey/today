@@ -14,6 +14,9 @@ const projectRoot = process.env.PROJECT_ROOT || process.cwd();
 const logsDirectory = config.logs_directory || `${process.env.VAULT_PATH}/logs`;
 const retentionDays = config.retention_days || 30;
 const cleanupOldFiles = config.cleanup_old_files || false;
+// READ_ONLY=true (an MCP server's pre-read sync): read the latest export and
+// leave the older ones in place for the next full sync to clean up.
+const readOnly = process.env.READ_ONLY === 'true';
 
 const logsDir = path.join(projectRoot, logsDirectory);
 
@@ -137,7 +140,8 @@ function calculateStreak(log, todayInt, isLimitHabit = false) {
   return streak;
 }
 
-// Determine status from log entry type
+// Determine status from log entry type, or null for an entry that says
+// nothing about the day (a HealthKit sync event or an unknown type)
 function getStatus(logType) {
   // Status types from Streaks (via CSV export):
   // 1 = completed_manually
@@ -153,13 +157,15 @@ function getStatus(logType) {
     case 2:
       return 'completed';
     case 4:
-      return 'skipped';
+      return 'skipped'; // a skip, a paused day, or a day the habit isn't scheduled
     case 7:
     case 11:
     case 15:
       return 'partial';
+    case 5:
+      return 'missed';
     default:
-      return 'skipped'; // 5 = missed, others unknown
+      return null; // type 9 and unknown types: ignore them
   }
 }
 
@@ -236,18 +242,27 @@ for (const task of data.tasks || []) {
   for (const entry of logEntries) {
     const dateKey = entry.d;
     if (!byDate[dateKey]) {
-      byDate[dateKey] = { totalValue: 0, status: 'skipped', entries: [] };
+      byDate[dateKey] = { totalValue: 0, status: null, entries: [] };
     }
     byDate[dateKey].entries.push(entry);
     byDate[dateKey].totalValue += entry.p || 0;
 
-    // Take the "best" status for the day
+    // Take the "best" status for the day: completed > partial > the rest.
+    // Between a miss and a skip, the later log entry wins, so a day marked
+    // skipped after Streaks auto-logged a miss counts as skipped.
+    // Entries with no status (type 9, unknown types) take no part in this.
     const entryStatus = getStatus(entry.t);
-    if (entryStatus === 'completed') {
-      byDate[dateKey].status = 'completed';
-    } else if (entryStatus === 'partial' && byDate[dateKey].status !== 'completed') {
-      byDate[dateKey].status = 'partial';
+    const rank = { skipped: 0, missed: 0, partial: 1, completed: 2 };
+    const current = byDate[dateKey].status;
+    if (entryStatus !== null && (current === null || rank[entryStatus] >= rank[current])) {
+      byDate[dateKey].status = entryStatus;
     }
+  }
+
+  // A day whose entries are all ignored (type 9, unknown types) counts as a
+  // day with no entries: no row for a past day, and pending for today.
+  for (const [dateKey, dayData] of Object.entries(byDate)) {
+    if (dayData.status === null) delete byDate[dateKey];
   }
 
   // Create an entry for each date
@@ -275,9 +290,10 @@ for (const task of data.tasks || []) {
     });
   }
 
-  // If today has no entries, add a pending entry
+  // If today has no entries, add a pending entry, unless the habit is
+  // paused: a paused habit isn't due, so it shouldn't show as pending.
   const todayStr = formatDate(todayInt);
-  if (!byDate[todayInt]) {
+  if (!byDate[todayInt] && !isPaused) {
     const sourceId = `streaks-habits/default:${habitId}:${todayStr}`;
     entries.push({
       id: sourceId,
@@ -302,7 +318,7 @@ for (const task of data.tasks || []) {
 
 // Cleanup old files if enabled
 let deletedFiles = [];
-if (cleanupOldFiles) {
+if (cleanupOldFiles && !readOnly) {
   deletedFiles = cleanupOldStreaksFiles(streaksFile);
 }
 

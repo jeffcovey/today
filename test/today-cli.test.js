@@ -1,5 +1,5 @@
 import { execSync } from 'child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -132,6 +132,60 @@ process.exit(result.status ?? 1);
   }
 }
 
+/**
+ * Run bin/today against a fake `claude` CLI that records its arguments and
+ * whether TODAY_MODEL and TODAY_LEAN reached it, so a test can see what a
+ * session's children (and any bin/today they run) would inherit. The config
+ * sets interactive_model to "config-model" so a test can tell the override
+ * from the default. `claudeBody` is the fake CLI's code after it records; the
+ * default prints a reply and exits 0.
+ */
+function withFakeClaude(callback, claudeBody = "console.log('fake reply');") {
+  const dir = mkdtempSync(path.join(tmpdir(), 'today-fake-claude-'));
+  const binDir = path.join(dir, 'bin');
+  mkdirSync(binDir);
+  const recordPath = path.join(dir, 'record.json');
+  const configPath = path.join(dir, 'config.toml');
+  writeFileSync(configPath, [
+    'timezone = "UTC"',
+    '',
+    '[ai]',
+    'interactive_provider = "anthropic"',
+    'interactive_model = "config-model"',
+    '',
+  ].join('\n'));
+  const fakeClaude = path.join(binDir, 'claude');
+  writeFileSync(fakeClaude, `#!/usr/bin/env node
+require('fs').writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({
+  args: process.argv.slice(2),
+  todayModel: process.env.TODAY_MODEL ?? null,
+  todayLean: process.env.TODAY_LEAN ?? null,
+}));
+${claudeBody}
+`);
+  chmodSync(fakeClaude, 0o755);
+
+  const env = {
+    PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+    TODAY_CONFIG: configPath,
+    USE_BUILTIN_REPL: '',
+    // Blank, so a TODAY_LEAN in the developer's environment cannot leak in
+    TODAY_LEAN: '',
+  };
+  const readRecord = () => JSON.parse(readFileSync(recordPath, 'utf8'));
+  const modelArg = record => {
+    const i = record.args.indexOf('--model');
+    return i === -1 ? null : record.args[i + 1];
+  };
+  const isLean = record => record.args.includes('--strict-mcp-config');
+
+  try {
+    return callback({ env, readRecord, modelArg, isLean });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe('bin/today CLI', () => {
   describe('--help', () => {
     test('should display help message', () => {
@@ -157,6 +211,24 @@ describe('bin/today CLI', () => {
       expect(result.stdout).toContain('--no-sync');
     });
 
+    test('should show --context-profile option', () => {
+      const result = runToday('--help');
+
+      expect(result.stdout).toContain('--context-profile');
+    });
+
+    test('should show --model option', () => {
+      const result = runToday('--help');
+
+      expect(result.stdout).toContain('--model');
+    });
+
+    test('should show --lean option', () => {
+      const result = runToday('--help');
+
+      expect(result.stdout).toContain('--lean');
+    });
+
     test('-h should also show help', () => {
       const result = runToday('-h');
 
@@ -165,7 +237,154 @@ describe('bin/today CLI', () => {
     });
   });
 
+  describe('--context-profile', () => {
+    let configDir;
+    let env;
+
+    beforeEach(() => {
+      configDir = mkdtempSync(path.join(tmpdir(), 'today-profile-'));
+      const configPath = path.join(configDir, 'config.toml');
+      writeFileSync(configPath, '[context_profiles.narrow]\nexclude = ["finance"]\n');
+      env = { TODAY_CONFIG: configPath };
+    });
+
+    afterEach(() => {
+      rmSync(configDir, { recursive: true, force: true });
+    });
+
+    test('applies to dry-run, so an unknown name is an error there', () => {
+      const result = runToday('--context-profile no-such-profile dry-run', { env });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Unknown context profile "no-such-profile"');
+    });
+
+    test('rejects an unknown name before syncing', () => {
+      const result = runToday('--context-profile no-such-profile --non-interactive hello', { env });
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Unknown context profile "no-such-profile"');
+      expect(result.stdout).not.toContain('Syncing data sources');
+    });
+
+    test('is not read from an inherited environment variable', () => {
+      // A parent bin/today must not narrow the context of the bin/today that
+      // plugin sync (now-updates) starts with its own setting.
+      const result = runToday('dry-run', { env: { ...env, TODAY_CONTEXT_PROFILE: 'no-such-profile' } });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr || '').not.toContain('Unknown context profile');
+    });
+  });
+
   // Note: init command is currently disabled, pending migration to plugin system
+  describe('--lean', () => {
+    const run = (args, env) => runToday(`--skip-update-check ${args}`, { env });
+
+    test('starts claude lean without exporting TODAY_LEAN to children', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--lean --non-interactive --no-sync --quiet "hello"', env);
+
+        expect(result.exitCode).toBe(0);
+        const record = readRecord();
+        expect(isLean(record)).toBe(true);
+        expect(record.args).toEqual(expect.arrayContaining(['--tools', 'Bash,Read']));
+        // A bin/today the session (or plugin sync) runs must not inherit lean mode
+        expect(record.todayLean || null).toBeNull();
+      });
+    });
+
+    test('runs with the full tool set without --lean', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--non-interactive --no-sync --quiet "hello"', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(false);
+      });
+    });
+
+    test('an inherited TODAY_LEAN does not make a run lean', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--non-interactive --no-sync --quiet "hello"', { ...env, TODAY_LEAN: '1' });
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(false);
+      });
+    });
+
+    test('applies to the now subcommand when given before it', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--lean --quiet now --non-interactive --no-sync', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(true);
+      });
+    });
+
+    test('is accepted by the now subcommand', () => {
+      withFakeClaude(({ env, readRecord, isLean }) => {
+        const result = run('--quiet now --non-interactive --no-sync --lean', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(isLean(readRecord())).toBe(true);
+      });
+    });
+  });
+
+  describe('--model', () => {
+    const run = (args, env) => runToday(`--skip-update-check ${args}`, { env });
+
+    test('passes --model to the claude CLI without exporting it to children', () => {
+      withFakeClaude(({ env, readRecord, modelArg }) => {
+        const result = run('--model opus --non-interactive --no-sync --quiet "hello"', env);
+
+        expect(result.exitCode).toBe(0);
+        const record = readRecord();
+        expect(modelArg(record)).toBe('opus');
+        // A bin/today the session runs must not inherit the override
+        expect(record.todayModel).toBeNull();
+      });
+    });
+
+    test('an inherited TODAY_MODEL does not override [ai] interactive_model', () => {
+      withFakeClaude(({ env, readRecord, modelArg }) => {
+        const result = run('--non-interactive --no-sync --quiet "hello"', { ...env, TODAY_MODEL: 'opus' });
+
+        expect(result.exitCode).toBe(0);
+        expect(modelArg(readRecord())).toBe('config-model');
+      });
+    });
+
+    test('applies to the now subcommand when given before it', () => {
+      withFakeClaude(({ env, readRecord, modelArg }) => {
+        const result = run('--model opus --quiet now --non-interactive --no-sync', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(modelArg(readRecord())).toBe('opus');
+      });
+    });
+
+    test('is accepted by the now subcommand', () => {
+      withFakeClaude(({ env, readRecord, modelArg }) => {
+        const result = run('--quiet now --non-interactive --no-sync --model opus', env);
+
+        expect(result.exitCode).toBe(0);
+        expect(modelArg(readRecord())).toBe('opus');
+      });
+    });
+  });
+
+  describe('--non-interactive --quiet', () => {
+    test('passes on the claude CLI error when it fails', () => {
+      withFakeClaude(({ env }) => {
+        const result = runToday('--skip-update-check --non-interactive --no-sync --quiet "hello"', { env });
+
+        expect(result.exitCode).toBe(3);
+        expect(result.stderr).toContain('model example-typo not found');
+      }, "console.error('API Error: model example-typo not found');\nprocess.exit(3);");
+    });
+  });
+
   describe('init', () => {
     test('should show that init is disabled but not crash', () => {
       const result = runToday('init');

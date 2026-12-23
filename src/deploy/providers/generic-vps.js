@@ -6,6 +6,7 @@
  */
 
 import { RemoteServer, printStatus, printInfo, printWarning, printError } from '../remote-server.js';
+import { nodeInstallScript } from '../node-runtime.js';
 
 export class GenericVpsProvider extends RemoteServer {
   constructor(config) {
@@ -72,26 +73,7 @@ export class GenericVpsProvider extends RemoteServer {
       echo "Updating system packages..."
       ${pm.update}
 
-      echo "Installing Node.js..."
-      if ! command -v node &> /dev/null; then
-        # Try to install Node.js based on distro
-        if command -v apt-get &> /dev/null; then
-          curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-          apt-get install -y nodejs
-        elif command -v dnf &> /dev/null; then
-          dnf module enable -y nodejs:20
-          dnf install -y nodejs
-        elif command -v pacman &> /dev/null; then
-          pacman -S --noconfirm nodejs npm
-        elif command -v apk &> /dev/null; then
-          apk add nodejs npm
-        else
-          echo "Could not install Node.js automatically"
-          exit 1
-        fi
-      fi
-      node --version
-      npm --version
+      ${nodeInstallScript()}
 
       echo "Installing dependencies..."
       ${pm.install} git sqlite3 rsync || echo "Some packages may not be available"

@@ -25,6 +25,7 @@ const { getFullConfig } = await import('../src/config.js');
 const {
   discoverPlugins,
   getPluginSources,
+  applyPluginSettingsDefaults,
   getEnabledPlugins,
   getPluginAccess,
   tryAcquireSyncLock,
@@ -95,6 +96,17 @@ describe('Plugin Loader', () => {
 
       expect(timeTracking).toHaveProperty('_path');
       expect(timeTracking._path).toContain('markdown-time-tracking');
+    });
+
+    test('should expose the richer streaks-habits manifest metadata', async () => {
+      const plugins = await discoverPlugins();
+      const streaksHabits = plugins.get('streaks-habits');
+
+      expect(streaksHabits.longDescription).toContain('Setup:');
+      expect(streaksHabits.longDescription).toContain('bin/plugins sync streaks-habits');
+      expect(streaksHabits.aiInstructions).toContain("streaks-habits/%");
+      expect(streaksHabits.aiInstructions).toContain('metadata.target_type');
+      expect(streaksHabits.aiInstructions).toContain('metadata.paused');
     });
   });
 
@@ -168,6 +180,21 @@ describe('Plugin Loader', () => {
 
       expect(sources).toHaveLength(1);
       expect(sources[0].sourceName).toBe('local');
+    });
+  });
+
+  describe('applyPluginSettingsDefaults', () => {
+    test('uses plugin defaults unless the source config overrides them', () => {
+      const plugin = {
+        settings: {
+          inbox_directory: { default: 'vault/inbox' },
+          dedup_window_seconds: { default: 30 }
+        }
+      };
+      expect(applyPluginSettingsDefaults(plugin, { dedup_window_seconds: 45 })).toEqual({
+        inbox_directory: 'vault/inbox',
+        dedup_window_seconds: 45
+      });
     });
   });
 
@@ -340,9 +367,14 @@ console.log(JSON.stringify({ entries, files_processed, incremental: true }));
 
     test('removes rows for a deleted file while preserving unfiltered and updating existing files', async () => {
       const db = makeTasksDb();
+      // A file outside the filter that is still on disk keeps its rows. (One
+      // that is gone from disk is reconciled too — see sync-stale-file-rows.)
+      const untouchedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'untouched-'));
+      const untouched = path.relative(path.resolve(__dirname, '..'), path.join(untouchedDir, 'untouched.md'));
+      fs.writeFileSync(path.join(untouchedDir, 'untouched.md'), '- [ ] safe\n');
       insertTask(db, 'vault/deleted.md:20', 'orphan');     // in filter, file gone -> delete
       insertTask(db, 'vault/exists.md:1', 'old title');    // in filter, file present -> update
-      insertTask(db, 'vault/untouched.md:5', 'safe');      // not in filter -> keep
+      insertTask(db, `${untouched}:5`, 'safe');            // not in filter, on disk -> keep
 
       const result = await syncPluginSource(plugin, 'default', {}, { db, vaultPath: 'vault' }, {
         fileFilter: 'vault/deleted.md,vault/exists.md',
@@ -350,13 +382,14 @@ console.log(JSON.stringify({ entries, files_processed, incremental: true }));
       });
 
       expect(result.success).toBe(true);
-      expect(ids(db)).toEqual([
-        `${sourceId}:vault/exists.md:1`,
-        `${sourceId}:vault/untouched.md:5`
-      ]);
+      expect(ids(db).sort()).toEqual([
+        `${sourceId}:${untouched}:5`,
+        `${sourceId}:vault/exists.md:1`
+      ].sort());
       expect(
         db.prepare(`SELECT title FROM tasks WHERE id = ?`).get(`${sourceId}:vault/exists.md:1`).title
       ).toBe('kept task');
+      fs.rmSync(untouchedDir, { recursive: true, force: true });
     });
 
     test('reconciles a pure deletion (no entries returned) past the empty-incremental short-circuit', async () => {
@@ -529,6 +562,26 @@ console.log(JSON.stringify({
   });
 
   describe('insertEntries atomicity', () => {
+    // These tests prove the rollback by making an INSERT abort mid-transaction,
+    // which requires the stub's read command to have run. If that command fails
+    // for any reason (it is a spawned subprocess, so a loaded machine can starve
+    // it), syncPluginSource does not throw — it RESOLVES with {success:false},
+    // and a bare `.rejects.toThrow()` then reports only "did not throw", hiding
+    // the real cause. Surface it instead. See #505.
+    async function expectSyncToAbort(promise) {
+      const outcome = await promise.then(
+        (resolved) => ({ resolved }),
+        (threw) => ({ threw })
+      );
+      if (!outcome.threw) {
+        throw new Error(
+          'Expected the sync to abort mid-insert, but it resolved — the stub plugin read ' +
+          `probably never ran. Sync returned: ${JSON.stringify(outcome.resolved)}`
+        );
+      }
+      expect(String(outcome.threw.message)).toContain('simulated mid-insert failure');
+    }
+
     // Verifies that the delete and the inserts happen inside a single transaction
     // so a concurrent reader never sees an empty table between the two operations.
     // We prove atomicity by making the INSERT fail mid-way with a SQLite trigger
@@ -594,9 +647,9 @@ console.log(JSON.stringify({
       `);
 
       // Sync will throw because the trigger aborts the second insert
-      await expect(
+      await expectSyncToAbort(
         syncPluginSource(plugin, 'default', {}, { db, vaultPath: 'vault' }, { _caller: 'test' })
-      ).rejects.toThrow('simulated mid-insert failure');
+      );
 
       // The pre-existing task must still be present — the delete was rolled back
       // with the failed insert because both ran inside the same transaction.
@@ -639,15 +692,76 @@ console.log(JSON.stringify({
         END;
       `);
 
-      await expect(
+      await expectSyncToAbort(
         syncPluginSource(fullPlugin, 'default', {}, { db, vaultPath: 'vault' }, { _caller: 'test' })
-      ).rejects.toThrow('simulated mid-insert failure');
+      );
 
       // The unrelated task must survive — the full-source delete was rolled back
       const rows = db.prepare(`SELECT id FROM tasks WHERE source = ?`).all(sourceId);
       expect(rows.map(r => r.id)).toContain(`${sourceId}:vault/other.md:1`);
 
       fs.rmSync(fullPluginDir, { recursive: true, force: true });
+    });
+  });
+
+  describe('finance reconciliation timing', () => {
+    let pluginDir;
+    let plugin;
+
+    beforeAll(() => {
+      pluginDir = fs.mkdtempSync(path.join(os.tmpdir(), 'finance-stub-'));
+      const readPath = path.join(pluginDir, 'read.js');
+      fs.writeFileSync(readPath, `#!/usr/bin/env node
+console.log(JSON.stringify({
+  entries: [{
+    id: 'csv-1',
+    date: '2026-05-01',
+    account: 'Checking',
+    payee: 'Disney+',
+    amount: -14.93,
+    metadata: JSON.stringify({ source_file: 'Household as of 2026-05-02 12-00 - Register.csv' })
+  }],
+  files_processed: ['vault/logs/Household as of 2026-05-02 12-00 - Register.csv'],
+  incremental: true
+}));
+`);
+      fs.chmodSync(readPath, 0o755);
+      plugin = {
+        name: 'ynab-finance',
+        type: 'finance',
+        _path: pluginDir,
+        commands: { read: 'read.js' }
+      };
+    });
+
+    afterAll(() => {
+      fs.rmSync(pluginDir, { recursive: true, force: true });
+    });
+
+    test('new finance rows are reconciled after insert in the same sync', async () => {
+      const db = new Database(':memory:');
+      db.exec(`CREATE TABLE financial_transactions (${getSqlColumns('finance')})`);
+      db.exec(`CREATE TABLE sync_metadata (source TEXT PRIMARY KEY, sync_locked_at TEXT, sync_locked_by TEXT, last_synced_at TEXT, last_sync_files TEXT, entries_count INTEGER, extra_data TEXT)`);
+      db.prepare(`INSERT INTO financial_transactions
+        (id, source, date, account, payee, amount, scheduled, metadata)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?)`)
+        .run(
+          'api-1',
+          'ynab-api/personal',
+          '2026-05-01',
+          'Checking',
+          'Disney+',
+          -14.93,
+          JSON.stringify({ budget_name: 'Household' })
+        );
+
+      const result = await syncPluginSource(plugin, 'default', {}, { db, vaultPath: 'vault' }, { _caller: 'test' });
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('Superseded 1 duplicate row');
+      expect(
+        db.prepare(`SELECT superseded_by FROM financial_transactions WHERE source = 'ynab-finance/default'`).get().superseded_by
+      ).toBe('api-1');
     });
   });
 });

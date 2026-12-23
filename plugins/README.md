@@ -216,6 +216,8 @@ The read command reads data and outputs JSON. It can be written in any language.
 - `LAST_SYNC_TIME`: ISO timestamp of last sync (empty for first sync)
 - `SOURCE_ID`: Full source identifier (e.g., `markdown-time-tracking/local`)
 - `CONTEXT_ONLY`: Set to `"true"` when gathering context for AI prompts (see below)
+- `FILE_FILTER`: Comma-separated file paths, relative to the project root, when the sync is for those files only (e.g. after a write); read just those
+- `READ_ONLY`: Set to `"true"` for a read-only sync (see below)
 
 **Output:**
 - JSON object to stdout with entries and metadata
@@ -240,6 +242,8 @@ The read command reads data and outputs JSON. It can be written in any language.
 ```
 
 The `id` field should uniquely identify entries and encode location information (e.g., `filepath:lineNum`) for incremental updates.
+
+For `habits` plugins, an incremental read with `files_processed` replaces every stored row of each `habit_id` it returns, so it must return all of a habit's rows, not only the changed ones.
 
 Optional `metadata` keys for read commands:
 - `message`: surfaced in sync output on success
@@ -349,21 +353,58 @@ The markdown-plans plugin generates AI summaries for past days and suggestions f
 
 The goal is fast context gathering (~5-10 seconds) for responsive AI sessions.
 
+### Feeding Context From Other Plugin Types
+
+A plugin that isn't a `context` plugin can still feed AI context by declaring a `context_files` setting (an array of vault-relative paths). Every enabled source of such a plugin that lists at least one file is gathered with the `context` plugins (`bin/today`, `bin/context`, the MCP `get_context` tool): its read command runs with `CONTEXT_ONLY=true` and prints those files' contents as `context`. The `bin/today` context cache folds in each listed file's size and modification time, so a rewritten file isn't hidden by a cached gather.
+
+The user-scripts plugin uses this, so a script can write what it works out to a file in the vault and have it reach the AI:
+
+```toml
+[plugins.user-scripts.default]
+enabled = true
+context_files = ["today/context/reading-challenge.md"]
+```
+
+## The READ_ONLY Flag
+
+The MCP server freshens the database before it answers a read (`list_tasks`, `habits_today` and the like). That sync is read-only: the loader runs no write hooks (auto-tag, auto-archive, date-created, stage and priority) and starts the read command with `READ_ONLY=true`. A reader that changes things as it reads (resetting overdue routine checkboxes, creating today's diary file, deleting old export files, adding fields on a remote service) must skip those changes when it's set, and report entries as the files and services currently stand. The next full sync (the scheduler's `bin/plugins sync`, the web app, or the MCP `sync_data` tool) does them as before. A read-only sync that stores entries for a source with write hooks enabled marks them owed in `extra_data` (`write_hooks_pending` for the file hooks, `auto_tag_pending` for the auto-tagger), and the next writable sync of the whole source runs them even when its own read finds no changes, since the read-only sync already moved the cursor past what it stored. A writable sync with `skipAutoTag` (a post-write refresh, `ensureSyncForType`'s default) runs the file hooks but leaves the auto-tagger owed for the next sync that tags. A reader that can't report the source as it stands without writing (an export still zipped, no cache yet) answers no change (`incremental: true` with no entries), which keeps the stored rows; empty entries without it are a full snapshot that deletes them.
+
+```javascript
+const readOnly = process.env.READ_ONLY === 'true';
+
+if (!readOnly) {
+  resetOverdueRoutines(files);
+}
+
+console.log(JSON.stringify({ entries: readEntries(files) }));
+```
+
+A reader that only reads needs no change. A reader that can't report its entries without first writing (project-calendar builds its events from what it pushes to the calendar) can print `{"entries": [], "incremental": true}` instead: the loader takes that as no change and keeps the rows the last full sync stored.
+
+## Read Syncs and Staleness
+
+The CLI tools (`bin/tasks`, `bin/calendar` and the rest) and the MCP server's reads freshen their data first with `ensureSyncForType()`. Each enabled source of the type is judged on its own `sync_metadata` row (keyed `<plugin>/<source>`): a source that has never synced, or last synced longer ago than its type's `staleMinutes` in [plugin-schemas.js](/src/plugin-schemas.js) (0 means every read), is synced; fresh sources are left alone. So one fresh source doesn't hide a stale one, and a stale one doesn't make the fresh ones re-read. `force` (the MCP `sync_data` tool) syncs every source.
+
+A successful read that reports no changes (an incremental read with no entries) still counts as a sync for staleness, so the next read skips the source; it is recorded as `checked_at` in `extra_data`, and `last_synced_at` (the `LAST_SYNC_TIME` a reader gets) stays where the last sync with changes left it. A source whose read keeps failing records no sync time, so it stays stale and is tried again on the next read.
+
 ## Plugin Types
 
 Each plugin type has a defined schema. Data is stored in a shared table for that type. [plugin-schemas.js](/src/plugin-schemas.js) is the source of schema truth.
 
 | Type | Table | Description |
 |------|-------|-------------|
+| `contacts` | `contacts` | Address-book contacts (names, emails, phones, birthdays) |
 | `context` | *(none)* | Ephemeral AI context (weather, plans, day themes) |
-| `diary` | `diary` | Journal entries with date and text |
+| `diary` | `diary` | Journal entries with date and text (including durable `ROLE:` report blocks written by the `roles` plugin — see [docs/ROLE_AGENTS.md](../docs/ROLE_AGENTS.md)) |
 | `email` | `email` | Email messages with headers and content |
 | `events` | `events` | Calendar events with start/end times |
-| `finance` | `financial_transactions` | Financial data (transactions, budget planning) |
+| `finance` | `financial_transactions` | Financial data (transactions, budget planning; source-reported balances in `account_balances`) |
 | `habits` | `habits` | Daily habit tracking with completion status |
 | `health` | `health_metrics` | Health measurements (steps, weight, sleep) |
 | `issues` | `issues` | Tickets, bugs, alerts from external systems |
+| `messages` | `messages` | Recent text messages (iMessage and SMS) |
 | `projects` | `projects` | Project tracking with status and progress |
+| `recipes` | `recipes` | Recipe library (ingredients, instructions, nutrition) |
 | `tasks` | `tasks` | To-do items with priority and due dates |
 | `time-logs` | `time_logs` | Time tracking entries with start/end times |
 | `utility` | *(none)* | Maintenance tasks (cleanup, linting) |
@@ -472,7 +513,7 @@ Run `bin/plugins configure` to open a full-screen configuration UI:
 - Press Escape to go back
 - Press `a` to add a new source, `d` to delete
 
-When editing a source, you can toggle settings, edit values inline, and open multi-line fields (like AI instructions) in your `$EDITOR`.
+When editing a source, you can toggle settings, edit values inline, and open multi-line fields (like AI instructions) in your `$VISUAL` (or `$EDITOR`, or `vi` if neither is set).
 
 ## Creating a New Plugin
 

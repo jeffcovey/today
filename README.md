@@ -95,6 +95,7 @@ Plugin types:
 - **Time Logs** (`bin/track`): Toggl, Clockify, Harvest, RescueTime, etc.
 - **Contacts** (`bin/contacts`): Address books, birthdays, contact management.
 - **Finance** (`bin/finance`): Budgets, transactions, account balances.
+- **Recipes** (`bin/recipes`): A recipe library kept as markdown files in your vault.
 - **Utility**: Inbox processing, file cleanup, linting, etc.
 
 You can configure multiple sources for each plugin, for example, for a work Gmail account and a personal Gmail account. You can add instructions for each source to tell the AI something about it ("This is my birthdays calendar. Remind me of these events one week in advance, and then the day of."). *Only some of the above-listed services already have [plugins](plugins/)!* Please share your own where you see a gap you want to fill. The [Plugin README](plugins/README.md) explains how to create plugins. Reach out at https://github.com/jeffcovey/today/discussions to share your work or ideas or to ask questions.
@@ -135,11 +136,81 @@ bin/today --focus --non-interactive  # Automated preset run
 
 ---
 
+## Context Profiles
+
+Every session gets context from every enabled plugin type. A context profile
+gathers less, for runs that don't need it all, such as the hourly now update.
+It leaves out plugin types, and can gather a type with a narrower command than
+its default:
+
+```toml
+[context_profiles.now]
+exclude = ["finance", "contacts", "health"]
+
+[context_profiles.now.commands]
+email = "bin/email list -d 1 --unread --limit 25"
+issues = "bin/issues open --limit 5"
+```
+
+```bash
+bin/today --context-profile now --non-interactive "What should I do now?"
+```
+
+Use the plugin types that `bin/plugins list` shows as `Type:` (`events`,
+`tasks`, `email`, `finance`, ...). `commands` can't set the `context` type,
+since its plugins have no single command; leave it out with `exclude` instead.
+An unknown profile name, a setting other than `exclude` and `commands`, a
+setting of the wrong type, an unknown plugin type, or an empty command is an
+error.
+
+No profile is shipped, and the now-updates plugin gathers everything until you
+add one and set its `context_profile` setting to the profile's name (for
+example `context_profile = "now"`).
+
+---
+
 ## Vault & Obsidian
 
 Many file-based plugins look for a "vault" directory and follow some [Obsidian](https://obsidian.md) conventions. The path to the vault can be configured, and defaults to `vault/` under Today's directory. Plugins automatically create their required directories inside the vault when first used.
 
 **Important:** The `vault/` directory is gitignored because it contains personal data. Initialize it as a separate repository or sync it with your preferred solution. Plugins have permission to read and write from the vault. We *strongly suggest* you run `git init` within the vault and monitor its changes to make sure you're happy with any changes `today` makes.
+
+### Today's own files in the vault
+
+A handful of files in the vault belong to Today rather than to you: the
+palettes it offers, the quotes on the calm panel, the links across the top of
+it. They gather under one directory inside the vault — `today/` by default —
+so the vault root stays yours.
+
+| file | what it is |
+|---|---|
+| `vault/today/themes/<name>.toml` | a palette (see [Themes](#themes)) |
+| `vault/today/quotes.md` | the calm panel's quotes, one per line as `- Text — Author` |
+| `vault/today/links.md` | the links across the top of the calm panel, one per line as `- [Label](https://example.com)` |
+
+Each is looked for under that directory first and at the vault root second, so
+a vault written before the directory existed keeps working and can be tidied
+whenever you feel like it. Rename the directory, or put everything back at the
+root, with `app_directory` in `config.toml`:
+
+```toml
+app_directory = "today"   # the default
+app_directory = ""        # everything at the vault root
+```
+
+All three are read on demand and held until their modification time moves, so
+an edit shows up on the next page load without a restart.
+
+`links.md` is an ordinary markdown list, so it reads as a page in the vault and
+is editable from a phone like any other note. A link whose target names a
+scheme other than `http`, `https` or `mailto` is dropped rather than rendered —
+the file is yours, but it arrives over whatever syncs your vault, and a
+`javascript:` target in something that looks like notes is not Today's to
+honour. Vault-relative paths are fine.
+
+Not part of this: `vault/scripts/` stays at the vault root, because notes call
+its widgets by path (`dv.view("scripts/time-tracking-widget")`) and moving it
+would break every caller, including archived plans.
 
 Multi-device vault sync has two distinct layers:
 
@@ -176,6 +247,165 @@ For remote access, deploy Today to a server using `bin/today configure` and `bin
 - **Wiki links**: Full support for `[[internal links]]` and relative paths
 - **Table of contents**: Auto-generated TOC for long documents
 - **Responsive design**: Works on desktop and mobile devices
+- **Pomodoro timer**: Optional fixed-interval work/rest timer with repeating reminders
+- **Web console**: Optional shell on the server, with the Today checkout as its working directory
+
+### Pomodoro Timer
+
+An optional fixed-interval timer that appears under the Task Timer. It stays
+hidden until you add a `[pomodoro]` section to your active configuration file
+(`config.toml` by default, overridden by `TODAY_CONFIG` or `.data/config-path`):
+
+```toml
+[pomodoro]
+enabled = true
+work_periods = 4          # work periods before the long rest
+work_minutes = 25
+short_rest_minutes = 5
+long_rest_minutes = 15
+```
+
+Intervals run work → short rest → ... → work → long rest, and then the cycle
+starts over. You can pause, stop, or skip to the next interval at any time.
+
+Unlike the Task Timer, it never advances on its own: when an interval ends it
+waits for you to press **Start next**. If Pushover is configured under
+`[notifications.pushover]`, it notifies you when the interval is up and repeats
+every two minutes, up to five notifications, until you stop the timer or start
+the next interval.
+
+### Timers and restarts
+
+A running Task Timer or Pomodoro survives a web-server restart — a deploy,
+`bin/today web restart`, or a crash. The state is kept in
+`.data/timer-state.json` and read back when the server comes up, with the time
+the server spent down taken off the interval: a 25-minute work period you
+started half an hour before a deploy comes back finished and waiting for you,
+not reset to 25 minutes. A timer that was paused comes back paused, holding the
+time it had left.
+
+Timers answer "what am I doing right now", so a saved one is thrown away rather
+than resumed once more than four hours have passed since you last touched it.
+One left running over lunch, overnight, or until the next day does not come
+back.
+
+### Web Console
+
+A shell on the server, inside the web view, with the Today checkout as its
+working directory — `bin/tasks`, `bin/plugins sync`, `git` and the rest
+without opening a separate SSH session. It stays hidden until you add a
+`[console]` section to your configuration file:
+
+```toml
+[console]
+enabled = true
+idle_minutes = 30     # close a shell nothing has been typed into; 0 means never
+# shell = "/bin/zsh"  # defaults to $SHELL, then bash
+# command = "tmux attach"  # typed into the shell once it is up
+```
+
+A terminal icon then appears in the navbar, and `/_console` opens the login
+shell in a full terminal (xterm.js). Each browser tab gets its own shell, which
+ends when the tab closes, the shell exits, or the idle time passes. Switching
+the section on or off takes effect without a restart. A `command` is typed into
+the shell as soon as it is up — `tmux attach` keeps one session across tabs —
+and does not count as typing for the idle time. The terminal's font follows the
+Text Size setting in the display menu.
+
+This is a shell for anyone who can log in to the web view, so switch it on only
+on a deployment served over HTTPS. Every shell opened is logged with the
+client address.
+
+### Themes
+
+The gear menu in the navbar switches between light, dark and system. That
+choice is stored on the server, so every device you open the vault on agrees
+on it.
+
+The colours themselves come from a palette, and you can keep your own in the
+vault. Put a TOML file in `vault/today/themes/`, one per palette, and it
+appears in the gear menu as soon as you reload a page — no restart:
+
+```toml
+# vault/today/themes/cocoa.toml
+name = "Cocoa"
+
+[light]
+bg = "#f6f1ea"
+card-bg = "#fffdf9"
+text = "#2b2119"
+link = "#8a4b14"
+brand-bg = "#7a4210"
+button-bg = "#7a4210"
+
+[dark]
+bg = "#1b1510"
+card-bg = "#272019"
+text = "#f2eade"
+link = "#e0a96d"
+brand-bg = "#a1551a"
+button-bg = "#a1551a"
+```
+
+Both sections are optional and so is every key in them: anything you leave out
+keeps Today's own value, so a palette that only moves the link colour is two
+lines. The full list of keys is in `src/web/themes.js`; they are the
+`--today-*` custom properties from `src/web/public/css/style.css` without the
+prefix.
+
+Values have to be colours Today can read — `#abc`, `#aabbcc`, `#aabbccdd`,
+`rgb()`, `rgba()`, `hsl()` or `hsla()`. Named colours and anything else are
+ignored, and that key keeps its default. A file that isn't valid TOML is
+skipped rather than breaking the page.
+
+Two things to watch:
+
+- **Contrast is yours to get right.** Today's own palette is tuned to WCAG 2.2
+  AA and the test suite holds it there, but nothing can check a file in your
+  vault. Text wants 4.5:1 against what's behind it; `control-border`,
+  `button-bg` and `brand-bg` are separate keys from `border` and `accent`
+  precisely because they carry that duty — an input outline needs 3:1 against
+  the surface behind it, while a button and the navbar need 4.5:1 against the
+  text on them. `brand-bg` is the navbar and the day tiles, and `brand-text`
+  is the ink on them, so those two have to clear 4.5:1 against each other.
+- **Code blocks keep their polarity.** Syntax highlighting comes from
+  highlight.js, which picks its own colours per mode, so `code-block-bg`
+  should stay light under `[light]` and dark under `[dark]` whatever the rest
+  of the palette does.
+
+The keys come in two sets, and the difference between them matters more than
+any individual colour.
+
+**Status** — `ok-*`, `attn-*`, `info-*`, `err-*` — says how something *went*.
+Green worked, amber needs a look, red is wrong. These carry meaning on their
+own, so they are the same everywhere they appear regardless of what they sit
+inside, and each is a trio: the `-bg` tint, the `-text` ink that has to clear
+4.5:1 on it, and the `-edge` for a border or stripe.
+
+**Family** — `family-work`, `family-day`, `family-time`, `family-world`,
+`family-self`, `family-site` — says what a thing *is*. A task is `work`
+wherever it turns up; the pomodoro is `site`, Today's own instrument. Six of
+them, collapsed from Today's eleven plugin types, because eleven hues cannot
+be told apart. Which type landed in which family is arbitrary-but-consistent,
+and that is all a family colour has to be: its only job is that the same kind
+of thing looks the same way twice.
+
+Keeping them apart is the point. A family colour is used as a stripe and as a
+wash mixed into the card beneath it, never as ink — the text on a family wash
+stays `text`, in both modes. So **a family colour has no contrast floor**,
+which is why a palette can put a fully saturated hue there and have it come
+out legible. Status colours do carry ink, and they move for status reasons: if
+the two sets shared a key, darkening the error red to fix its contrast would
+silently restyle every card of whatever family happened to share it.
+
+The practical rule when you are picking a colour: **ask whether it is carrying
+text before reaching for the accessible tone.** Contrast measures luminance,
+and a saturated hue against a pale wash differs mostly in chromaticity, so a
+bright stripe can measure badly and still read perfectly. Substituting a
+"legible" tone there usually just makes it muddy.
+
+`test/fixtures/a11y-vault/themes/cocoa.toml` is a complete, contrast-checked
+example.
 
 ### Obsidian Compatibility
 
@@ -363,7 +593,6 @@ Example config.toml entry for a Mac:
 
 ```toml
 [deployments.local.macbook]
-deploy_path = "/Users/you/today"
 enabled = true
 
 [deployments.local.macbook.services]
@@ -374,18 +603,21 @@ schedule = "*/10 * * * *"
 command = "bin/plugins sync"
 ```
 
+`deploy_path` is optional for a local deployment. Without it, the deployment runs from the checkout `bin/deploy` runs from, and `bin/deploy --list` shows `(this checkout)`. Set it to point at a different Today checkout on the same machine. A local deployment cannot be another device's Unison target: `bin/unison-sync` reaches its target over SSH, so `unison.target` must name a remote deployment, and `bin/unison-sync` stops with an error if it names a local one. A remote deployment without `deploy_path` uses `/opt/today`.
+
 Then on the Mac:
 
 ```bash
 bin/deploy macbook setup       # one-time: docker compose build
-bin/deploy macbook              # write scheduler-config.json and `docker compose up -d scheduler`
+bin/deploy macbook              # write scheduler-config.json and `docker compose up -d --build --renew-anon-volumes scheduler`
 bin/deploy macbook services     # show compose service status
 bin/deploy macbook logs scheduler
 ```
 
 A few things to know about local deployments:
 
-- **No systemd, no apt.** Service management maps to `docker compose up/stop/restart/ps`; package install is the image's job.
+- **No systemd, no apt.** Service management maps to `docker compose up/stop/restart/ps`; package install is the image's job. `restart` doesn't rebuild the image, and `node_modules` links into the checkout's `vendor/`, so after moving the checkout to a commit without `vendor/`, run `docker compose build scheduler` in that checkout to rebuild the shared image, then `docker compose up -d --renew-anon-volumes <services you run>` there.
+- **Each start rebuilds the image and renews `/app/node_modules`.** Starting a service runs `docker compose up -d --build --renew-anon-volumes`, which discards the anonymous `/app/node_modules` volume and recreates it from the freshly built image, so the container never runs dependencies built for an older image or Node version. Don't keep anything you need in that volume.
 - **Vault sync is the user's own git workflow.** Committed-state sync (pushing/pulling vault commits between devices) is managed with your preferred git automation on the vault repo, not by a built-in timer. Working-tree sync (uncommitted edits) uses a file-sync tool — Unison is supported via `bin/deploy <name> setup --unison`.
 - **Resilio Sync is not supported** on local deployments (`--resilio` emits a warning and exits).
 - **Git push credentials inside the container**: the compose file bind-mounts `~/.ssh` read-only, so SSH URLs just work. If your vault remote is HTTPS, switch it: `cd <vault> && git remote set-url origin git@github.com:<user>/<vault>.git`. macOS Keychain credential helpers don't work inside a Linux container.
@@ -427,6 +659,9 @@ npm run test:coverage          # Coverage report
 
 - [Configuration and Environment Variables](docs/CONFIGURATION.md) - `.env`, `dotenvx`, web/deploy variables, and plugin secrets
 - [AI Providers](docs/AI_PROVIDERS.md) - Configure Anthropic, OpenAI, Ollama, and Gemini
+- [Architecture Guide](docs/ARCHITECTURE.md) - System architecture, data flow, schema, sync, deployment, and API overview
+- [Pull Request Review](docs/PR_REVIEW.md) - How Claude reviews and fixes PRs, and how to schedule it
+- [Email Setup Guide](docs/EMAIL_SETUP.md) - Configure email integration
 
 ## License
 

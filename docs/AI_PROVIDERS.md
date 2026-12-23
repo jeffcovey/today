@@ -153,6 +153,8 @@ model = "llama3.2"
 base_url = "http://192.168.1.100:11434"
 ```
 
+`base_url` is the server's root; a trailing `/` or `/api` is ignored.
+
 ### Models
 
 Browse available models at [ollama.com/library](https://ollama.com/library).
@@ -246,6 +248,53 @@ model = "llama3.2"
 interactive_provider = "anthropic"
 interactive_model = "sonnet"
 ```
+
+### Per-feature providers
+
+A feature can keep its own provider when `[ai]` points elsewhere. Useful when
+background calls go to a small local model but some features need a stronger
+one:
+
+```toml
+[ai]
+provider = "ollama"
+model = "qwen2.5:7b"
+
+# Plan summaries, suggestions, themes and goals stay on Claude
+[ai.features.plans]
+provider = "anthropic"
+# model = "sonnet"   # optional; see below
+```
+
+Without a feature `model`, the feature uses `[ai].model` when that model
+belongs to the feature's provider (for example `[ai] provider =
+"anthropic-api"`, `model = "opus"` with a feature `provider = "anthropic"`
+runs the feature on opus), and the provider's default otherwise.
+
+A feature `model` without a feature `provider` runs on the `[ai]` provider.
+If that provider can't run it (`model = "sonnet"` under `[ai] provider =
+"ollama"`), the provider's default is used and a warning is logged, so set
+`provider` alongside `model`.
+
+Features that read `[ai.features.<name>]`:
+
+| Feature | What it covers |
+|---------|----------------|
+| `plans` | Daily summaries, tomorrow's suggestions, themes and goals, period summaries (markdown-plans) |
+| `tasks` | Stage and priority tagging of vault tasks (markdown-tasks `auto_classify_stages`, `auto_add_priority`) |
+
+Task tagging uses keyword rules when no AI is set up (no `claude` binary or
+API key). When the provider is Ollama and it does not answer, tagging writes
+nothing and waits for the next sync, so an outage leaves no keyword tags
+behind. Each batch of 20 tasks may take up to a minute, or three minutes with
+Ollama, which may first have to load the model. A batch that fails, times
+out, or gets a reply with no usable JSON tags (prose, an unknown stage or
+priority) is logged and its tasks are tried again next sync; when every batch
+in a run fails, the run reports an error rather than success. A run stops starting
+AI batches after five minutes; the remaining tasks are tagged on later syncs.
+
+Everything else (email filing, topic tagging, natural-language search, the
+vault chat panel, commit messages) uses `[ai]`.
 
 ---
 
