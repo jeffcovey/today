@@ -48,7 +48,8 @@ Routine data shows completion progress for multi-step checklists.
 Key fields:
 - title: Routine name (e.g., "Morning Routine")
 - date: Which day (YYYY-MM-DD)
-- status: completed (100%), partial (1-99%), or pending (0%)
+- status: completed (100%), partial (1-99%), or pending (0%); skipped when a
+  non-daily routine isn't due that day (no step done, every step scheduled later)
 - value: Steps completed
 - metadata.target_type: 'steps'
 - metadata.target_value: Total steps in routine
