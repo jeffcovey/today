@@ -1,9 +1,15 @@
 // domutils 3 has high-severity advisories that only 4.1 fixes, and cheerio
-// 1.2.0 (the latest) still asks for 3. domutils 4 is a drop-in for it except
-// that it no longer re-exports these checks from domhandler; without isTag,
-// every cheerio selector throws "adapter.isTag is not a function".
+// 1.2.0 (the latest) still asks for 3. domutils 4 drops exports that 3 had:
+// these node checks, without which every cheerio selector throws
+// "adapter.isTag is not a function", and findOneChild, which none of our
+// dependencies calls, so it is not restored here.
 //
-// Remove this package, the "domutils" dependency, and the domutils overrides
-// in package.json once cheerio releases a version that uses domutils 4.
+// Keep "version" in package.json equal to the installed domutils-upstream:
+// npm audit judges this package by that number.
+//
+// Once cheerio releases a version that uses domutils 4, remove this package,
+// the "domutils" dependency and overrides in package.json, the "COPY vendor/"
+// line in the Dockerfile, test/vendor-domutils.test.js, and the vendor/ lines
+// in README.md and docs/ARCHITECTURE.md.
 export * from 'domutils-upstream';
 export { hasChildren, isCDATA, isComment, isDocument, isTag, isText } from 'domhandler';
