@@ -10,10 +10,14 @@
  *
  * On sync:
  * - If scheduled date is in the past and we're in a new period:
- *   - Record completion stats to history
+ *   - Record completion stats to history, under the date the steps were due
  *   - Reset all tasks to unchecked
- *   - Update scheduled dates to current period
- * - Output entries for the habits table
+ *   - Update scheduled dates to the next due date
+ * - Output entries for the habits table: today's, and one per history entry
+ *   on its due date
+ *
+ * A file without `history_dates: due` has history from before due dates were
+ * used; the first sync moves it forward one period (historyNeedsShift).
  */
 
 import fs from 'fs';
@@ -280,6 +284,79 @@ function calculateStreak(history, todayStr) {
   return streak;
 }
 
+// History dates used to name the period before the one a non-daily routine
+// was due in: the Dec 1 monthly review was filed under Nov 1. They now name
+// the period it was due in, and `history_dates: due` marks a file whose
+// history has been moved forward. A routine due on two consecutive days
+// (on weekdays, on weekends, ...) was filed under the right date on some days
+// and not others, so its history is left as it is.
+function historyNeedsShift(parsed) {
+  if (parsed.type === 'daily') return false;
+  // The last day of the month was its own period start already: the old
+  // day-before lookup gave back the due date.
+  if (parsed.type === 'monthly' && parsed.lastDay) return false;
+  if (parsed.type === 'weekly') {
+    const days = new Set(parsed.days);
+    for (const d of days) {
+      if (days.has((d + 1) % 7)) return false;
+    }
+  }
+  return true;
+}
+
+function shiftHistoryToDueDates(history, parsed, todayStr, nextStepDate) {
+  // Newest first, as the history is kept. An entry stays where it is if:
+  // - its next period hasn't come yet (written by hand for its own period);
+  // - its next period is on or after the steps' scheduled date: a one-early
+  //   entry's next period is a due date already past, so this one was filed
+  //   right, by a reset that fell on a due day;
+  // - a newer entry already took that date, the same case further back.
+  const taken = new Set();
+  return history.map(h => {
+    if (!h || typeof h.date !== 'string') return h;
+    // The parser keeps trailing spaces and comments: read the date before
+    // them. One that isn't a real YYYY-MM-DD date is left as it is.
+    const token = h.date.trim().replace(/\s+#.*$/, '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(token)) return h;
+    const date = new TZDate(token + 'T00:00:00', configuredTimezone);
+    if (Number.isNaN(date.getTime()) || formatDate(date) !== token) return h;
+    const due = formatDate(getNextPeriodStart(parsed, getCurrentPeriodStart(parsed, date)));
+    const stays = due > todayStr || (nextStepDate && due >= nextStepDate) || taken.has(due);
+    const moved = stays ? h : { ...h, date: due };
+    taken.add(stays ? token : due);
+    return moved;
+  });
+}
+
+// Write moved history dates and `history_dates: due` into the front matter
+// as it stands, so a file not due for a reset keeps everything the simple
+// parser doesn't model (comments, other keys).
+function markHistoryDue(content, history) {
+  const match = content.match(/^---\n([\s\S]*?)\n---/);
+  if (!match) return content;
+  const lines = match[1].split('\n').filter(line => !/^history_dates:/.test(line));
+  let inHistory = false;
+  let i = 0;
+  let entry = null;
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n];
+    if (/^history:/.test(line)) { inHistory = true; continue; }
+    if (inHistory && /^[^\s#]/.test(line)) inHistory = false;
+    if (!inHistory) continue;
+    // Each item line starts one parsed history entry, in order; its date is
+    // on that line or a continuation line
+    if (/^\s+-\s/.test(line)) entry = history[i++];
+    const date = line.match(/^(\s+(?:-\s+)?date:\s*)(\S+)(.*)$/);
+    // Replace only the date itself, and only with a moved (clean) date
+    if (date && entry && typeof entry.date === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && entry.date !== date[2]) {
+      lines[n] = date[1] + entry.date + date[3];
+    }
+  }
+  lines.push('history_dates: due');
+  return '---\n' + lines.join('\n') + '\n---' + content.slice(match[0].length);
+}
+
 // Process a single routine file
 function processRoutine(filePath, today) {
   const content = fs.readFileSync(filePath, 'utf8');
@@ -293,11 +370,19 @@ function processRoutine(filePath, today) {
   const endTime = normalizeRoutineTime(frontMatter.end_time);
   const vaultBase = path.resolve(projectRoot, process.env.VAULT_PATH || 'vault');
   const fileRelToVault = path.relative(vaultBase, path.resolve(projectRoot, filePath)).split(path.sep).join('/');
-  const history = frontMatter.history || [];
+  const parsed = parseRecurrence(recurrence);
+  let history = frontMatter.history || [];
 
   // Find all tasks
   const tasks = findTasks(body);
   const totalTasks = tasks.length;
+
+  const migrateHistory = frontMatter.history_dates !== 'due';
+  if (migrateHistory && historyNeedsShift(parsed)) {
+    // The same step date the reset reads
+    const stepDate = tasks.find(t => t.scheduledDate)?.scheduledDate || null;
+    history = shiftHistoryToDueDates(history, parsed, getTodayStr(), stepDate);
+  }
 
   if (totalTasks === 0) {
     return {
@@ -325,8 +410,7 @@ function processRoutine(filePath, today) {
   //
   // Period started in past (weekly/monthly/quarterly/yearly):
   //   ⏳ = next period start, reset fires that day via scheduledDate <= todayStr
-  //   History records current period start (the period work was done in)
-  const parsed = parseRecurrence(recurrence);
+  //   History records the start of the period the steps were due in
   const currentPeriodStart = getCurrentPeriodStart(parsed, today);
   const currentPeriodStr = formatDate(currentPeriodStart);
   const periodStartsToday = currentPeriodStr === todayStr;
@@ -341,21 +425,11 @@ function processRoutine(filePath, today) {
     // Count completed tasks
     const completedTasks = tasks.filter(t => t.isCompleted).length;
 
-    // Record history for the period the work was done in
-    let historyDate;
-    if (periodStartsToday) {
-      // Daily-like: scheduledDate is the day work was done
-      historyDate = scheduledDate;
-    } else {
-      // Non-daily: scheduledDate is the next period start, so the completed
-      // period is the one containing the day before the scheduled date
-      const scheduledDateObj = new TZDate(scheduledDate + 'T00:00:00', configuredTimezone);
-      const dayBefore = new TZDate(
-        scheduledDateObj.getFullYear(), scheduledDateObj.getMonth(),
-        scheduledDateObj.getDate() - 1, configuredTimezone
-      );
-      historyDate = formatDate(getCurrentPeriodStart(parsed, dayBefore));
-    }
+    // Record history under the period the steps were due in: the one their
+    // scheduled date falls in (the monthly review due Dec 1 is filed under
+    // Dec 1, though the reset runs on Dec 2)
+    const scheduledDateObj = new TZDate(scheduledDate + 'T00:00:00', configuredTimezone);
+    const historyDate = formatDate(getCurrentPeriodStart(parsed, scheduledDateObj));
 
     newHistory.unshift({
       date: historyDate,
@@ -376,11 +450,16 @@ function processRoutine(filePath, today) {
     modified = true;
   }
 
-  // Write back if modified
+  // Record that the history is in due dates. A reset rewrites the front
+  // matter anyway; otherwise edit the dates and the flag into it in place.
+  if (!modified && !readOnly && migrateHistory) {
+    writeFileAtomicCAS(filePath, markHistoryDue(content, history), content);
+  }
   if (modified) {
     const newFrontMatter = {
       ...frontMatter,
-      history: newHistory
+      history: newHistory,
+      history_dates: 'due'
     };
     const newContent = serializeFrontMatter(newFrontMatter) + '\n\n' + newBody;
     // CAS against the snapshot read at the top of processRoutine. A concurrent
@@ -403,35 +482,20 @@ function processRoutine(filePath, today) {
     status = 'partial';
   }
 
-  // For non-daily routines where the current period was already completed
-  // (tasks have been reset for next period), reflect the period's completion
-  // status in the today entry so it shows correctly in current-period plans.
-  let todayValue = currentCompleted;
-  let todayTotal = currentTotal;
+  // Not due today: every open step is scheduled for a later day and none is
+  // done yet (e.g. a monthly review on the 20th, its steps set for the 1st).
+  // Report 'skipped' so weekly habit stats don't count it. A period already
+  // done is counted once, by its history entry on the day it was due.
+  const todayValue = currentCompleted;
+  const todayTotal = currentTotal;
   let todayStatus = status;
   if (!periodStartsToday) {
-    const currentPeriodHistory = newHistory.find(h => h.date === currentPeriodStr);
-    if (currentPeriodHistory) {
-      todayValue = currentPeriodHistory.completed;
-      todayTotal = currentPeriodHistory.total;
-      if (todayValue === todayTotal) {
-        todayStatus = 'completed';
-      } else if (todayValue > 0) {
-        todayStatus = 'partial';
-      } else {
-        todayStatus = 'pending';
-      }
-    } else {
-      // Not due today: every open step is scheduled for a later day and none
-      // is done yet (e.g. a monthly review on the 20th, its steps set for the
-      // 1st). Report 'skipped' so weekly habit stats don't count it as missed.
-      const openDates = currentTasks
-        .filter(t => !t.isCompleted)
-        .map(t => t.scheduledDate);
-      const allOpenLater = openDates.length > 0 && openDates.every(d => d && d > todayStr);
-      if (currentCompleted === 0 && allOpenLater) {
-        todayStatus = 'skipped';
-      }
+    const openDates = currentTasks
+      .filter(t => !t.isCompleted)
+      .map(t => t.scheduledDate);
+    const allOpenLater = openDates.length > 0 && openDates.every(d => d && d > todayStr);
+    if (currentCompleted === 0 && allOpenLater) {
+      todayStatus = 'skipped';
     }
   }
 
@@ -461,10 +525,8 @@ function processRoutine(filePath, today) {
     })
   };
 
-  // Build historical entries from history array.
-  // For multi-week periods (monthly, quarterly, yearly), emit an entry for
-  // each Monday within the period so the completion shows up in every weekly
-  // plan that falls inside that period.
+  // Build historical entries from history array: one per period, on the day
+  // it was due, so a weekly plan counts a monthly review only in its week.
   const historyEntries = [];
   const emittedDates = new Set([todayStr]); // track to avoid duplicates
 
@@ -481,42 +543,20 @@ function processRoutine(filePath, today) {
       recurrence: recurrence
     });
 
-    // Determine which dates to emit for this history entry
-    const periodStart = new TZDate(h.date + 'T00:00:00', configuredTimezone);
-    const nextPeriod = getNextPeriodStart(parsed, periodStart);
-    const periodDays = Math.round((nextPeriod - periodStart) / (1000 * 60 * 60 * 24));
-
-    const dates = [h.date]; // always include the period start date
-
-    if (periodDays > 7) {
-      // Multi-week period: also emit at each Monday within the period
-      let d = new TZDate(periodStart.getFullYear(), periodStart.getMonth(),
-        periodStart.getDate(), configuredTimezone);
-      // Advance to first Monday after period start
-      const dow = d.getDay(); // 0=Sun
-      const daysToMon = dow === 0 ? 1 : dow === 1 ? 7 : (8 - dow);
-      d = new TZDate(d.getFullYear(), d.getMonth(), d.getDate() + daysToMon, configuredTimezone);
-      while (d < nextPeriod) {
-        dates.push(formatDate(d));
-        d = new TZDate(d.getFullYear(), d.getMonth(), d.getDate() + 7, configuredTimezone);
-      }
-    }
-
-    for (const dateStr of dates) {
-      if (emittedDates.has(dateStr)) continue;
-      emittedDates.add(dateStr);
-      historyEntries.push({
-        id: `markdown-routines/${routineId}:${dateStr}`,
-        habit_id: routineId,
-        title: name,
-        date: dateStr,
-        status: hStatus,
-        goal_type: 'achieve',
-        value: h.completed,
-        category: 'routine',
-        metadata: hMeta
-      });
-    }
+    const dateStr = h.date;
+    if (emittedDates.has(dateStr)) continue;
+    emittedDates.add(dateStr);
+    historyEntries.push({
+      id: `markdown-routines/${routineId}:${dateStr}`,
+      habit_id: routineId,
+      title: name,
+      date: dateStr,
+      status: hStatus,
+      goal_type: 'achieve',
+      value: h.completed,
+      category: 'routine',
+      metadata: hMeta
+    });
   }
 
   return {

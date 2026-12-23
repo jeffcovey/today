@@ -16,9 +16,28 @@ Each routine file contains:
 
 On each sync, the plugin:
 1. Checks if the scheduled date is in the past (new period)
-2. Records completion stats (X/Y steps done) to the history
+2. Records completion stats (X/Y steps done) to the history, under the date
+   the steps were due (the monthly review due Dec 1 is filed under Dec 1)
 3. Resets all tasks to unchecked
-4. Updates scheduled dates to the current period start
+4. Updates scheduled dates to the next due date
+
+Each history entry becomes one habit row on its due date, so a weekly plan
+counts a monthly review only in the week it was due. On a day a non-daily
+routine isn't due, its row for that day is 'skipped'.
+
+Older history named the period before the due one. The first sync moves those
+dates forward one period and adds `history_dates: due` to the file. These keep
+their dates, because the old code filed them right or they were written by hand:
+- every entry of a routine due on consecutive days (daily, on weekdays, on
+  weekends) or on the last day of the month
+- an entry whose next period hasn't come yet, or is on or after the steps'
+  scheduled date
+- an entry whose next period a newer entry already has
+- an entry whose date isn't a real YYYY-MM-DD date: fix it by hand
+Entries written by hand may still need checking, and so may entries written
+after a gap in syncing: a reset that fell on a due day after a whole missed
+period filed its entry right, but the file can't tell it from a one-early one,
+so it moves a period late.
 
 Recurrence patterns supported:
 - daily
@@ -47,7 +66,7 @@ Routine data shows completion progress for multi-step checklists.
 
 Key fields:
 - title: Routine name (e.g., "Morning Routine")
-- date: Which day (YYYY-MM-DD)
+- date: Which day (YYYY-MM-DD); for a past period, the day it was due
 - status: completed (100%), partial (1-99%), or pending (0%); skipped when a
   non-daily routine isn't due that day (no step done, every step scheduled later)
 - value: Steps completed
