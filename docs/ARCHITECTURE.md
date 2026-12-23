@@ -325,6 +325,7 @@ deploy/      Deployment-specific Docker assets
 test/        Jest test suite
 skeleton/    Example or bootstrapped files copied into new setups
 scripts/     Helper scripts, including inbox/mobile examples
+vendor/      Local packages that package.json installs from
 tmp/         Local runtime scratch space
 ```
 
