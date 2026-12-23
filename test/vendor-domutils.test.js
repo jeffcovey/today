@@ -30,7 +30,7 @@ describe('vendor/domutils', () => {
     expect($('div').text()).toBe('One twol');
   });
 
-  test('mailparser turns an HTML-only message into text through it', async () => {
+  test('mailparser still turns an HTML-only message into text with domutils 4 installed', async () => {
     const mail = await simpleParser([
       'Subject: Example',
       'Content-Type: text/html; charset=utf-8',
