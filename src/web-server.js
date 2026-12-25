@@ -113,6 +113,7 @@ import { configuredToken as trmnlToken, trmnlTarget, TRMNL_PREFIX } from './trmn
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
+  linkHtml,
   renderTableOfContentsCodeBlocks,
   resolveDataviewPath,
 } from './markdown-rendering.js';
@@ -3490,25 +3491,7 @@ function registerLinkRenderer() {
   marked.use({
     renderer: {
       link({ href, title, tokens }) {
-        // Check if the link is external (starts with http:// or https://)
-        const isExternal = /^https?:\/\//.test(href);
-        // Check if it's an anchor link (starts with #)
-        const isAnchor = href.startsWith('#');
-        // Check if it's already absolute (starts with /)
-        const isAbsolute = href.startsWith('/');
-
-        // Make internal relative links vault-root absolute (Obsidian behavior)
-        // e.g., "tasks/plans" becomes "/tasks/plans" not "../tasks/plans"
-        if (!isExternal && !isAnchor && !isAbsolute) {
-          href = '/' + href;
-        }
-
-        // Render link text from tokens
-        const text = this.parser.parseInline(tokens);
-        const titleAttr = title ? ` title="${title}"` : '';
-        const externalAttrs = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
-
-        return `<a href="${href}"${titleAttr}${externalAttrs}>${text}</a>`;
+        return linkHtml({ href, title, html: this.parser.parseInline(tokens) });
       }
     }
   });

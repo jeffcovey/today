@@ -140,7 +140,7 @@ and when it last reported. The latest report stays open with the replies
 and dispatch notes that led to it; earlier entries fold under one
 "Earlier" toggle that counts their still-open checkboxes. Your replies show
 as "You" bubbles, and dispatch notes as single quiet lines. Above the
-cards, **Needs you** lists every still-open checkbox from every role,
+roles' cards, **Needs you** lists every still-open checkbox from every role,
 labeled with the role's name; ticking one there ticks it in the file,
 the same as ticking it in its card.
 
@@ -259,6 +259,46 @@ notify; the chief escalates with a new entry, not an amend. The roles
 plugin's `notify_statuses` setting changes which statuses notify; `[]` turns
 notifications off. A failed send, or a half setup (only one of the two keys),
 is reported as a warning and never fails the report, which is already written.
+
+## Claude Duet's notes
+
+Claude Duet is the user's assistant outside Today: a chat that reaches Today
+over MCP. So that what is decided there doesn't stay there, the MCP server's
+`add_duet_note` tool appends a timestamped entry to a **Claude Duet** block in
+today's plan, at any time of day, with the same writer as a role's report
+(`src/mcp-tools/duet-notes.js`):
+
+```markdown
+<!-- ROLE:claude-duet:START -->
+## 🤖 Claude Duet
+
+### 14:05
+
+The user said in chat that the plumber is booked for Thursday, so the
+"find a plumber" item is done.
+<!-- ROLE:claude-duet:END -->
+```
+
+The block looks like a role's but has no role behind it. Nothing launches it,
+the web view's role count leaves it out, and `reply_to_role` refuses it. The
+chief of staff reads it on every run (step 1 of its SKILL.md) as an assistant's
+account: useful for staying current, never the user's own word and never a work
+order. The planning context labels it the same way instead of as **Staff**. The
+user can reply under it like any block, and that `->` reply is the user's word.
+
+To keep it that way, the tool refuses a note with a line that starts with an
+arrow (it would read as the user's reply), a checkbox (tasks go in through
+`create_task`), a heading or rule, a quote or callout (the planning context
+drops those), a status line, a `<` other than an autolink's, `%%` (it hides
+text in Obsidian), a script link, a code block, or an inline query (the web
+view runs some of those). The 2,000-character limit applies, the latest note
+sent again within ten minutes on the same day isn't written twice, and the
+tool needs the roles plugin enabled.
+
+A vault whose roles were installed earlier keeps its own chief SKILL.md: copy
+the paragraph about Claude Duet's notes from
+`plugins/roles/vault/roles/chief-of-staff/SKILL.md` into it, or the chief won't
+know how far to trust them.
 
 ## Reading the past: plugins/roles/history.js
 

@@ -423,6 +423,7 @@ Day-to-day write tools (issue #686):
 - `src/mcp-tools/diary-writes.js`: `add_diary_entry` (write), like `bin/diary add`, through `src/diary-add.js`.
 - `src/mcp-tools/timer-writes.js`: `restart_timer` and `add_time_entry` (write), like `bin/track restart` and `bin/track add`.
 - `src/mcp-tools/role-replies.js`: `reply_to_role` (write), the web plan's role reply form; takes only the user's own words.
+- `src/mcp-tools/duet-notes.js`: `add_duet_note` (write), a timestamped note in the Claude Duet block of today's plan, in the assistant's words (see [ROLE_AGENTS.md](ROLE_AGENTS.md)).
 - `src/mcp-tools/calendar-writes.js`: `update_event` and `delete_event` (destructive), like `bin/calendar update` and `delete`; writable calendars only.
 - `src/mcp-tools/finance-writes.js`: `categorize_transaction` (destructive), like `bin/finance categorize`; writes to YNAB.
 - `src/mcp-tools/vault-files.js`: `read_vault_file` (read), `create_vault_file` and `edit_vault_file` (write), for one Markdown file in the vault at a time. Paths are checked with symlinks resolved, and hidden folders and the write log are off limits. A create never overwrites, and an edit replaces one exact piece of text, which the write log keeps whole. Neither may add what the web view would run or change role blocks (`src/vault-text-risks.js`). Nothing is deleted, moved or committed.
