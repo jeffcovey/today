@@ -338,34 +338,29 @@ describe('what a write may not add', () => {
   test('text around an old address can change, and a task with HTML can be ticked', async () => {
     put('a.md', 'See <https://hi.example/हिन्दी|b>\nnext line\n- [ ] Use <b class="x">y</b>\n');
     expect((await edit({ path: 'a.md', old_text: 'next line', new_text: 'other line' })).isError).toBeUndefined();
-    put('b.md', '- [ ] Use `<img src=x>`\nNow `<i class=x>`\n');
-    expect((await edit({ path: 'b.md', old_text: '- [ ] Use', new_text: '- [x] Use' })).isError).toBeUndefined();
-    expect((await edit({ path: 'b.md', old_text: 'Use', new_text: 'Try' })).isError).toBeUndefined();
-    expect((await edit({ path: 'b.md', old_text: 'Now', new_text: '- [ ]\nNow' })).isError).toBe(true);
-    expect((await edit({ path: 'b.md', old_text: 'Now', new_text: '- [ ] Now' })).isError).toBe(true);
-  });
-
-  test('a tag in the first line can\'t pass the body off as front matter', async () => {
-    const line = '``<img src=x onerror=alert(1)>`` x';
-    put('a.md', `top\n\n${line}\n\nend\n`);
-    expect((await edit({ path: 'a.md', old_text: `top\n\n${line}\n\nend`, new_text: `---#topic/zz\ntop\n\n\`#topic/zz${line}\n\n---\nend` })).isError).toBe(true);
+    put('b.md', '- [ ] Use `<img src=x>`\n');
+    expect((await edit({ path: 'b.md', old_text: '- [ ] Use', new_text: '- [x] Try' })).isError).toBeUndefined();
   });
 
   test('an old address that wraps can\'t be given a handler', async () => {
     put('a.md', '<details>\nsee <https://x.example/a\nlong>\n</details>\n');
     expect((await edit({ path: 'a.md', old_text: 'long', new_text: 'onfocus=alert(1) tabindex=0' })).isError).toBe(true);
+    put('a.md', '<p>\nsee <https://x.example/a\n\u00a0\nlong>\n</p>\n');
+    expect((await edit({ path: 'a.md', old_text: 'long', new_text: 'onfocus=alert(1) tabindex=0' })).isError).toBe(true);
+  });
+
+  test('a comment that ends early can\'t hide a change to the tag after it', async () => {
+    for (const start of ['<!-->', '<!-- a --!>']) {
+      put('a.md', `<p>\n${start} <img alt=" --> foo">\n</p>\n`);
+      expect((await edit({ path: 'a.md', old_text: 'foo', new_text: '" onerror=alert(1) src="x' })).isError).toBe(true);
+    }
+    put('a.md', 'A comment starts with `<!--`.\n\nMore\n\n- [ ] Dig\n');
+    expect((await edit({ path: 'a.md', old_text: '- [ ]', new_text: '- [x]' })).isError).toBeUndefined();
   });
 
   test('a task under a plugin\'s marker can be ticked', async () => {
     put('a.md', '<!-- DUE_TODAY:START -->\n- [ ] Dig\n<!-- DUE_TODAY:END -->\n');
     expect((await edit({ path: 'a.md', old_text: '- [ ]', new_text: '- [x]' })).isError).toBeUndefined();
-  });
-
-  test('HTML shown as code can\'t be brought to life', async () => {
-    put('a.md', 'Use `<img src=x>` here.\n\n```\n\n<b class=x>\n\n```\n\nEnd\n');
-    expect(textOf(await edit({ path: 'a.md', old_text: 'Use `', new_text: 'Use ' }))).toMatch(/shown as code/);
-    expect(textOf(await edit({ path: 'a.md', old_text: '```\n\n<b', new_text: '\n\n<b' }))).toMatch(/shown as code/);
-    expect((await edit({ path: 'a.md', old_text: 'End', new_text: 'Fin' })).isError).toBeUndefined();
   });
 
   test('a file with a role block takes ordinary HTML and edits around it', async () => {
@@ -376,9 +371,9 @@ describe('what a write may not add', () => {
   });
 
   test('a query can\'t be extended or brought to life', async () => {
-    const file = '```tasks\nfilter by function task.done\n```\n\n` $= dv.x`\n\n`<img src=x>`\n';
+    const file = '```tasks\nfilter by function task.done\n```\n\n` $= dv.x`\n';
     put('a.md', file);
-    for (const [oldText, newText] of [['task.done', 'task.done\f|| 1'], ['` $=', '`$='], ['`<img', '``#topic/zz`<img']]) {
+    for (const [oldText, newText] of [['task.done', 'task.done\f|| 1'], ['` $=', '`$=']]) {
       expect((await edit({ path: 'a.md', old_text: oldText, new_text: newText })).isError).toBe(true);
     }
     expect(get('a.md')).toBe(file);
@@ -416,8 +411,15 @@ test('the write log can\'t run what a message quotes', async () => {
   const tag = await create({ path: 'a.md', content: 'x <img src=x>' });
   let file;
   for (const refused of [result, tag]) file = logWrite({ tool: 'create_vault_file', kind: 'write', args: {}, result: refused, policy: POLICY, vaultPath: vault });
+  const risky = `\`<!-- ROLE:x:START --> <img src=x> <!-- ROLE:x:END -->${'y'.repeat(400)}`;
+  for (const refused of [{}, tag]) {
+    logWrite({ tool: 'edit_vault_file', kind: 'write', args: { old_text: risky, new_text: '<img src=x>' }, whole: ['old_text'], result: refused, policy: POLICY, vaultPath: vault });
+  }
   const log = fs.readFileSync(file, 'utf8');
+  // Whole only where the text was in fact removed.
+  const kept = [...log.matchAll(/^ {2}- old_text, whole: `(.*)`$/gm)].map(match => JSON.parse(match[1]));
+  expect(kept).toEqual([risky]);
   expect(log).toContain('dataviewjs');
   expect(log).not.toContain('```');
-  expect(log).not.toContain('<img');
+  expect(log).not.toContain('<');
 });

@@ -247,6 +247,7 @@ async function editVaultFile(args = {}, ctx = {}) {
     const eol = (/\r?\n/.exec(before.slice(at)) || /\r?\n/.exec(before) || ['\n'])[0];
     const replacement = newText.replace(/\r?\n/g, () => eol);
     const after = before.slice(0, at) + replacement + before.slice(end);
+    if (after === before) return errorResult(`new_text is the same as old_text. ${NOTHING}`);
     if (!after.trim()) return errorResult(`That would leave ${file.rel} empty. Files are deleted by hand. ${NOTHING}`);
     const problem = addedRisk(before, after);
     if (problem) return errorResult(`${problem}. ${NOTHING}`);
