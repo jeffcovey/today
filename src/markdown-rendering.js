@@ -126,7 +126,8 @@ function linkHtml({ href, title, html }) {
 
   // Make internal relative links vault-root absolute (Obsidian behavior)
   // e.g., "tasks/plans" becomes "/tasks/plans" not "../tasks/plans"
-  const target = !isExternal && !isAnchor && !isAbsolute ? `/${href}` : href;
+  const isMail = /^mailto:/i.test(href);
+  const target = !isExternal && !isAnchor && !isAbsolute && !isMail ? `/${href}` : href;
   const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
   const externalAttrs = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
   return `<a href="${target.replace(/"/g, '%22')}"${titleAttr}${externalAttrs}>${html}</a>`;

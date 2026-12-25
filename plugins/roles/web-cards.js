@@ -254,7 +254,8 @@ export function renderNeedsYou(parsedBlocks, titles) {
 /**
  * Replace each ROLE block in a page's Markdown with its card. A heading
  * line ("Staff · N roles · latest report HH:MM") and the "Needs you" list
- * introduce the first card. The count and time leave out Claude Duet's notes.
+ * introduce the first role's card; Claude Duet's notes, if they come first, stay
+ * above them and are left out of the count and time.
  * Markdown without ROLE blocks is returned unchanged.
  */
 export function roleBlocksToCards(markdown) {

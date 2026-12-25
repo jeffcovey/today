@@ -140,7 +140,7 @@ and when it last reported. The latest report stays open with the replies
 and dispatch notes that led to it; earlier entries fold under one
 "Earlier" toggle that counts their still-open checkboxes. Your replies show
 as "You" bubbles, and dispatch notes as single quiet lines. Above the
-cards, **Needs you** lists every still-open checkbox from every role,
+roles' cards, **Needs you** lists every still-open checkbox from every role,
 labeled with the role's name; ticking one there ticks it in the file,
 the same as ticking it in its card.
 
@@ -288,10 +288,12 @@ user can reply under it like any block, and that `->` line is the user's word.
 
 To keep it that way, the tool refuses a note with a line that starts with an
 arrow (it would read as the user's reply), a checkbox (tasks go in through
-`create_task`), a heading, a quote or callout (the planning context drops those), a
-status line, HTML, a script link, a code block, or an inline query (the web view
-runs some of those). The 2,000-character limit applies, the latest
-note sent again within ten minutes isn't written twice, and the tool needs the roles plugin enabled.
+`create_task`), a heading, a quote or callout (the planning context drops
+those), a status line, a `<` other than an autolink's, a script link, a code
+block, or an inline query (the web view runs some of those). The
+2,000-character limit applies, the latest note sent again within ten minutes
+on the same day isn't written twice, and the tool needs the roles plugin
+enabled.
 
 A vault whose roles were installed earlier keeps its own chief SKILL.md: copy
 the paragraph about Claude Duet's notes from

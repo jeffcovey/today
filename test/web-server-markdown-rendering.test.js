@@ -17,8 +17,9 @@ describe('web-server markdown rendering helpers', () => {
     expect(loadHtml(title)('a').attr('title')).toBe('b" onmouseover="alert(1)');
   });
 
-  test('links open outside or resolve to the vault root as before', () => {
+  test('links open outside or resolve to the vault root', () => {
     expect(linkHtml({ href: 'tasks/plans', title: '', html: 'x' })).toBe('<a href="/tasks/plans">x</a>');
+    expect(linkHtml({ href: 'mailto:a@example.com', html: 'x' })).toBe('<a href="mailto:a@example.com">x</a>');
     expect(linkHtml({ href: '#top', html: 'x' })).toBe('<a href="#top">x</a>');
     expect(linkHtml({ href: 'https://e.com/?a=1&b=2', html: '<b>x</b>' }))
       .toBe('<a href="https://e.com/?a=1&b=2" target="_blank" rel="noopener noreferrer"><b>x</b></a>');

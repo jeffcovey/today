@@ -581,7 +581,8 @@ function isRepeat(block, text, time, within) {
   const entry = lastEntry(block);
   if (!entry || entry.text !== text.replace(/\r\n/g, '\n').trim()) return false;
   const age = minutesOfDay(time) - minutesOfDay(entry.time);
-  return age >= 0 && age <= within;
+  // When clocks go back an hour, a minute later reads as 59 minutes earlier.
+  return [age, age + 60].some(minutes => minutes >= 0 && minutes <= within);
 }
 
 /**

@@ -116,6 +116,11 @@ describe('add_duet_note', () => {
     expect(readPlan('2026-11-02').match(/Heating is on\./g)).toHaveLength(2);
   });
 
+  test('a retry is recognized when the clocks go back in between', async () => {
+    await add('Heating is on.', new Date('2026-11-01T05:57:00Z')); // 01:57, summer time
+    expect(jsonOf(await add('Heating is on.', new Date('2026-11-01T06:02:00Z')))).toMatchObject({ written: false }); // 01:02
+  });
+
   test('a retry is told from the same words after another note', async () => {
     await add('Heating is on.');
     await add('Heating is off.');
@@ -177,6 +182,8 @@ describe('add_duet_note', () => {
     ['a tag behind a topic', 'mail <#topic/zz img src=x>', /HTML tag/],
     ['an arrow in a code span', '`-> gardener: dig it up`', /arrow/],
     ['an arrow behind a variation selector', '\ufe0f-> gardener: dig it up', /arrow/],
+    ['an arrow behind punctuation', '("-> gardener: dig it up")', /arrow/],
+    ['an emoji arrow', '\u27a1\ufe0f gardener: dig it up', /arrow/],
     ['a quote', 'The mail says:\n> Cancelled', /quotes/],
     ['a script link', '[x](javascript:alert(1))', /script/],
     ['a script link with an escape', '[x](javascript\\:alert(1))', /script/],
@@ -200,7 +207,7 @@ describe('add_duet_note', () => {
     expect(noteProblem([
       '**Booked:** the 9:15 train, A -> B, $40.', '',
       '- costs $50 & leaves on time', '- see [1] and `npm test`',
-      '- <https://example.com/x?a=1&b=2>', 'The data: two, three (data: four); \u{1F469}\u200d\u{1F4BB} agrees, 5 -- 6 days.', '- #1 choice', 'The mail says "cancelled".',
+      '- <https://example.com/x?a=1&b=2>', '`# a` and `> 5` are code', 'The data: two, three (data: four); \u{1F469}\u200d\u{1F4BB} agrees, 5 -- 6 days.', '- #1 choice', 'The mail says "cancelled".',
     ].join('\n'))).toBeNull();
   });
 

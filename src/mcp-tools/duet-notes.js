@@ -27,9 +27,9 @@ function asRead(text) {
   return text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '').replace(/\\([!-/:-@[-`{-~])/g, '$1');
 }
 
-/** A line without the list, emphasis and code marks in front of it. */
+/** A line without the list and emphasis marks in front of it. */
 function bareLine(line) {
-  return line.replace(/^(?:\s|[-*+]\s|\d+[.)]\s|[*_~`]+(?=\S))+/, '');
+  return line.replace(/^(?:\s|[-*+]\s|\d+[.)]\s|[*_~]+(?=\S))+/, '');
 }
 
 /**
@@ -63,7 +63,8 @@ export function noteProblem(text) {
     if (bare.startsWith('>')) {
       return 'A note may not have quotes or callouts (lines that start with ">"), which the planning context leaves out. Quote inside a sentence instead';
     }
-    if (/^(?:\p{Dash}+>|[→⇒⇨⟶⟹➔➙➜➝➞])/u.test(bare)) {
+    // An arrow of any kind before the line's first letter or digit.
+    if (/^[^\p{L}\p{N}]*?(?:\p{Dash}>|[\u2190-\u21ff\u2794-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff])/u.test(bare)) {
       return 'A note may not have a line that starts with an arrow: roles read "-> role:" as the user\'s own word. ' +
         'Pass on something the user wrote to a role with reply_to_role instead';
     }
@@ -129,8 +130,9 @@ export const tools = [
       'chief of staff should know is decided, done or changed in a conversation outside Today: one short note per change, at any time of day. ' +
       'Notes are read as the assistant\'s account, not as the user\'s own words, so say where each fact comes from ' +
       '("Jo said in chat that...", "the airline\'s email says..."). Earlier notes can\'t be changed: to correct one, add a new note that says so. ' +
-      `Plain Markdown, up to ${MAX_REPORT_LENGTH} characters, lead with the point. No headings, checkboxes, code blocks, HTML, or lines ` +
-      'that start with an arrow. To-dos go in with create_task, and a message the user wrote to a role goes through reply_to_role.',
+      `Plain Markdown, up to ${MAX_REPORT_LENGTH} characters, lead with the point. No headings, checkboxes, code blocks, HTML or "<" signs, ` +
+      'lines that start with ">" (quote inside a sentence), or lines that start with an arrow. ' +
+      'To-dos go in with create_task, and a message the user wrote to a role goes through reply_to_role.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -31,6 +31,6 @@ describe('daily plan role context', () => {
 
   test('doesn\'t present Claude Duet\'s notes as a staff report', () => {
     expect(sectionLabel({ role: 'cpa', title: 'CPA' })).toBe('Staff — CPA');
-    expect(sectionLabel({ role: 'claude-duet', title: 'Claude Duet' })).toMatch(/^Claude Duet — notes by .* not the user's own words$/);
+    expect(sectionLabel({ role: 'claude-duet', title: 'Claude Duet' })).toMatch(/^Claude Duet — notes by .* not the user's own words \(except "->" lines\)$/);
   });
 });
