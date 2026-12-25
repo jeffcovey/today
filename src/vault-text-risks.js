@@ -6,28 +6,29 @@
  * and roles take "-> role:" lines and their own blocks in plans as orders.
  * People put such things in their vault by hand, so a file may hold them, and
  * an edit may work around them or take them out whole. It may not add or
- * change one.
+ * change one. Links need no check: the web view's link renderers keep an
+ * address or title inside its attribute and don't link to scripts.
  */
 
 import { parseFrontmatter } from './frontmatter.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 
+// After "<", a comparison may follow: a digit, or a space and then a word. Not
+// a space and then a tag or emoji, since the web view takes some of those out.
 // Tags that only format, and only without attributes.
 const PLAIN_TAG = '\\/?(?:b|br|code|del|details|em|hr|i|ins|kbd|li|mark|ol|p|small|strong|sub|summary|sup|table|tbody|td|th|thead|tr|u|ul)\\s*\\/?>';
 const PLAIN_COMMENT = '!-- (?!\\s*(?:ROLE|TODAY):)(?:[^<>-]|-(?!-))*? -->';
-const HTML_START = `<(?!https?:\\/\\/|mailto:|[\\s\\d]|=(?!this\\.)|$|${PLAIN_TAG}|${PLAIN_COMMENT})`;
+const HTML_START = `<(?!https?:\\/\\/|mailto:|=?\\s*(?:[\\d$]|$)|=?\\s+[\\p{L}("\'-]|${PLAIN_TAG}|${PLAIN_COMMENT})`;
 // An element that holds code or raw text runs to its closing tag; any other
 // HTML runs to the next blank line, where Markdown takes over again. The whole
 // stretch is one item, so no part of it can be rewritten.
-const HTML = new RegExp(`${HTML_START}(?:(script|style|pre|textarea|svg|iframe)\\b[\\s\\S]*?(?:<\\/\\1\\s*>|$(?![\\s\\S]))|[\\s\\S]*?(?=\\n[^\\S\\n]*\\n|$(?![\\s\\S])))`, 'gi');
+const HTML = new RegExp(`${HTML_START}(?:(script|style|pre|textarea|svg|iframe)\\b[\\s\\S]*?(?:<\\/\\1\\s*>|$(?![\\s\\S]))|[\\s\\S]*?(?=\\n[^\\S\\n]*\\n|$(?![\\s\\S])))`, 'giu');
 
 const KINDS = [
   { what: 'an HTML tag, comment marker or "<" that could start one', pattern: HTML },
-  { what: 'an event handler such as "onclick="', pattern: /["'\s/]on[a-z]{3,}\s*=/gi },
   { what: 'a dataviewjs block, which the web view runs as code', pattern: /```\s*dataviewjs[\s\S]*?(?:```|$(?![\s\S]))/gi },
   { what: 'an inline query ("$=" or "=this."), which the web view runs', pattern: /\$=[^`]*`?|=this\.[\w.]*/g },
-  { what: 'a task query "by function", which the web view runs as code', pattern: /^[ \t>]*(?:filter|sort|group)\s+by\s+function\b.*$/gim },
-  { what: 'a link that runs a script', pattern: /(?:\]\(|\]:|<)\s*<?\s*(?:javascript|vbscript|data):[^)\n]*/gi },
+  { what: 'a task query "by function", which the web view runs as code', pattern: /^(?:[^\S\n]|>|&gt;)*(?:filter|sort|group)\s+by\s+function\b.*$/gim },
   { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', pattern: /^(?:[^\S\n]|[>*+-])*?(?:->|→)[^\S\n]*[a-z0-9][a-z0-9-]*[^\S\n]*:.*$/gim },
 ];
 

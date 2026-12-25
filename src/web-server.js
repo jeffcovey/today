@@ -110,6 +110,7 @@ import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
 import { warmRequestAllowed, WARM_TOKEN_HEADER } from './cache-warm-auth.js';
 import { configuredToken as trmnlToken, trmnlTarget, TRMNL_PREFIX } from './trmnl-access.js';
+import { renderMarkdownLinks } from './markdown-links.js';
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
@@ -3498,11 +3499,6 @@ function registerLinkRenderer() {
 }
 
 // The replaceTagsWithEmojis function is now imported from tag-emoji-mappings.js
-
-// Convert markdown links [text](url) to HTML <a> tags in task display text
-function renderMarkdownLinks(text) {
-  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-}
 
 // Render properties as a nice HTML card
 function renderProperties(properties) {

@@ -30,6 +30,7 @@ export const WRITE_MAX_LENGTH = 100 * 1000;
 // machine can store, and that mean nothing to a shell or a plugin's file list.
 const NEW_NAME_RE = /^[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\u200d _.'’&+()=@~–—-]+$/u;
 const MAX_NAME_BYTES = 200;
+const MAX_PATH_BYTES = 500;
 
 const isInside = (child, parent) => {
   const rel = path.relative(parent, child);
@@ -47,6 +48,7 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   if (typeof given !== 'string' || !given.trim()) return refuse('path is required, relative to the vault, such as "tasks/complex/plan-the-trip.md"');
   let rel = given.trim();
   if (/[\p{Cc}\\]/u.test(rel)) return refuse('path may not contain backslashes or control characters');
+  if (Buffer.byteLength(rel) > MAX_PATH_BYTES) return refuse('path is too long');
   if (path.isAbsolute(rel)) return refuse('path must be relative to the vault');
   // Other tools show files from the project root ("vault/tasks/..."); take that form too.
   const vaultPrefix = `${path.relative(projectRoot, vaultPath)}/`;
@@ -78,7 +80,9 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   if (!realRel.endsWith('.md')) return refuse(`${rel} is not a Markdown file`);
   if (forWrite && writeLogDir) {
     const log = path.resolve(realVault, writeLogDir);
-    if (isInside(abs, log) || isInside(abs, realOr(log))) return refuse('The log of MCP writes can\'t be changed here');
+    // Without case, as some disks take Logs/ and logs/ for one folder.
+    const file = abs.toLowerCase();
+    if ([log, realOr(log)].some(folder => isInside(file, folder.toLowerCase()))) return refuse('The log of MCP writes can\'t be changed here');
   }
 
   const exists = missing.length === 0;
@@ -184,10 +188,8 @@ async function createVaultFile(args = {}, ctx = {}) {
   if (!file.ok) return errorResult(`${file.error}. ${NOTHING}`);
   const content = args.content.endsWith('\n') ? args.content : `${args.content}\n`;
 
-  if (!file.exists) {
-    const problem = newNameProblem(file.newNames) || addedRisk('', content);
-    if (problem) return errorResult(`${problem}. ${NOTHING}`);
-  }
+  const problem = newNameProblem(file.newNames) || addedRisk('', content);
+  if (problem) return errorResult(`${problem}. ${NOTHING}`);
   return locked(file.abs, () => {
     const { conflict } = writeFileAtomicCAS(file.abs, content, null);
     if (!conflict) {
@@ -222,11 +224,14 @@ async function editVaultFile(args = {}, ctx = {}) {
     const before = readText(file.abs);
     if (before === null) return errorResult(`${file.rel} is not UTF-8 text, so an edit could damage it. ${NOTHING}`);
 
-    // Callers send plain \n; a CRLF file is searched and written in its own.
-    const crlf = before.includes('\r\n') && !/(?<!\r)\n/.test(before);
-    const inFile = text => (crlf ? text.replace(/\r?\n/g, '\r\n') : text);
-    const find = inFile(oldText);
-    const replacement = inFile(newText);
+    // Callers send plain \n. A CRLF file is searched and written in its own;
+    // one with both kinds is searched as given, then in CRLF.
+    const toCrlf = text => text.replace(/\r?\n/g, '\r\n');
+    const hasCrlf = before.includes('\r\n');
+    const asGiven = [oldText, newText];
+    const asCrlf = [toCrlf(oldText), toCrlf(newText)];
+    const forms = !hasCrlf ? [asGiven] : (/(?<!\r)\n/.test(before) ? [asGiven, asCrlf] : [asCrlf]);
+    const [find, replacement] = forms.find(([old]) => before.includes(old)) || forms[0];
     const found = findUpToTwo(before, find);
     if (found.length === 0) return errorResult(`old_text is not in ${file.rel}. Read the file again and copy the text exactly, spaces and line breaks included. ${NOTHING}`);
     if (found.length > 1) return errorResult(`old_text is in ${file.rel} more than once. Include more of the text around it. ${NOTHING}`);
