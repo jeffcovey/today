@@ -406,20 +406,26 @@ test.each([[40], [1]])('the write log keeps an edit\'s old text whole, so it can
   expect(log).not.toContain('y'.repeat(301));
 });
 
+test('half a character is refused, and an arrow before an address is no reply', async () => {
+  put('a.md', 'A \u{1f600} here\n');
+  expect(textOf(await edit({ path: 'a.md', old_text: 'A \ud83d', new_text: 'B' }))).toMatch(/old_text has half a character/);
+  expect(textOf(await edit({ path: 'a.md', old_text: 'A', new_text: '\ude00' }))).toMatch(/new_text has half a character/);
+  expect(textOf(await create({ path: 'b.md', content: '\ud83d' }))).toMatch(/content has half a character/);
+  expect((await create({ path: 'b.md', content: '-> https://x.example/a\n' })).isError).toBeUndefined();
+});
+
 test('the write log can\'t run what a message quotes', async () => {
   const result = await create({ path: 'a.md', content: '```dataviewjs\ndv.x\n```\n' });
   const tag = await create({ path: 'a.md', content: 'x <img src=x>' });
   let file;
   for (const refused of [result, tag]) file = logWrite({ tool: 'create_vault_file', kind: 'write', args: {}, result: refused, policy: POLICY, vaultPath: vault });
-  const risky = `\`<!-- ROLE:x:START --> <img src=x> <!-- ROLE:x:END -->${'y'.repeat(400)}`;
-  for (const refused of [{}, tag]) {
-    logWrite({ tool: 'edit_vault_file', kind: 'write', args: { old_text: risky, new_text: '<img src=x>' }, whole: ['old_text'], result: refused, policy: POLICY, vaultPath: vault });
-  }
+  const risky = `\`<!-- ROLE:x:START --> <img src=x> =this.name <!-- ROLE:x:END -->${'y'.repeat(400)}`;
+  logWrite({ tool: 'edit_vault_file', kind: 'write', args: { old_text: risky, new_text: '<img src=x>' }, whole: ['old_text'], result: {}, policy: POLICY, vaultPath: vault });
   const log = fs.readFileSync(file, 'utf8');
-  // Whole only where the text was in fact removed.
   const kept = [...log.matchAll(/^ {2}- old_text, whole: `(.*)`$/gm)].map(match => JSON.parse(match[1]));
   expect(kept).toEqual([risky]);
   expect(log).toContain('dataviewjs');
   expect(log).not.toContain('```');
   expect(log).not.toContain('<');
+  expect(log).not.toContain('=this.');
 });

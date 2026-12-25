@@ -14,7 +14,8 @@
  *   a task's text without reading it as Markdown. So the only HTML that an edit
  *   to the Markdown around it could bring to life is HTML the vault's owner put
  *   there, which the web view would run anywhere else on the page too. That is
- *   not checked.
+ *   not checked. It can't take in text that a client wrote, because the web
+ *   view shows a tag that isn't finished as text.
  */
 
 import { parseFrontmatter } from './frontmatter.js';
@@ -53,7 +54,7 @@ const KINDS = [
 
 // Roles read plans as text, so the name may be in bold, or a title like "Chief
 // of Staff". A sentence or a clock time after an arrow is neither.
-const REPLY = /^(?:\s|[>*+-]|\d+[.)])*?(?:->|→)\s*[*_`]*(?!\d+:)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*\s*:/u;
+const REPLY = /^(?:\s|[>*+-]|\d+[.)])*?(?:->|→)\s*[*_`]*(?!\d+:|https?:\/\/)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*\s*:/u;
 
 function replyLines(text) {
   return text.split('\n').filter(line => REPLY.test(line.replace(/\p{Cf}/gu, '')));

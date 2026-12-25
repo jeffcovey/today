@@ -110,7 +110,7 @@ import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
 import { warmRequestAllowed, WARM_TOKEN_HEADER } from './cache-warm-auth.js';
 import { configuredToken as trmnlToken, trmnlTarget, TRMNL_PREFIX } from './trmnl-access.js';
-import { renderMarkdownLinks } from './markdown-links.js';
+import { renderMarkdownLinks, showUnfinishedTag } from './markdown-links.js';
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
@@ -129,6 +129,7 @@ marked.use(markedHighlight({
   }
 }));
 registerLinkRenderer();
+marked.use({ renderer: { html: ({ text }) => showUnfinishedTag(text) } });
 
 // Override checkbox renderer to make checkboxes enabled (not disabled by default)
 marked.use({
@@ -4859,7 +4860,7 @@ async function processTasksCodeBlocks(content, skipBlockquotes = false) {
 
     replacement += '</div>';
 
-    processedContent = processedContent.replace(fullMatch, replacement);
+    processedContent = processedContent.replace(fullMatch, () => replacement);
   }
 
   return processedContent;
@@ -5168,7 +5169,7 @@ ${additionalContent.trim()}
 </div>
 </details>`;
 
-      result = result.replace(fullMatch, replacement);
+      result = result.replace(fullMatch, () => replacement);
     }
 
     return result;
@@ -5212,7 +5213,7 @@ ${cleanContent}
       const replacement = options.deferBlocks
         ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime))
         : await renderTasksQueryResult(query, urlPath, { embed: options.embed });
-      result = result.replace(fullMatch, replacement);
+      result = result.replace(fullMatch, () => replacement);
     }
 
     return result;

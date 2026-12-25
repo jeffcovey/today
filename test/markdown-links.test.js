@@ -1,5 +1,5 @@
 import { load as loadHtml } from 'cheerio';
-import { renderMarkdownLinks } from '../src/markdown-links.js';
+import { renderMarkdownLinks, showUnfinishedTag } from '../src/markdown-links.js';
 
 const link = markdown => loadHtml(renderMarkdownLinks(markdown))('a');
 
@@ -18,6 +18,20 @@ describe('links in a task\'s text', () => {
 
   test('a quote stays inside the address', () => {
     expect(Object.keys(link('[x](/a"onclick="alert`1`)').attr()).sort()).toEqual(['href', 'rel', 'target']);
+  });
+
+  test('a tag that isn\'t finished can\'t take in the link after it', () => {
+    const page = loadHtml(renderMarkdownLinks('Use `<div class="` and [x](/contenteditable/autofocus/onfocus=alert`1`//z)'));
+    expect(page('div')).toHaveLength(0);
+    expect(Object.keys(page('a').attr()).sort()).toEqual(['href', 'rel', 'target']);
+    expect(page.text()).toBe('Use `<div class="` and x');
+  });
+
+  test.each([
+    ['<div class="a', true], ['<p>x</p> <b title=\'a>b', true], ['<a b"c=">', true], ['</div', true],
+    ['<div class="a > b">', false], ['<b>x</b>', false], ['a < b', false], ['no tags', false],
+  ])('%j is shown as text: %j', (html, asText) => {
+    expect(showUnfinishedTag(html)).toBe(asText ? html.replace(/</g, '&lt;') : html);
   });
 
   test.each([

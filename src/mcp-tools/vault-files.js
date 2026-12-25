@@ -183,6 +183,7 @@ async function readVaultFile(args = {}, ctx = {}) {
 
 async function createVaultFile(args = {}, ctx = {}) {
   if (typeof args.content !== 'string' || !args.content.trim()) return errorResult('content is required');
+  if (!args.content.isWellFormed()) return errorResult(`content has half a character in it. ${NOTHING}`);
   if (args.content.length > WRITE_MAX_LENGTH) return errorResult(`content is ${args.content.length} characters; the limit is ${WRITE_MAX_LENGTH}. ${NOTHING}`);
   const file = locate(args, ctx, true);
   if (!file.ok) return errorResult(`${file.error}. ${NOTHING}`);
@@ -228,6 +229,7 @@ async function editVaultFile(args = {}, ctx = {}) {
   if (typeof newText !== 'string') return errorResult('new_text is required; pass "" to delete old_text');
   if (oldText === newText) return errorResult(`new_text is the same as old_text. ${NOTHING}`);
   for (const [name, text] of [['old_text', oldText], ['new_text', newText]]) {
+    if (!text.isWellFormed()) return errorResult(`${name} has half a character in it. ${NOTHING}`);
     if (text.length > WRITE_MAX_LENGTH) return errorResult(`${name} is ${text.length} characters; the limit is ${WRITE_MAX_LENGTH}. ${NOTHING}`);
   }
   const file = locate(args, ctx, true);

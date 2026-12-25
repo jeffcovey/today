@@ -1,3 +1,5 @@
+import { load as loadHtml } from 'cheerio';
+
 /**
  * Markdown links [text](address "title") in a task's text, as HTML.
  *
@@ -19,8 +21,19 @@ function decoded(address) {
     .replace(/[\p{Cc}\s]/gu, '');
 }
 
+/**
+ * HTML that stops inside a tag, as text. Put on a page as it is, the tag would
+ * take in whatever follows it, up to the next ">", as its own attributes.
+ */
+export function showUnfinishedTag(html) {
+  if (!html.includes('<')) return html;
+  let unfinished = false;
+  loadHtml(html, { onParseError: ({ code }) => { unfinished ||= code === 'eof-in-tag'; } }, false);
+  return unfinished ? html.replace(/</g, '&lt;') : html;
+}
+
 export function renderMarkdownLinks(text) {
-  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (whole, label, target) => {
+  return showUnfinishedTag(text).replace(/\[([^\]]+)\]\(([^)]+)\)/g, (whole, label, target) => {
     const [, address, inDouble, inSingle] = /^\s*(\S+?)(?:\s+"([^"]*)"|\s+'([^']*)')?\s*$/.exec(target) || [null, target.trim()];
     if (/^(?:javascript|vbscript|data):/i.test(decoded(address))) return label;
     const title = inDouble ?? inSingle;

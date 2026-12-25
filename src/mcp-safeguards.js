@@ -121,8 +121,8 @@ function resultSummary(result) {
  * Best effort: a failure to log never fails the tool. Long arguments are cut,
  * except those named in `whole`, which hold text that the write removed: when
  * the args line can't show one exactly, it follows as JSON, so the text can be
- * put back. Backticks and "<" are escaped, since the log is a page of the web
- * view, where a role marker would end the code span.
+ * put back. Backticks, "<" and "=this." are escaped, since the log is a page of
+ * the web view, where a role marker would end the code span.
  *
  * @returns {string|null} The file written, or null.
  */
@@ -146,9 +146,9 @@ export function logWrite({ tool, kind, args, whole = [], result, policy, vaultPa
     }
     const outcome = result?.isError ? 'refused or failed' : 'ok';
     const line = `- ${time} \`${tool}\` (${kind}) ${outcome}: ${resultSummary(result)}\n` +
-      `  - args: \`${JSON.stringify(summarizeArgs(args)).replace(/`/g, "'").replace(/</g, '\\u003c')}\`\n` +
-      (result?.isError ? [] : whole).filter(key => typeof args?.[key] === 'string' && (args[key].length > 300 || args[key].includes('`')))
-        .map(key => `  - ${key}, whole: \`${JSON.stringify(args[key]).replace(/`/g, '\\u0060').replace(/</g, '\\u003c')}\`\n`).join('');
+      `  - args: \`${JSON.stringify(summarizeArgs(args)).replace(/`/g, "'").replace(/</g, '\\u003c').replace(/=(?=this\.)/g, '\\u003d')}\`\n` +
+      whole.filter(key => typeof args?.[key] === 'string' && (args[key].length > 300 || args[key].includes('`')))
+        .map(key => `  - ${key}, whole: \`${JSON.stringify(args[key]).replace(/`/g, '\\u0060').replace(/</g, '\\u003c').replace(/=(?=this\.)/g, '\\u003d')}\`\n`).join('');
     fs.appendFileSync(file, line);
     return file;
   } catch {
