@@ -152,6 +152,7 @@ function locked(abs, write) {
   }
 }
 
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const NOTHING = 'Nothing was changed.';
 const LATER = 'Lists such as tasks and projects show the change after the next sync.';
 
@@ -202,12 +203,20 @@ async function createVaultFile(args = {}, ctx = {}) {
   });
 }
 
-/** Where `needle` starts in `text`, overlapping matches included, up to two. */
+/**
+ * Where `needle` is in `text`, overlapping matches included, up to two. Callers
+ * send plain \n, so a line break in it matches either kind.
+ */
 function findUpToTwo(text, needle) {
-  const first = text.indexOf(needle);
-  if (first === -1) return [];
-  const second = text.indexOf(needle, first + 1);
-  return second === -1 ? [first] : [first, second];
+  const pattern = new RegExp(needle.split(/\r?\n/).map(escapeRegExp).join('\\r?\\n'), 'g');
+  const found = [];
+  let match;
+  while (found.length < 2 && (match = pattern.exec(text)) !== null) {
+    found.push({ at: match.index, matched: match[0] });
+    // One place, not two, when it starts with the \r of a \r\n.
+    pattern.lastIndex = match.index + (match[0].startsWith('\r\n') ? 2 : 1);
+  }
+  return found;
 }
 
 async function editVaultFile(args = {}, ctx = {}) {
@@ -224,24 +233,15 @@ async function editVaultFile(args = {}, ctx = {}) {
     const before = readText(file.abs);
     if (before === null) return errorResult(`${file.rel} is not UTF-8 text, so an edit could damage it. ${NOTHING}`);
 
-    // Callers send plain \n. A CRLF file is searched and written in its own;
-    // one with both kinds is searched both ways, and the matches count together.
-    const toCrlf = text => text.replace(/\r?\n/g, '\r\n');
-    const asGiven = { find: oldText, replacement: newText };
-    const asCrlf = { find: toCrlf(oldText), replacement: toCrlf(newText) };
-    let forms = [asGiven];
-    if (before.includes('\r\n')) {
-      const mixed = /(?<!\r)\n/.test(before);
-      forms = mixed && asCrlf.find !== asGiven.find ? [asGiven, asCrlf] : [mixed ? asGiven : asCrlf];
-    }
-    const found = forms.flatMap(form => findUpToTwo(before, form.find).map(at => ({ at, ...form })))
-      // The \n of a \r\n is no place of its own: the CRLF form has found it.
-      .filter(({ at, find }) => !(find.startsWith('\n') && before[at - 1] === '\r'));
+    const found = findUpToTwo(before, oldText);
     if (found.length === 0) return errorResult(`old_text is not in ${file.rel}. Read the file again and copy the text exactly, spaces and line breaks included. ${NOTHING}`);
     if (found.length > 1) return errorResult(`old_text is in ${file.rel} more than once. Include more of the text around it. ${NOTHING}`);
 
-    const [{ at, find, replacement }] = found;
-    const after = before.slice(0, at) + replacement + before.slice(at + find.length);
+    const [{ at, matched }] = found;
+    // Line breaks as they are where the new text goes.
+    const eol = (/\r?\n/.exec(before.slice(at)) || /\r?\n/.exec(before) || ['\n'])[0];
+    const replacement = newText.replace(/\r?\n/g, () => eol);
+    const after = before.slice(0, at) + replacement + before.slice(at + matched.length);
     if (!after.trim()) return errorResult(`That would leave ${file.rel} empty. Files are deleted by hand. ${NOTHING}`);
     const problem = addedRisk(before, after);
     if (problem) return errorResult(`${problem}. ${NOTHING}`);
@@ -251,7 +251,7 @@ async function editVaultFile(args = {}, ctx = {}) {
     return jsonResult({
       path: file.rel,
       line: before.slice(0, at).split('\n').length,
-      removed_characters: find.length,
+      removed_characters: matched.length,
       added_characters: replacement.length,
     }, `Edited ${file.rel}. ${LATER}`);
   });
@@ -259,7 +259,7 @@ async function editVaultFile(args = {}, ctx = {}) {
 
 const PATH_PROP = { type: 'string', description: 'The file\'s path from the top of the vault, ending in .md, e.g. "tasks/complex/plan-the-trip.md"' };
 const ROLES = 'Files under roles/ are instructions that agents follow, so add or change one only when the user asked for exactly that. ';
-const REFUSED = 'Text the web view would run (scripts, most HTML tags, dataviewjs, inline queries) can\'t be added, and role blocks in plans can\'t be changed.';
+const REFUSED = 'Text the web view would run (scripts, most HTML tags, addresses in <...>, dataviewjs, inline queries) can\'t be added, and role blocks in plans can\'t be changed.';
 
 export const tools = [
   {

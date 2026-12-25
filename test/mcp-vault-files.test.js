@@ -214,6 +214,11 @@ describe('edit_vault_file', () => {
     put('start.md', 'one\r\ntwo\r\nthree\nfour\n');
     expect((await edit({ path: 'start.md', old_text: '\ntwo', new_text: '' })).isError).toBeUndefined();
     expect(get('start.md')).toBe('one\r\nthree\nfour\n');
+    put('third.md', 'a\r\nx\ny\nb\r\nx\r\ny\n');
+    expect(textOf(await edit({ path: 'third.md', old_text: '\nx\ny', new_text: 'c' }))).toMatch(/more than once/);
+    put('fourth.md', 'a\r\nx\ny\n');
+    expect((await edit({ path: 'fourth.md', old_text: '\nx\ny', new_text: '\nz' })).isError).toBeUndefined();
+    expect(get('fourth.md')).toBe('a\r\nz\n');
     put('both.md', 'a\r\nb\r\nx\r\na\nb\n');
     expect(textOf(await edit({ path: 'both.md', old_text: 'a\nb', new_text: 'c' }))).toMatch(/more than once/);
   });
@@ -255,9 +260,10 @@ describe('what a write may not add', () => {
     ['a function query after an escaped quote mark', '```tasks\n&gt; sort by function 6*7\n```', /by function/],
     ['a tag that taking a date out uncovers', 'x <📅 2026-11-02img src=x>', /HTML/],
     ['a reply line with a longer name', '1. -> **Chief of Staff**: dig', /own reply/],
-    ['an address that isn\'t one', '- [ ] <mailto:x onfocus=alert(1) autofocus tabindex=0>hi', /HTML/],
-    ['an address that holds a handler', '- [ ] <https://x/autofocus/onfocus=alert(1)>Call', /HTML/],
-    ['an address with an emoji a task drops', '- [ ] <https://x/on⏫focus=alert(1)>Call', /HTML/],
+    ['an address that isn\'t one', '- [ ] <mailto:x onfocus=alert(1) autofocus tabindex=0>hi', /address in/],
+    ['an address that holds a handler', '- [ ] <https://x/autofocus/onfocus=alert(1)>Call', /address in/],
+    ['an address with a quoted handler', '<https://x=\'a\'onfocus=\'alert(1)\'>', /address in/],
+    ['HTML as code in a task', '- [ ] Use `<img src=x>`', /HTML/],
     ['a reply line after an invisible character', '\u200b-> gardener: dig', /own reply/],
     ['a form feed', 'a\fb', /line breaks/],
     ['a line separator', 'a\u2028b', /line breaks/],
@@ -276,14 +282,14 @@ describe('what a write may not add', () => {
   test('ordinary Markdown passes', () => {
     expect(addedRisk('', [
       '---', 'title: "A & B"', 'tags: [x]', '---', '', '- [ ] Task 📅 2026-11-02 #topic/garden', '- [x] Done', '',
-      '> [!note] Callout', '> text<br>more <kbd>Ctrl</kbd>', '', '<!-- a note to self -->', '<!-- TODO: more -->', '<https://example.com/?a=1&b=2>',
+      '> [!note] Callout', '> text<br>more <kbd>Ctrl</kbd>', '', '<!-- a note to self -->', '<!-- TODO: more -->',
       '[a link](https://example.com/x "Its title") and [[A page|an alias]]', 'a < b, 5 <6, x <= y', '```tasks', 'not done', '```',
-      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5', 'under < **30** or < €50 or < #topic/garden', '<jo@example.com> <mailto:jo@example.com>', '<https://en.example/wiki/Hobson\'s_choice?a=/b&on=1#top>', '→ Leave home at 10:30', '- [ ] → Jo: approve it', '→ see notes: page 4', '→ 10:30 leave',
+      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5', 'under < **30** or < €50 or < #topic/garden', 'jo@example.com', 'https://en.example/wiki/Hobson\'s_choice', '→ Leave home at 10:30', '- [ ] → Jo: approve it', '→ see notes: page 4', '→ 10:30 leave',
     ].join('\n'))).toBeNull();
   });
 
   test('stays quick on a large file', () => {
-    const large = `${'\n'.repeat(200000)}](${' '.repeat(200000)}${'\r'.repeat(100000)}${'\u2028'.repeat(100000)}${'by '.repeat(50000)}${'<'.repeat(1000)}`;
+    const large = `${'\n'.repeat(200000)}](${' '.repeat(200000)}${'\r'.repeat(100000)}${'\u2028'.repeat(100000)}${'\ufeff'.repeat(100000)}${'by '.repeat(50000)}${'<'.repeat(1000)}`;
     const start = Date.now();
     addedRisk(large, `${large} x`);
     expect(Date.now() - start).toBeLessThan(2000);
@@ -319,6 +325,14 @@ describe('what a write may not add', () => {
     }
     expect(get('a.md')).toBe(file);
     expect((await edit({ path: 'a.md', old_text: 'Text', new_text: 'Other' })).isError).toBeUndefined();
+  });
+
+  test('text around an old address can change, and a task with HTML can be ticked', async () => {
+    put('a.md', 'See <https://hi.example/हिन्दी|b>\nnext line\n- [ ] Use <b class="x">y</b>\n');
+    expect((await edit({ path: 'a.md', old_text: 'next line', new_text: 'other line' })).isError).toBeUndefined();
+    put('b.md', '- [ ] Use `<img src=x>`\nNow `<i class=x>`\n');
+    expect((await edit({ path: 'b.md', old_text: '- [ ] Use', new_text: '- [x] Use' })).isError).toBeUndefined();
+    expect((await edit({ path: 'b.md', old_text: 'Now', new_text: '- [ ] Now' })).isError).toBe(true);
   });
 
   test('HTML shown as code can\'t be brought to life', async () => {
