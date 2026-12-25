@@ -197,6 +197,25 @@ describe('server enforcement', () => {
     expect(text).not.toContain('peek');
   });
 
+  test('text named to be kept whole is, unless the handler refused', async () => {
+    const logDir = path.join(workDir, 'log4');
+    await withConfig(`vault_path = "${path.join(workDir, 'vault')}"\n[mcp]\nwrite_log = "${logDir}"\n`);
+    setRegisteredToolsForTesting([{
+      name: 'swap', kind: 'write', description: 'Swap', logWhole: ['old'], inputSchema: { type: 'object', properties: {} },
+      handler: async ({ how }) => {
+        if (how === 'throw') throw new Error('after the write');
+        return { content: [{ type: 'text', text: how }], isError: how === 'refuse' };
+      },
+    }]);
+    const client = await openPair();
+    for (const how of ['refuse', 'throw', 'write']) await client.callTool({ name: 'swap', arguments: { how, old: `${how} `.repeat(100) } });
+    await client.close();
+    setRegisteredToolsForTesting(sample);
+    const [file] = await fs.readdir(logDir);
+    const text = await fs.readFile(path.join(logDir, file), 'utf8');
+    expect(text.match(/whole: `"\w+/g)).toEqual(['whole: `"throw', 'whole: `"write']);
+  });
+
   test('refused calls are logged too, and handlers get the vault path', async () => {
     const logDir = path.join(workDir, 'log3');
     await withConfig(`vault_path = "${path.join(workDir, 'vault')}"\n[mcp]\nwrite_log = "${logDir}"\n`);

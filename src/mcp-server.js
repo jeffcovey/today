@@ -330,10 +330,12 @@ export function createMCPServer({ readOnly = false } = {}) {
     }
 
     let result;
+    let refused = false; // By the handler itself, before it wrote anything.
     if (registered) {
       try {
         const db = getDatabase();
         result = await registered.handler(args, { db, policy, syncForRead, vaultPath: getAbsoluteVaultPath() });
+        refused = Boolean(result?.isError);
       } catch (error) {
         result = errorResult(error.message);
       }
@@ -342,7 +344,7 @@ export function createMCPServer({ readOnly = false } = {}) {
     }
 
     if (kind !== 'read') {
-      logWrite({ tool: name, kind, args, result, policy });
+      logWrite({ tool: name, kind, args, whole: refused ? [] : registered?.logWhole, result, policy });
     }
     return result;
   });

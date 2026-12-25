@@ -180,7 +180,7 @@ export function getNavbar(title = 'Today', icon = 'fa-folder-open', options = {}
       <!-- Navbar -->
       <nav class="navbar navbar-expand-lg navbar-dark">
         <div class="container-fluid has-display-menu">
-          <a class="navbar-brand" href="/" title="${title}">
+          <a class="navbar-brand" href="/" title="${title.replace(/"/g, '&quot;')}">
             <i class="fas ${icon}" aria-hidden="true"></i><span class="navbar-brand-text d-none d-sm-inline ms-2">${title}</span>
           </a>
           ${getDisplayMenuHtml()}

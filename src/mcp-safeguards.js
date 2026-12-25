@@ -111,17 +111,23 @@ function summarizeArgs(args) {
 
 function resultSummary(result) {
   const text = (result?.content || []).filter(c => c.type === 'text').map(c => c.text).join(' ');
-  const oneLine = text.replace(/\s+/g, ' ').trim();
+  // The log is a page of the web view, and a message may quote what was refused.
+  const oneLine = text.replace(/\s+/g, ' ').trim().replace(/`/g, "'").replace(/</g, '&lt;').replace(/=this\./g, '= this.');
   return oneLine.length > 300 ? `${oneLine.slice(0, 300)}…` : oneLine;
 }
 
 /**
  * Append one line per write to `<vault>/<write_log>/YYYY-MM-DD.md`.
- * Best effort: a failure to log never fails the tool.
+ * Best effort: a failure to log never fails the tool. Long arguments are cut,
+ * except those named in `whole`, which hold text that the write removed (or may
+ * have, if it failed after it began): when the args line can't show one exactly,
+ * it follows as JSON, so the text can be put back. Backticks, "<" and "=this."
+ * are escaped, since the log is a page of the web view, where a role marker
+ * would end the code span.
  *
  * @returns {string|null} The file written, or null.
  */
-export function logWrite({ tool, kind, args, result, policy, vaultPath, now = new Date() }) {
+export function logWrite({ tool, kind, args, whole = [], result, policy, vaultPath, now = new Date() }) {
   const dir = policy?.writeLogDir;
   if (!dir) return null;
   try {
@@ -141,7 +147,9 @@ export function logWrite({ tool, kind, args, result, policy, vaultPath, now = ne
     }
     const outcome = result?.isError ? 'refused or failed' : 'ok';
     const line = `- ${time} \`${tool}\` (${kind}) ${outcome}: ${resultSummary(result)}\n` +
-      `  - args: \`${JSON.stringify(summarizeArgs(args)).replace(/`/g, "'")}\`\n`;
+      `  - args: \`${JSON.stringify(summarizeArgs(args)).replace(/`/g, "'").replace(/</g, '\\u003c').replace(/=(?=this\.)/g, '\\u003d')}\`\n` +
+      whole.filter(key => typeof args?.[key] === 'string' && (args[key].length > 300 || args[key].includes('`')))
+        .map(key => `  - ${key}, whole: \`${JSON.stringify(args[key]).replace(/`/g, '\\u0060').replace(/</g, '\\u003c').replace(/=(?=this\.)/g, '\\u003d')}\`\n`).join('');
     fs.appendFileSync(file, line);
     return file;
   } catch {

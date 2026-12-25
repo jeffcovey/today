@@ -10,6 +10,7 @@
  *     pluginType: 'time-logs',                   // listed only when enabled; null = always
  *     description: '...',
  *     inputSchema: { type: 'object', properties: { ... } },
+ *     logWhole: ['old_text'],                    // optional: arguments the write log never cuts
  *     handler: async (args, ctx) => ({ content: [...] }),
  *   }
  *

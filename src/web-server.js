@@ -110,6 +110,7 @@ import { getProjectsDueForReview } from './projects.js';
 import { pullVault } from './git-pull.js';
 import { warmRequestAllowed, WARM_TOKEN_HEADER } from './cache-warm-auth.js';
 import { configuredToken as trmnlToken, trmnlTarget, TRMNL_PREFIX } from './trmnl-access.js';
+import { renderMarkdownLinks, showUnfinishedTag } from './markdown-links.js';
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
@@ -128,6 +129,7 @@ marked.use(markedHighlight({
   }
 }));
 registerLinkRenderer();
+marked.use({ renderer: { html: ({ text }) => showUnfinishedTag(text) } });
 
 // Override checkbox renderer to make checkboxes enabled (not disabled by default)
 marked.use({
@@ -1179,10 +1181,6 @@ function triggerTaskTimerSync() {
   })();
 }
 
-function processMarkdownLinks(text) {
-  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-}
-
 // Filter synced items to remove any already shown this session
 function applySyncedItems() {
   if (!taskTimerSyncedItems) return false;
@@ -1335,7 +1333,7 @@ async function getTaskTimerWidget() {
     const totalSeconds = phase === 'rest' ? restSeconds : workSeconds;
     const position = taskTimerState.itemsSeenCount;
     const total = taskTimerState.itemsSeenCount + (taskTimerState.items.length - taskTimerState.currentIndex - 1);
-    const displayText = processMarkdownLinks(item.displayText);
+    const displayText = renderMarkdownLinks(item.displayText);
 
     // Calculate initial display time (for paused state or page load)
     const elapsed = isPaused
@@ -1352,7 +1350,7 @@ async function getTaskTimerWidget() {
       } else if (taskTimerState.currentIndex + 1 < taskTimerState.items.length) {
         nextItem = taskTimerState.items[taskTimerState.currentIndex + 1];
       }
-      const nextText = nextItem ? processMarkdownLinks(nextItem.displayText) : null;
+      const nextText = nextItem ? renderMarkdownLinks(nextItem.displayText) : null;
 
       return timerCard({
         key: 'tasks',
@@ -2825,7 +2823,7 @@ Contents:
   // Inject timer widgets
   const widgetsHtml = await getActivityBar({ timer: currentTimer });
 
-  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml);
+  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', () => widgetsHtml);
 }
 
 // Editor rendering
@@ -3498,11 +3496,6 @@ function registerLinkRenderer() {
 }
 
 // The replaceTagsWithEmojis function is now imported from tag-emoji-mappings.js
-
-// Convert markdown links [text](url) to HTML <a> tags in task display text
-function renderMarkdownLinks(text) {
-  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-}
 
 // Render properties as a nice HTML card
 function renderProperties(properties) {
@@ -4867,7 +4860,7 @@ async function processTasksCodeBlocks(content, skipBlockquotes = false) {
 
     replacement += '</div>';
 
-    processedContent = processedContent.replace(fullMatch, replacement);
+    processedContent = processedContent.replace(fullMatch, () => replacement);
   }
 
   return processedContent;
@@ -5176,7 +5169,7 @@ ${additionalContent.trim()}
 </div>
 </details>`;
 
-      result = result.replace(fullMatch, replacement);
+      result = result.replace(fullMatch, () => replacement);
     }
 
     return result;
@@ -5220,7 +5213,7 @@ ${cleanContent}
       const replacement = options.deferBlocks
         ? deferredBlockPlaceholder(urlPath, deferredBlocks.register(urlPath, filePath, 'tasks', query, fileMtime))
         : await renderTasksQueryResult(query, urlPath, { embed: options.embed });
-      result = result.replace(fullMatch, replacement);
+      result = result.replace(fullMatch, () => replacement);
     }
 
     return result;
@@ -6094,7 +6087,7 @@ async function renderMarkdown(filePath, urlPath) {
   const showFasting = /^\/?diary\//.test(urlPath);
   const widgetsHtml = await getActivityBar({ timer: currentTimer, showFasting });
 
-  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml);
+  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', () => widgetsHtml);
 }
 
 // Resolve a vault-relative URL path to a markdown file the way the vault
@@ -8944,7 +8937,7 @@ app.get('/*path', authMiddleware, async (req, res) => {
         const widgetsHtml = await getActivityBar({ timer: currentTimer, showFasting });
 
         const html = injectRoleReplyForms(
-          cachedHtml.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml),
+          cachedHtml.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', () => widgetsHtml),
           path.relative(VAULT_PATH, fullPath)
         );
         res.send(html);
