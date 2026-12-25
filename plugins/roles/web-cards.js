@@ -284,14 +284,16 @@ export function roleBlocksToCards(markdown) {
     : '';
   const intro = `${staffHead}${renderNeedsYou(parsedBlocks, titles)}\n`;
 
-  let first = true;
+  // Above the first role, or the first block when there are only notes.
+  const introducedBy = staff.length ? staff[0][0] : blocks[0][1];
+  let introduced = false;
   return markdown.replace(BLOCK_RE, (match, role) => {
     if (!parsedBlocks.has(role)) {
       return match;
     }
     const card = renderCard(role, parsedBlocks.get(role), titles);
-    const prefix = first ? intro : '';
-    first = false;
-    return `${prefix}${card}`;
+    if (introduced || role !== introducedBy) return card;
+    introduced = true;
+    return `${intro}${card}`;
   });
 }

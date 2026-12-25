@@ -556,34 +556,52 @@ export function appendRoleReply(filePath, role, text) {
 }
 
 /**
- * The text under a block's last "### HH:MM" heading, up to the user's first
- * reply to it, or null without a heading.
+ * A block's last "### HH:MM" entry as { time, text }, the text up to the
+ * user's first reply to it, or null without a heading.
  */
-function lastEntryText(block) {
+function lastEntry(block) {
   const lines = block.replace(/\r\n/g, '\n').split('\n');
   const insideFences = linesInsideFences(lines);
   const last = lines.findLastIndex((line, index) => !insideFences[index] && headingTime(line) !== null);
   if (last === -1) return null;
   const reply = lines.findIndex((line, index) => index > last && !insideFences[index] && REPLY_LINE_RE.test(line));
-  return lines.slice(last + 1, reply === -1 ? undefined : reply).join('\n').trim();
+  return {
+    time: headingTime(lines[last]),
+    text: lines.slice(last + 1, reply === -1 ? undefined : reply).join('\n').trim()
+  };
+}
+
+function minutesOfDay(time) {
+  const [hours, minutes] = time.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+/** Whether the block's last entry is this text, written at most `within` minutes before `time`. */
+function isRepeat(block, text, time, within) {
+  const entry = lastEntry(block);
+  if (!entry || entry.text !== text.replace(/\r\n/g, '\n').trim()) return false;
+  const age = minutesOfDay(time) - minutesOfDay(entry.time);
+  return age >= 0 && age <= within;
 }
 
 /**
  * Append a role report to a plan file. Creates the file (from
  * `initialContent`) and the role's block when missing; otherwise inserts
  * the new entry just before the block's END marker, leaving existing
- * content untouched. With `skipRepeat`, text that is already the block's
- * last entry is not written again, so a caller may safely retry.
+ * content untouched. With `skipRepeatMinutes`, text that the block's
+ * last entry already gave that recently is not written again, so a caller may
+ * safely retry.
  *
  * Returns { ok, createdFile, createdBlock, repeated, error }.
  */
-export function appendRoleReport(filePath, role, text, { time, status, title, initialContent = '', skipRepeat = false } = {}) {
+export function appendRoleReport(filePath, role, text, { time, status, title, initialContent = '', skipRepeatMinutes = null } = {}) {
   const errors = validateRoleReport(role, text, { status, title });
   if (errors.length > 0) {
     return { ok: false, error: errors.join('; ') };
   }
 
-  const entry = formatRoleEntry(text, { time: time || localTime(), status });
+  const entryTime = time || localTime();
+  const entry = formatRoleEntry(text, { time: entryTime, status });
   const startMarker = roleStartMarker(role);
   const endMarker = roleEndMarker(role);
   const lockPath = `${filePath}.lock`;
@@ -615,7 +633,7 @@ export function appendRoleReport(filePath, role, text, { time, status, title, in
         const endIndex = original.indexOf(endMarker);
         if (original.includes(startMarker) && endIndex !== -1) {
           const block = original.slice(original.indexOf(startMarker), endIndex);
-          if (skipRepeat && lastEntryText(block) === text.replace(/\r\n/g, '\n').trim()) {
+          if (skipRepeatMinutes !== null && isRepeat(block, text, entryTime, skipRepeatMinutes)) {
             return { ok: true, createdFile, createdBlock, repeated: true };
           }
           const before = original.slice(0, endIndex).replace(/\n*$/, '\n\n');

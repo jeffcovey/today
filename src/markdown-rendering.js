@@ -115,9 +115,27 @@ function renderTableOfContentsCodeBlocks(htmlContent, headings) {
   );
 }
 
+/**
+ * A rendered link. The target and title come from vault text, so a quote in
+ * either must not end the attribute and start an event handler.
+ */
+function linkHtml({ href, title, html }) {
+  const isExternal = /^https?:\/\//.test(href);
+  const isAnchor = href.startsWith('#');
+  const isAbsolute = href.startsWith('/');
+
+  // Make internal relative links vault-root absolute (Obsidian behavior)
+  // e.g., "tasks/plans" becomes "/tasks/plans" not "../tasks/plans"
+  const target = !isExternal && !isAnchor && !isAbsolute ? `/${href}` : href;
+  const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
+  const externalAttrs = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
+  return `<a href="${target.replace(/"/g, '%22')}"${titleAttr}${externalAttrs}>${html}</a>`;
+}
+
 export {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
+  linkHtml,
   parseTableOfContentsOptions,
   renderTableOfContentsCodeBlocks,
   resolveDataviewPath,

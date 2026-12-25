@@ -19,33 +19,38 @@ import { DUET_BLOCK } from '../diary-role-blocks.js';
 import { appendRoleReport, localTime, rolesPluginEnabled, MAX_REPORT_LENGTH } from '../../plugins/roles/block-writer.js';
 import { minimalDailyPlan, rolePlanFile, rolesTimezone, todayDateString } from '../../plugins/roles/plan-file.js';
 
+/** The same note again within this time is a retry, not news. */
+const RETRY_MINUTES = 10;
+
 /** What a reader sees of the text: no invisible characters, no backslash escapes. */
 function asRead(text) {
-  return text.replace(/\p{Cf}/gu, '').replace(/\\([!-/:-@[-`{-~])/g, '$1');
+  return text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '').replace(/\\([!-/:-@[-`{-~])/g, '$1');
 }
 
-/** A line without the quote, list and emphasis marks in front of it. */
+/** A line without the list, emphasis and code marks in front of it. */
 function bareLine(line) {
-  return line.replace(/^(?:\s|>|[-*+]\s|\d+[.)]\s|[*_~]+(?=\S))+/, '');
+  return line.replace(/^(?:\s|[-*+]\s|\d+[.)]\s|[*_~`]+(?=\S))+/, '');
 }
 
 /**
- * Why a note can't be written, or null. Empty text and the length limit are
- * left to appendRoleReport. The checks refuse rather than escape: the plan is
+ * Why a note can't be written, or null. Empty text is left to
+ * appendRoleReport. The checks refuse rather than escape: the plan is
  * read raw by roles, as Markdown by Obsidian and as HTML by the web view, and
  * the web view neither sanitizes tags nor leaves queries unrun.
  */
 export function noteProblem(text) {
   const read = asRead(text);
-  if (read.includes('$=')) {
-    return 'A note may not contain "$=", which the web view runs as code';
+  if (/\$=|=this\./.test(read)) {
+    return 'A note may not contain "$=" or "=this.", which the web view runs as queries';
   }
   // Anywhere, as the web view finds query blocks in the middle of a line too.
-  if (read.includes('```') || /^(?:\s|>|[-*+]\s|\d+[.)]\s)*~~~/m.test(read)) {
+  if (/```|~~~/.test(read)) {
     return 'A note may not have code blocks';
   }
-  if (/<(?:[!?/]|[a-z][a-z0-9-]*(?:[\s/>]|$))/i.test(read)) {
-    return 'A note may not have HTML tags or comments. Write it in Markdown, and leave a space after "<"';
+  // Any "<", since the web view removes some text, such as #topic/ tags, before
+  // it looks for HTML: "< #topic/x b>" must not become a tag on the way.
+  if (/<(?!https?:\/\/|mailto:)/i.test(read)) {
+    return 'A note may not have "<", which can start an HTML tag or comment, except in a link like <https://...>. Write it in words';
   }
   if (/&(?:#\w+|[a-z][a-z0-9]*);/i.test(read)) {
     return 'A note may not have HTML character references. Type the character itself';
@@ -55,6 +60,9 @@ export function noteProblem(text) {
   }
   for (const line of read.split('\n')) {
     const bare = bareLine(line);
+    if (bare.startsWith('>')) {
+      return 'A note may not have quotes or callouts (lines that start with ">"), which the planning context leaves out. Quote inside a sentence instead';
+    }
     if (/^(?:\p{Dash}+>|[→⇒⇨⟶⟹➔➙➜➝➞])/u.test(bare)) {
       return 'A note may not have a line that starts with an arrow: roles read "-> role:" as the user\'s own word. ' +
         'Pass on something the user wrote to a role with reply_to_role instead';
@@ -64,9 +72,6 @@ export function noteProblem(text) {
     }
     if (/^(?:#{1,6}(?:\s|$)|=+\s*$|-+\s*$)/.test(bare)) {
       return 'A note may not have headings or rules (a line of only "-" or "="), which would split the entry';
-    }
-    if (/^\[!/.test(bare)) {
-      return 'A note may not have callouts, which the planning context leaves out';
     }
     if (/^\s*\*\*Status:\*\*/i.test(line)) {
       return 'A note may not have a "**Status:**" line, which is how a role sets its status';
@@ -81,6 +86,10 @@ async function addDuetNote(args, ctx) {
 
   if (typeof args.text !== 'string') return errorResult('text is required: the note to add');
   const text = args.text.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n').trim();
+  // Before the checks, so none of them sees more than a note's worth of text.
+  if (text.length > MAX_REPORT_LENGTH) {
+    return errorResult(`The note is ${text.length} characters; the limit is ${MAX_REPORT_LENGTH}. Nothing was written.`);
+  }
   const problem = noteProblem(text);
   if (problem) return errorResult(`${problem}. Nothing was written.`);
 
@@ -95,7 +104,7 @@ async function addDuetNote(args, ctx) {
   const written = appendRoleReport(file, DUET_BLOCK, text, {
     time,
     initialContent: minimalDailyPlan(date),
-    skipRepeat: true,
+    skipRepeatMinutes: RETRY_MINUTES,
   });
   if (!written.ok) return errorResult(`${written.error}. Nothing was written.`);
 
