@@ -95,8 +95,9 @@ function isPresent(file) {
   try {
     return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
   } catch (error) {
-    // Below something that is a file, so the walk up finds that file.
-    if (error.code === 'ENOTDIR') return false;
+    // Below something that is a file, so the walk up finds that file; or a
+    // name no file can have, which newNameProblem explains.
+    if (error.code === 'ENOTDIR' || error.code === 'ENAMETOOLONG') return false;
     throw error;
   }
 }
@@ -221,16 +222,12 @@ async function editVaultFile(args = {}, ctx = {}) {
     const before = readText(file.abs);
     if (before === null) return errorResult(`${file.rel} is not UTF-8 text, so an edit could damage it. ${NOTHING}`);
 
-    // read_vault_file shows a CRLF file's lines; the caller sends them back with \n.
-    let find = oldText;
-    let replacement = newText;
-    let found = findUpToTwo(before, find);
-    if (found.length === 0 && before.includes('\r\n')) {
-      const crlf = text => text.replace(/\r?\n/g, '\r\n');
-      find = crlf(oldText);
-      replacement = crlf(newText);
-      found = findUpToTwo(before, find);
-    }
+    // Callers send plain \n; a CRLF file is searched and written in its own.
+    const crlf = before.includes('\r\n') && !/(?<!\r)\n/.test(before);
+    const inFile = text => (crlf ? text.replace(/\r?\n/g, '\r\n') : text);
+    const find = inFile(oldText);
+    const replacement = inFile(newText);
+    const found = findUpToTwo(before, find);
     if (found.length === 0) return errorResult(`old_text is not in ${file.rel}. Read the file again and copy the text exactly, spaces and line breaks included. ${NOTHING}`);
     if (found.length > 1) return errorResult(`old_text is in ${file.rel} more than once. Include more of the text around it. ${NOTHING}`);
 
@@ -252,6 +249,7 @@ async function editVaultFile(args = {}, ctx = {}) {
 }
 
 const PATH_PROP = { type: 'string', description: 'The file\'s path from the top of the vault, ending in .md, e.g. "tasks/complex/plan-the-trip.md"' };
+const ROLES = 'Files under roles/ are instructions that agents follow, so add or change one only when the user asked for exactly that. ';
 const REFUSED = 'Text the web view would run (scripts, most HTML tags, dataviewjs, inline queries) can\'t be added, and role blocks in plans can\'t be changed.';
 
 export const tools = [
@@ -275,7 +273,7 @@ export const tools = [
     kind: 'write',
     description: 'Create a Markdown file in the user\'s vault. It never overwrites a file. Use it when the user wants something kept that the other tools ' +
       'have no place for, such as a file in tasks/complex/ for a task that needs more than one line: start that file with its one task line ' +
-      `("- [ ] ..."), then the details. An ordinary task goes in with create_task. ${REFUSED}`,
+      `("- [ ] ..."), then the details. An ordinary task goes in with create_task. ${ROLES}${REFUSED}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -291,7 +289,7 @@ export const tools = [
     kind: 'write',
     logWhole: ['old_text'],
     description: 'Replace one piece of text in a Markdown file in the user\'s vault. old_text must be in the file exactly once; read the file first. ' +
-      'Change only what the user asked for. Files under roles/ are instructions that agents follow, so change one only when the user asked for that change. ' +
+      `Change only what the user asked for. ${ROLES}` +
       `To change a task's dates, title or tags use update_task. ${REFUSED}`,
     inputSchema: {
       type: 'object',
