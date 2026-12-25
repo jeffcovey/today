@@ -426,7 +426,7 @@ Day-to-day write tools (issue #686):
 - `src/mcp-tools/duet-notes.js`: `add_duet_note` (write), a timestamped note in the Claude Duet block of today's plan, in the assistant's words (see [ROLE_AGENTS.md](ROLE_AGENTS.md)).
 - `src/mcp-tools/calendar-writes.js`: `update_event` and `delete_event` (destructive), like `bin/calendar update` and `delete`; writable calendars only.
 - `src/mcp-tools/finance-writes.js`: `categorize_transaction` (destructive), like `bin/finance categorize`; writes to YNAB.
-- `src/mcp-tools/vault-files.js`: `read_vault_file` (read), `create_vault_file` and `edit_vault_file` (write), for one Markdown file in the vault at a time. Paths are checked with symlinks resolved, and hidden folders and the write log are off limits. A create never overwrites, and an edit replaces one exact piece of text, which the write log keeps whole. Neither may add what the web view would run, most HTML, or an address in `<...>`, and role blocks can't be changed (`src/vault-text-risks.js`). Nothing is deleted, moved or committed.
+- `src/mcp-tools/vault-files.js`: `read_vault_file` (read), `create_vault_file` and `edit_vault_file` (write), for one Markdown file in the vault at a time. Paths are checked with symlinks resolved, and hidden folders are off limits, as is changing the write log. A create never overwrites, and an edit replaces one exact piece of text, which the write log keeps whole. Neither may add what the web view would run, most HTML, or an address in `<...>`, and role blocks can't be changed (`src/vault-text-risks.js`). Nothing is deleted, moved or committed.
 
 Callers get the same guidance `bin/today` gives its own AI (`src/mcp-guidance.js`):
 

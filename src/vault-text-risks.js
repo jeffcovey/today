@@ -46,8 +46,9 @@ const ODD_BREAKS = /\r(?!\n)|[\v\f\u0085\u2028\u2029]/g;
 const KINDS = [
   { what: 'an HTML tag, comment marker or "<" that could start one', pattern: HTML },
   { what: 'an address in <...> (write it without them)', pattern: new RegExp(`<${ADDRESS}`, 'giu') },
-  { what: 'a dataviewjs block, which the web view runs as code', pattern: /```\s*dataviewjs[\s\S]*?(?:```|$(?![\s\S]))/gi },
-  { what: 'an inline query ("$=" or "=this."), which the web view runs', pattern: /(?:`[^\S\n]*)?\$=[^`]*`?|=this\.[\w.]*/g },
+  { what: 'the word "dataviewjs", which marks code that the web view runs', pattern: /dataviewjs/gi },
+  { what: 'an inline query ("$="), which the web view runs', pattern: /(?:`[^\S\n]*)?\$=[^`]*`?/g },
+  { what: 'a line with "=this.", which the web view fills in before it looks for code', pattern: /^.*=this\..*$/gm },
   { what: 'a task query "by function", which the web view runs as code', pattern: /^(?:[^\S\n]|>|&gt;)*(?:filter|sort|group)\s+by\s+function\b.*$/gim },
   { what: '"{{", which the web view fills in with parts of the page', pattern: /\{\\?\{/g },
   { what: 'a "{data-file" mark, which the web view puts on tasks itself', pattern: /\{[\\\s]*data[\\\s-]*file/gi },
@@ -58,7 +59,7 @@ const KINDS = [
 // of Staff". A sentence or a clock time after an arrow is neither.
 const REPLY = /^(?:\s|[>*+-]|\d+[.)])*?(?:->|→)\s*[*_`]*(?!\d+:|[\p{L}\d+.-]+:\/\/)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*\s*:/u;
 
-/** Each reply with the lines under it: it runs to the next heading, role block or reply. */
+/** Each reply with what is under it: it runs to the next reply, role block or entry ("### 14:30"). */
 function replies(text) {
   const found = [];
   let open = false;
@@ -66,7 +67,7 @@ function replies(text) {
     if (REPLY.test(line.replace(/\p{Cf}/gu, ''))) {
       found.push([line]);
       open = true;
-    } else if (/^\s*(?:#{1,6}\s|<!--)/.test(line)) {
+    } else if (/^(?:### \d{1,2}:\d{2}(?::\d{2})?\s*$|<!--\s*ROLE:)/.test(line)) {
       open = false;
     } else if (open) {
       found.at(-1).push(line);
@@ -98,6 +99,48 @@ function viewsOf(text) {
     .map(view => view.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n'));
 }
 
+/**
+ * What decides which text of a file with dataviewjs code is run: every line
+ * with a code fence, and the code itself, also as it stands once the web view
+ * has taken the dataview blocks out.
+ */
+function scripts(text) {
+  if (!/dataviewjs/i.test(text)) return null;
+  const code = /```dataviewjs[\s\S]*?```/gi;
+  return JSON.stringify([
+    text.match(/^.*```.*$/gm),
+    text.match(code),
+    text.replace(/```dataview\n[\s\S]*?```/g, '\n').match(code),
+  ]);
+}
+
+// Text that can't become code or HTML, whatever it is put next to.
+const PLAIN_VALUE = /^(?!.*\bfunction\b)[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\u200d\s_.,:;/@#&%!?+*|[\]’–—-]*$/isu;
+
+/** Every text in the front matter, by where it is. */
+function propertyTexts(text) {
+  const texts = new Map();
+  const seen = new Set();
+  const collect = (value, at) => {
+    if (typeof value === 'string') texts.set(at, value);
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    for (const [key, item] of Object.entries(value)) collect(item, `${at}\n${key}`);
+  };
+  collect(parseFrontmatter(text).properties, '');
+  return texts;
+}
+
+/** A changed property that isn't plain text, in a file that shows its properties with "=this.". */
+function riskyProperty(before, after) {
+  if (!/=this\./.test(after) && !/=this\./.test(replaceTagsWithEmojis(after))) return null;
+  const old = propertyTexts(before);
+  for (const [at, value] of propertyTexts(after)) {
+    if (old.get(at) !== value && !PLAIN_VALUE.test(value)) return value;
+  }
+  return null;
+}
+
 /** The first item of `after` that `before` doesn't have as often. */
 function firstAdded(before, after) {
   const left = new Map();
@@ -123,6 +166,10 @@ export function addedRisk(before, after) {
   if (firstAdded(before.match(ODD_BREAKS), after.match(ODD_BREAKS)) !== null) {
     return 'The new text may not add form feeds or other unusual line breaks, which not every reader takes for one';
   }
+  const property = riskyProperty(before, after);
+  if (property !== null) {
+    return `This file shows its properties with "=this.", so a new value may only have letters, digits and plain punctuation, no quotes, brackets like ( or < and no "function": ${property.slice(0, 60)}`;
+  }
   const beforeViews = viewsOf(before);
   const afterViews = viewsOf(after);
   for (const { what, pattern, find = text => text.match(pattern) } of KINDS) {
@@ -132,6 +179,9 @@ export function addedRisk(before, after) {
       const shown = added.trim().replace(/\s+/g, ' ');
       return `The new text may not add or change ${what}: ${shown.length > 60 ? `${shown.slice(0, 60)}…` : shown}`;
     }
+  }
+  if (afterViews.some((view, index) => scripts(view) !== null && scripts(view) !== scripts(beforeViews[index]))) {
+    return 'This file has dataviewjs code, which the web view runs, so no code block in it can be added or changed';
   }
   return null;
 }

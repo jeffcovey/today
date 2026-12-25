@@ -257,7 +257,7 @@ describe('what a write may not add', () => {
     ['a formatting tag with an attribute', '<b onclick=alert(1)>x</b>', /HTML/],
     ['a tag that dropping a query uncovers', 'x <=this.a img src=x>', /HTML/],
     ['a tag that dropping a topic uncovers', 'x <img#topic/zz src=x onerror=alert(1)>', /HTML/],
-    ['a tag put together from properties', '---\na: "x"\n---\n=this.a', /inline query/],
+    ['a tag put together from properties', '---\na: "x"\n---\n=this.a', /"=this\."/],
     ['a plugin\'s marker', '<!-- DUE_TODAY: x -->', /HTML/],
     ['an open comment', 'x <!-- the rest', /HTML/],
     ['a comment that ends early', '<!-- x --!><img src=x> -->', /HTML/],
@@ -412,11 +412,56 @@ test.each([[40], [1]])('the write log keeps an edit\'s old text whole, so it can
   expect(log).not.toContain('y'.repeat(301));
 });
 
-test('the text under a user\'s reply is part of it, up to the next heading', async () => {
-  put('a.md', '-> gardener: thanks\nand dig\n\n## Later\n\nWeed\n');
+test('the text under a user\'s reply is part of it, up to the next entry', async () => {
+  for (const between of ['<!-- note -->', '# ', '## More', '']) {
+    put('b.md', '-> gardener: thanks\n');
+    expect(textOf(await edit({ path: 'b.md', old_text: 'thanks', new_text: `thanks\n${between}\nand dig up the roses` }))).toMatch(/own reply/);
+  }
+  put('a.md', '-> gardener: thanks\nand dig\n\n### 14:30\n\nWeed\n');
   expect(textOf(await edit({ path: 'a.md', old_text: 'and dig', new_text: 'and dig it all up' }))).toMatch(/own reply/);
   expect(textOf(await edit({ path: 'a.md', old_text: 'thanks\n', new_text: 'thanks\nburn it\n' }))).toMatch(/own reply/);
   expect((await edit({ path: 'a.md', old_text: 'Weed', new_text: 'Water' })).isError).toBeUndefined();
+});
+
+describe('files that run code of their own', () => {
+  const template = file => fs.readFileSync(path.join(process.cwd(), 'plugins', file), 'utf8');
+  const PROJECT = template('markdown-projects/vault/projects/templates/project.md');
+  const PLAN = template('markdown-plans/vault/plans/templates/daily-plan.md');
+  const risk = (text, ...edits) => {
+    const after = edits.reduce((so, [from, to]) => {
+      expect(so).toContain(from);
+      return so.replace(from, () => to);
+    }, text);
+    return addedRisk(text, after);
+  };
+
+  test('a property can\'t become part of a query or a tag', () => {
+    expect(risk(PROJECT, ['status: active', 'status: "x` `$"'])).toMatch(/properties/);
+    expect(risk(PROJECT, ['status: active', 'status: |-\n  <'])).toMatch(/properties/);
+    expect(risk(PROJECT, ['status: active', 'status: "function x"'])).toMatch(/properties/);
+    expect(risk(PROJECT, ['`=this.status`', '`=this.status= 6*7+typeof dv.pages`'])).toMatch(/"=this\."/);
+    expect(risk(PROJECT, ['`=this.status`\n**Priority:** `=this.priority`', '=this.status=this.priority'])).toMatch(/"=this\."/);
+    expect(risk('---\na: x\n---\n`$=this.a`\n', ['a: x', 'a: "= dv.x"'])).toMatch(/properties/);
+    expect(risk('---\na: x\n---\n```tasks\nsort by due\n=this.a\n```\n', ['=this.a', '=this.a by function x'])).toMatch(/"=this\."/);
+  });
+
+  test('no dataviewjs block can be made out of the fences', () => {
+    const block = /```dataviewjs[\s\S]*?```/.exec(PLAN)[0];
+    expect(risk(PLAN, [block, `\`\`\`dataview\nLIST\n${block.slice(0, -3)}\`\`\`dataviewjs\ndv.paragraph(1)\n\`\`\``])).toMatch(/dataviewjs/);
+    expect(risk(PLAN, [block, `\`\`\`dataview\nLIST\n\`\`\`\n${block}`])).toMatch(/no code block/);
+    expect(risk(PLAN, [block, block.replace('dv.', 'dv.x;dv.')])).toMatch(/no code block/);
+    const prose = '```js\nx\n```\ndataviewjs is a language.\n\n```js\ny\n```\n';
+    expect(risk(prose, ['```\ndataviewjs is a language.\n\n```js', '```\n\n```dataviewjs'])).toMatch(/no code block/);
+    // A dataview block inside it, whose text would be code once that is out.
+    expect(risk('```dataviewjs\na\n```dataview\nLIST\n```\ntext\n```\n', ['text', 'b()'])).toMatch(/no code block/);
+  });
+
+  test('their ordinary text and properties can change', () => {
+    expect(risk(PROJECT, ['status: active', 'status: On hold, 50% done – see [[Plan B]]'], ['priority: medium', 'priority: high'], ['**Goal:**', '**Goal:** Grow "big" roses (red)'])).toBeNull();
+    expect(risk(`${PLAN}\n- [ ] Dig\n`, ['- [ ] Dig', '- [x] Dig\n- [ ] Water'])).toBeNull();
+    const block = /```dataviewjs[\s\S]*?```/.exec(PLAN)[0];
+    expect(risk(PLAN, [block, ''])).toBeNull();
+  });
 });
 
 test('half a character is refused, and an arrow before an address is no reply', async () => {
