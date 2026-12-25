@@ -234,7 +234,9 @@ async function editVaultFile(args = {}, ctx = {}) {
       const mixed = /(?<!\r)\n/.test(before);
       forms = mixed && asCrlf.find !== asGiven.find ? [asGiven, asCrlf] : [mixed ? asGiven : asCrlf];
     }
-    const found = forms.flatMap(form => findUpToTwo(before, form.find).map(at => ({ at, ...form })));
+    const found = forms.flatMap(form => findUpToTwo(before, form.find).map(at => ({ at, ...form })))
+      // The \n of a \r\n is no place of its own: the CRLF form has found it.
+      .filter(({ at, find }) => !(find.startsWith('\n') && before[at - 1] === '\r'));
     if (found.length === 0) return errorResult(`old_text is not in ${file.rel}. Read the file again and copy the text exactly, spaces and line breaks included. ${NOTHING}`);
     if (found.length > 1) return errorResult(`old_text is in ${file.rel} more than once. Include more of the text around it. ${NOTHING}`);
 

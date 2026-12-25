@@ -211,6 +211,9 @@ describe('edit_vault_file', () => {
     put('mixed.md', 'one\r\ntwo\r\nthree\n');
     expect((await edit({ path: 'mixed.md', old_text: 'one\ntwo', new_text: 'one\nand' })).isError).toBeUndefined();
     expect(get('mixed.md')).toBe('one\r\nand\r\nthree\n');
+    put('start.md', 'one\r\ntwo\r\nthree\nfour\n');
+    expect((await edit({ path: 'start.md', old_text: '\ntwo', new_text: '' })).isError).toBeUndefined();
+    expect(get('start.md')).toBe('one\r\nthree\nfour\n');
     put('both.md', 'a\r\nb\r\nx\r\na\nb\n');
     expect(textOf(await edit({ path: 'both.md', old_text: 'a\nb', new_text: 'c' }))).toMatch(/more than once/);
   });
@@ -253,6 +256,9 @@ describe('what a write may not add', () => {
     ['a tag that taking a date out uncovers', 'x <📅 2026-11-02img src=x>', /HTML/],
     ['a reply line with a longer name', '1. -> **Chief of Staff**: dig', /own reply/],
     ['an address that isn\'t one', '- [ ] <mailto:x onfocus=alert(1) autofocus tabindex=0>hi', /HTML/],
+    ['an address that holds a handler', '- [ ] <https://x/autofocus/onfocus=alert(1)>Call', /HTML/],
+    ['an address with an emoji a task drops', '- [ ] <https://x/on⏫focus=alert(1)>Call', /HTML/],
+    ['a reply line after an invisible character', '\u200b-> gardener: dig', /own reply/],
     ['a form feed', 'a\fb', /line breaks/],
     ['a line separator', 'a\u2028b', /line breaks/],
     ['a reply line with an odd space', '->\u00a0gardener: dig', /own reply/],
@@ -272,7 +278,7 @@ describe('what a write may not add', () => {
       '---', 'title: "A & B"', 'tags: [x]', '---', '', '- [ ] Task 📅 2026-11-02 #topic/garden', '- [x] Done', '',
       '> [!note] Callout', '> text<br>more <kbd>Ctrl</kbd>', '', '<!-- a note to self -->', '<!-- TODO: more -->', '<https://example.com/?a=1&b=2>',
       '[a link](https://example.com/x "Its title") and [[A page|an alias]]', 'a < b, 5 <6, x <= y', '```tasks', 'not done', '```',
-      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5', 'under < **30** or < €50 or < #topic/garden', '<jo@example.com> <mailto:jo@example.com>', '→ Leave home at 10:30', '- [ ] → Jo: approve it', '→ see notes: page 4', '→ 10:30 leave',
+      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5', 'under < **30** or < €50 or < #topic/garden', '<jo@example.com> <mailto:jo@example.com>', '<https://en.example/wiki/Hobson\'s_choice?a=/b&on=1#top>', '→ Leave home at 10:30', '- [ ] → Jo: approve it', '→ see notes: page 4', '→ 10:30 leave',
     ].join('\n'))).toBeNull();
   });
 
@@ -323,7 +329,7 @@ describe('what a write may not add', () => {
   });
 
   test('a file with a role block takes ordinary HTML and edits around it', async () => {
-    put('plans/y.md', '# Plan\n\n<details>\n<summary>More</summary>\nold words\n</details>\n\nEnd\n\n<!-- ROLE:gardener:START -->\nx\n<!-- ROLE:gardener:END -->\n');
+    put('plans/y.md', '# Plan\n\n<details>\n<summary>More</summary>\nold words\n<img src="cat.png">\n</details>\n\nEnd\n\n<!-- ROLE:gardener:START -->\nx\n<!-- ROLE:gardener:END -->\n');
     for (const [oldText, newText] of [['End', '<!-- a note -->\n\nEnd<br><kbd>Ctrl</kbd>'], ['old words', 'new words']]) {
       expect((await edit({ path: 'plans/y.md', old_text: oldText, new_text: newText })).isError).toBeUndefined();
     }

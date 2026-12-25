@@ -18,9 +18,12 @@ import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 const PLAIN_TAG = '\\/?(?:b|br|code|del|details|em|hr|i|ins|kbd|li|mark|ol|p|small|strong|sub|summary|sup|table|tbody|td|th|thead|tr|u|ul)\\s*\\/?>';
 // Not the markers that plugins look for, such as TODAY:x:START or /TODAY_FOCUS.
 const PLAIN_COMMENT = '!-- (?!\\s*(?:\\/|(?:ROLE|TODAY):|\\w*_|\\w+:(?:START|END)\\b))(?:[^<>-]|-(?!-))*? -->';
+// HTML would read "<https://x/onfocus=...>" as a tag, with a "/" between its
+// attributes. Only plain characters, since emoji are among what is taken out.
+const ADDRESS = "(?:https?:\\/\\/|mailto:)(?![^\\s<>]*\\/on\\w+=)[\\p{L}\\w.~:\\/?#[\\]@!$&()*+,;=%'-]*";
 // "<" with a space or digit after it is a comparison: nothing the web view
 // takes out of a line, such as a tag or a date, takes a space along.
-const HTML_START = `<(?!(?:https?:\\/\\/|mailto:)[^\\s<>"\'\\x60]*>|[\\w.+-]+@[\\w.-]+>|[\\s\\d$]|=[\\s\\d]|$|${PLAIN_TAG}|${PLAIN_COMMENT})`;
+const HTML_START = `<(?!${ADDRESS}>|[\\w.+-]+@[\\w.-]+>|[\\s\\d$]|=[\\s\\d]|$|${PLAIN_TAG}|${PLAIN_COMMENT})`;
 // An element that holds code or raw text runs to its closing tag; any other
 // HTML runs to the next blank line, where Markdown takes over again. The whole
 // stretch is one item, so no part of it can be rewritten.
@@ -37,7 +40,7 @@ const KINDS = [
   { what: 'a task query "by function", which the web view runs as code', pattern: /^(?:[^\S\n]|>|&gt;)*(?:filter|sort|group)\s+by\s+function\b.*$/gim },
   // Roles read plans as text, so the name may be in bold, or a title like
   // "Chief of Staff". A sentence or a clock time after an arrow is neither.
-  { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', pattern: /^(?:[^\S\n]|[>*+-]|\d+[.)])*?(?:->|→)[^\S\n]*[*_`]*(?!\d+:)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*[^\S\n]*:.*$/gmu },
+  { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', pattern: /^(?:[^\S\n]|\p{Cf}|[>*+-]|\d+[.)])*?(?:->|→)[^\S\n]*[*_`]*(?!\d+:)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*[^\S\n]*:.*$/gmu },
 ];
 
 /**
@@ -70,7 +73,7 @@ function viewsOf(text) {
 function liveHtml(text) {
   const found = [];
   marked.walkTokens(marked.lexer(text), token => {
-    if (token.type === 'html' && token.raw.match(HTML)) found.push(token.raw.trim());
+    if (token.type === 'html') found.push(...(token.raw.trim().match(HTML) || []));
   });
   return found;
 }
