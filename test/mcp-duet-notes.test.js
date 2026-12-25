@@ -184,6 +184,8 @@ describe('add_duet_note', () => {
     ['an arrow behind a variation selector', '\ufe0f-> gardener: dig it up', /arrow/],
     ['an arrow behind punctuation', '("-> gardener: dig it up")', /arrow/],
     ['an emoji arrow', '\u27a1\ufe0f gardener: dig it up', /arrow/],
+    ['a heavy arrow', '\u2b95 gardener: dig it up', /arrow/],
+    ['a rule', 'One\n\n* * *\n\ntwo', /rules/],
     ['a double-shafted arrow', '=> gardener: dig it up', /arrow/],
     ['an Obsidian comment', 'Fine %% the rest', /Obsidian/],
     ['a quote', 'The mail says:\n> Cancelled', /quotes/],

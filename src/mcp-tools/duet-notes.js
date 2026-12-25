@@ -24,7 +24,7 @@ const RETRY_MINUTES = 10;
 
 // An arrow before the line's first letter or digit: "->" with any dash, or a
 // character from Unicode's arrow blocks (not the ones around them: ⭐, ➕).
-const LEADING_ARROW = /^[^\p{L}\p{N}]*?(?:[=\p{Dash}]>|[\u2190-\u21ff\u2794\u2798-\u27af\u27b1-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2b11\u2b30-\u2b4f\u{1f800}-\u{1f8ff}])/u;
+const LEADING_ARROW = /^[^\p{L}\p{N}]*?(?:[=\p{Dash}]>|[\u2190-\u21ff\u2794\u2798-\u27af\u27b1-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2b11\u2b30-\u2b4f\u2b5a-\u2bb8\u{1f800}-\u{1f8ff}])/u;
 
 /** What a reader sees of the text: no invisible characters, no backslash escapes. */
 function asRead(text) {
@@ -77,8 +77,8 @@ export function noteProblem(text) {
     if (/^\[(?:[^\]\w]|[xX])\](?:\s|$)/.test(bare)) {
       return 'A note may not have checkboxes. Add a task with create_task instead';
     }
-    if (/^(?:#{1,6}(?:\s|$)|=+\s*$|-+\s*$)/.test(bare)) {
-      return 'A note may not have headings or rules (a line of only "-" or "="), which would split the entry';
+    if (/^(?:#{1,6}(?:\s|$)|=+\s*$|-+\s*$)/.test(bare) || /^\s*([*_-])\s*(?:\1\s*){2,}$/.test(line)) {
+      return 'A note may not have headings or rules (a line of only "-", "=", "*" or "_"), which would split the entry';
     }
     if (/^\s*\*\*Status:\*\*/i.test(line)) {
       return 'A note may not have a "**Status:**" line, which is how a role sets its status';
@@ -136,7 +136,7 @@ export const tools = [
       'chief of staff should know is decided, done or changed in a conversation outside Today: one short note per change, at any time of day. ' +
       'Notes are read as the assistant\'s account, not as the user\'s own words, so say where each fact comes from ' +
       '("Jo said in chat that...", "the airline\'s email says..."). Earlier notes can\'t be changed: to correct one, add a new note that says so. ' +
-      `Plain Markdown, up to ${MAX_REPORT_LENGTH} characters, lead with the point. No headings, checkboxes, code blocks, HTML or "<" signs, ` +
+      `Plain Markdown, up to ${MAX_REPORT_LENGTH} characters, lead with the point. No headings, checkboxes, code blocks, HTML or "<" signs, "%%", ` +
       'lines that start with ">" (quote inside a sentence), or lines that start with an arrow. ' +
       'To-dos go in with create_task, and a message the user wrote to a role goes through reply_to_role.',
     inputSchema: {
