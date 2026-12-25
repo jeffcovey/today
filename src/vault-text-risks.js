@@ -16,22 +16,28 @@ import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 
 // Tags that only format, and only without attributes.
 const PLAIN_TAG = '\\/?(?:b|br|code|del|details|em|hr|i|ins|kbd|li|mark|ol|p|small|strong|sub|summary|sup|table|tbody|td|th|thead|tr|u|ul)\\s*\\/?>';
-const PLAIN_COMMENT = '!-- (?!\\s*(?:ROLE|TODAY):)(?:[^<>-]|-(?!-))*? -->';
+// Not the markers that plugins look for, such as TODAY:x:START or /TODAY_FOCUS.
+const PLAIN_COMMENT = '!-- (?!\\s*(?:\\/|(?:ROLE|TODAY):|\\w*_|\\w+:(?:START|END)\\b))(?:[^<>-]|-(?!-))*? -->';
 // "<" with a space or digit after it is a comparison: nothing the web view
 // takes out of a line, such as a tag or a date, takes a space along.
-const HTML_START = `<(?!https?:\\/\\/|mailto:|[\\w.+-]+@[\\w.-]+>|[\\s\\d$]|=[\\s\\d]|$|${PLAIN_TAG}|${PLAIN_COMMENT})`;
+const HTML_START = `<(?!(?:https?:\\/\\/|mailto:)[^\\s<>"\'\\x60]*>|[\\w.+-]+@[\\w.-]+>|[\\s\\d$]|=[\\s\\d]|$|${PLAIN_TAG}|${PLAIN_COMMENT})`;
 // An element that holds code or raw text runs to its closing tag; any other
 // HTML runs to the next blank line, where Markdown takes over again. The whole
 // stretch is one item, so no part of it can be rewritten.
 const HTML = new RegExp(`${HTML_START}(?:(script|style|pre|textarea|svg|iframe)\\b[\\s\\S]*?(?:<\\/\\1\\s*>|$(?![\\s\\S]))|[\\s\\S]*?(?=\\n[^\\S\\n]*\\n|$(?![\\s\\S])))`, 'giu');
 
+// Line breaks to some readers and spaces to others, so a line could look
+// harmless here and run on elsewhere.
+const ODD_BREAKS = /\r(?!\n)|[\v\f\u0085\u2028\u2029]/g;
+
 const KINDS = [
   { what: 'an HTML tag, comment marker or "<" that could start one', pattern: HTML },
   { what: 'a dataviewjs block, which the web view runs as code', pattern: /```\s*dataviewjs[\s\S]*?(?:```|$(?![\s\S]))/gi },
-  { what: 'an inline query ("$=" or "=this."), which the web view runs', pattern: /\$=[^`]*`?|=this\.[\w.]*/g },
+  { what: 'an inline query ("$=" or "=this."), which the web view runs', pattern: /(?:`[^\S\n]*)?\$=[^`]*`?|=this\.[\w.]*/g },
   { what: 'a task query "by function", which the web view runs as code', pattern: /^(?:[^\S\n]|>|&gt;)*(?:filter|sort|group)\s+by\s+function\b.*$/gim },
-  // Roles read plans as text, so the name may be in bold, or a word or two.
-  { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', pattern: /^(?:[^\S\n]|[>*+-]|\d+[.)]|\[[^\]\n]\])*?(?:->|→)[^\S\n]*[*_`]*[\p{L}\p{N}][^:\n]{0,30}:.*$/gimu },
+  // Roles read plans as text, so the name may be in bold, or a title like
+  // "Chief of Staff". A sentence or a clock time after an arrow is neither.
+  { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', pattern: /^(?:[^\S\n]|[>*+-]|\d+[.)])*?(?:->|→)[^\S\n]*[*_`]*(?!\d+:)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*[^\S\n]*:.*$/gmu },
 ];
 
 /**
@@ -64,7 +70,7 @@ function viewsOf(text) {
 function liveHtml(text) {
   const found = [];
   marked.walkTokens(marked.lexer(text), token => {
-    if (token.type === 'html') found.push(token.raw.trim());
+    if (token.type === 'html' && token.raw.match(HTML)) found.push(token.raw.trim());
   });
   return found;
 }
@@ -91,6 +97,9 @@ export function addedRisk(before, after) {
   if (roleBlocks(before) !== roleBlocks(after)) {
     return 'Role blocks can\'t be changed this way: roles write their own, and the user\'s replies go in with reply_to_role';
   }
+  if (firstAdded(before.match(ODD_BREAKS), after.match(ODD_BREAKS)) !== null) {
+    return 'The new text may not add form feeds or other unusual line breaks, which not every reader takes for one';
+  }
   const beforeViews = viewsOf(before);
   const afterViews = viewsOf(after);
   for (const { what, pattern } of KINDS) {
@@ -102,8 +111,9 @@ export function addedRisk(before, after) {
     }
   }
   // Without a risky "<" there is no HTML to bring to life.
-  if (afterViews[0].match(HTML)) {
-    const added = firstAdded(liveHtml(before), liveHtml(after));
+  for (const index of [0, 1]) {
+    if (!afterViews[index].match(HTML)) continue;
+    const added = firstAdded(liveHtml(beforeViews[index]), liveHtml(afterViews[index]));
     if (added !== null) return `The edit would turn text shown as code into HTML: ${added.slice(0, 60)}`;
   }
   return null;

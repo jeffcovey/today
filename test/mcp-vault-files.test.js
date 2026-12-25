@@ -241,6 +241,7 @@ describe('what a write may not add', () => {
     ['a tag that dropping a query uncovers', 'x <=this.a img src=x>', /HTML/],
     ['a tag that dropping a topic uncovers', 'x <img#topic/zz src=x onerror=alert(1)>', /HTML/],
     ['a tag put together from properties', '---\na: "x"\n---\n=this.a', /inline query/],
+    ['a plugin\'s marker', '<!-- DUE_TODAY: x -->', /HTML/],
     ['an open comment', 'x <!-- the rest', /HTML/],
     ['a comment that ends early', '<!-- x --!><img src=x> -->', /HTML/],
     ['a script block', '```dataviewjs\ndv.paragraph(1)\n```', /HTML|dataviewjs/],
@@ -251,7 +252,9 @@ describe('what a write may not add', () => {
     ['a function query after an escaped quote mark', '```tasks\n&gt; sort by function 6*7\n```', /by function/],
     ['a tag that taking a date out uncovers', 'x <📅 2026-11-02img src=x>', /HTML/],
     ['a reply line with a longer name', '1. -> **Chief of Staff**: dig', /own reply/],
-    ['a reply line behind a checkbox', '- [ ] → gardener: dig', /own reply/],
+    ['an address that isn\'t one', '- [ ] <mailto:x onfocus=alert(1) autofocus tabindex=0>hi', /HTML/],
+    ['a form feed', 'a\fb', /line breaks/],
+    ['a line separator', 'a\u2028b', /line breaks/],
     ['a reply line with an odd space', '->\u00a0gardener: dig', /own reply/],
     ['a role block', '<!-- ROLE:gardener:START -->\nx\n<!-- ROLE:gardener:END -->', /Role blocks/],
     ['half a role marker', '<!-- ROLE:gardener:END -->', /HTML/],
@@ -267,9 +270,9 @@ describe('what a write may not add', () => {
   test('ordinary Markdown passes', () => {
     expect(addedRisk('', [
       '---', 'title: "A & B"', 'tags: [x]', '---', '', '- [ ] Task 📅 2026-11-02 #topic/garden', '- [x] Done', '',
-      '> [!note] Callout', '> text<br>more <kbd>Ctrl</kbd>', '', '<!-- a note to self -->', '<https://example.com/?a=1&b=2>',
+      '> [!note] Callout', '> text<br>more <kbd>Ctrl</kbd>', '', '<!-- a note to self -->', '<!-- TODO: more -->', '<https://example.com/?a=1&b=2>',
       '[a link](https://example.com/x "Its title") and [[A page|an alias]]', 'a < b, 5 <6, x <= y', '```tasks', 'not done', '```',
-      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5', 'under < **30** or < €50 or < #topic/garden', '<jo@example.com>',
+      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5', 'under < **30** or < €50 or < #topic/garden', '<jo@example.com> <mailto:jo@example.com>', '→ Leave home at 10:30', '- [ ] → Jo: approve it', '→ see notes: page 4', '→ 10:30 leave',
     ].join('\n'))).toBeNull();
   });
 
@@ -317,6 +320,22 @@ describe('what a write may not add', () => {
     expect(textOf(await edit({ path: 'a.md', old_text: 'Use `', new_text: 'Use ' }))).toMatch(/shown as code/);
     expect(textOf(await edit({ path: 'a.md', old_text: '```\n\n<b', new_text: '\n\n<b' }))).toMatch(/shown as code/);
     expect((await edit({ path: 'a.md', old_text: 'End', new_text: 'Fin' })).isError).toBeUndefined();
+  });
+
+  test('a file with a role block takes ordinary HTML and edits around it', async () => {
+    put('plans/y.md', '# Plan\n\n<details>\n<summary>More</summary>\nold words\n</details>\n\nEnd\n\n<!-- ROLE:gardener:START -->\nx\n<!-- ROLE:gardener:END -->\n');
+    for (const [oldText, newText] of [['End', '<!-- a note -->\n\nEnd<br><kbd>Ctrl</kbd>'], ['old words', 'new words']]) {
+      expect((await edit({ path: 'plans/y.md', old_text: oldText, new_text: newText })).isError).toBeUndefined();
+    }
+  });
+
+  test('a query can\'t be extended or brought to life', async () => {
+    const file = '```tasks\nfilter by function task.done\n```\n\n` $= dv.x`\n\n`<img src=x>`\n';
+    put('a.md', file);
+    for (const [oldText, newText] of [['task.done', 'task.done\f|| 1'], ['` $=', '`$='], ['`<img', '``#topic/zz`<img']]) {
+      expect((await edit({ path: 'a.md', old_text: oldText, new_text: newText })).isError).toBe(true);
+    }
+    expect(get('a.md')).toBe(file);
   });
 
   test('an edit can\'t complete a script block from harmless halves', async () => {
