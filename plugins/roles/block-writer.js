@@ -15,7 +15,8 @@ import path from 'path';
 import { acquireFileLock as acquireDiaryLock, releaseFileLock as releaseDiaryLock } from '../../src/file-lock.js';
 import { writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { ROLE_NAME_RE, roleStartMarker, roleEndMarker } from '../../src/diary-role-blocks.js';
-import { getFullConfig, getTimezone } from '../../src/config.js';
+import { getFullConfig } from '../../src/config.js';
+import { rolesTimezone } from './plan-file.js';
 
 export const MAX_REPORT_LENGTH = 2000;
 export const MAX_REPLY_LENGTH = 4000;
@@ -105,8 +106,8 @@ export function formatRoleEntry(text, { time, status } = {}) {
   return lines.join('\n');
 }
 
-function localTime(date = new Date()) {
-  const tz = process.env.TZ || getTimezone();
+export function localTime(date = new Date()) {
+  const tz = rolesTimezone();
   return date.toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' });
 }
 
@@ -250,7 +251,7 @@ function statusKeyFromLabel(label) {
 }
 
 function localDate(date = new Date()) {
-  const tz = process.env.TZ || getTimezone();
+  const tz = rolesTimezone();
   return date.toLocaleDateString('en-CA', { timeZone: tz });
 }
 
@@ -554,12 +555,17 @@ export function appendRoleReply(filePath, role, text) {
   }
 }
 
-/** The text under a block's last "### HH:MM" heading, or null without one. */
+/**
+ * The text under a block's last "### HH:MM" heading, up to the user's first
+ * reply to it, or null without a heading.
+ */
 function lastEntryText(block) {
-  const lines = block.split('\n');
+  const lines = block.replace(/\r\n/g, '\n').split('\n');
   const insideFences = linesInsideFences(lines);
   const last = lines.findLastIndex((line, index) => !insideFences[index] && headingTime(line) !== null);
-  return last === -1 ? null : lines.slice(last + 1).join('\n').trim();
+  if (last === -1) return null;
+  const reply = lines.findIndex((line, index) => index > last && !insideFences[index] && REPLY_LINE_RE.test(line));
+  return lines.slice(last + 1, reply === -1 ? undefined : reply).join('\n').trim();
 }
 
 /**
@@ -609,7 +615,7 @@ export function appendRoleReport(filePath, role, text, { time, status, title, in
         const endIndex = original.indexOf(endMarker);
         if (original.includes(startMarker) && endIndex !== -1) {
           const block = original.slice(original.indexOf(startMarker), endIndex);
-          if (skipRepeat && lastEntryText(block) === text.trim()) {
+          if (skipRepeat && lastEntryText(block) === text.replace(/\r\n/g, '\n').trim()) {
             return { ok: true, createdFile, createdBlock, repeated: true };
           }
           const before = original.slice(0, endIndex).replace(/\n*$/, '\n\n');

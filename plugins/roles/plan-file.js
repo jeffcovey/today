@@ -9,8 +9,17 @@ import { getDailyPlanRelativePath } from '../../src/plan-utils.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
+/**
+ * The zone that decides a role's day and time: the configured one, which the
+ * user changes when traveling. A server's TZ counts only without one, since
+ * it may be the host's, or the zone from when the server started.
+ */
+export function rolesTimezone(config = getFullConfig()) {
+  return config.timezone || process.env.TZ || getTimezone();
+}
+
 export function todayDateString(now = new Date()) {
-  return now.toLocaleDateString('en-CA', { timeZone: process.env.TZ || getTimezone() });
+  return now.toLocaleDateString('en-CA', { timeZone: rolesTimezone() });
 }
 
 export function rolePlanDirectory(vaultPath, config = getFullConfig()) {

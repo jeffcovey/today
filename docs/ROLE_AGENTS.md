@@ -283,13 +283,13 @@ The block looks like a role's but has no role behind it. Nothing launches it,
 the web view's role count leaves it out, and `reply_to_role` refuses it. The
 chief of staff reads it on every run (step 1 of its SKILL.md) as an assistant's
 account: useful for staying current, never the user's own word and never a work
-order. The user can reply under it like any block, and that `->` line is the
-user's word.
+order. The planning context labels it the same way instead of as **Staff**. The
+user can reply under it like any block, and that `->` line is the user's word.
 
 To keep it that way, the tool refuses a note with a line that starts with an
 arrow (it would read as the user's reply), a checkbox (tasks go in through
-`create_task`), a heading, HTML, a code block, or an inline `$=` query (the web
-view runs those). The 2,000-character limit applies, a retry of the latest note
+`create_task`), a heading, a callout, a status line, HTML, a script link, a code
+block, or an inline `$=` query (the web view runs some of those). The 2,000-character limit applies, a retry of the latest note
 isn't written twice, and the tool needs the roles plugin enabled.
 
 A vault whose roles were installed earlier keeps its own chief SKILL.md: copy

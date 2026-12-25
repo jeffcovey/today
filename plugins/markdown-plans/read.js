@@ -29,7 +29,7 @@ import { createCompletion, getFeatureAIOptions, isAIAvailable } from '../../src/
 const planAI = () => getFeatureAIOptions('plans');
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { withFileLocks } from '../../src/file-lock.js';
-import { extractRoleSections, removeRoleBlocks } from './role-context.js';
+import { extractRoleSections, removeRoleBlocks, sectionLabel } from './role-context.js';
 import { updateTomorrowPlan } from './plan-updates.js';
 import { getTimezone } from '../../src/config.js';
 import { getLocalDayUTCRange } from '../../src/date-utils.js';
@@ -383,7 +383,7 @@ function formatPlanContext(planInfo, content) {
       const roleContent = cleanContent(section.content);
       if (!roleContent) continue;
       lines.push('');
-      lines.push(`**Staff — ${section.title}:**`);
+      lines.push(`**${sectionLabel(section)}:**`);
       lines.push(roleContent);
     }
   }

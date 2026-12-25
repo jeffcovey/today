@@ -14,11 +14,15 @@
 
 import path from 'path';
 import { getAbsoluteVaultPath } from '../config.js';
-import { getConfiguredTimezone } from '../date-utils.js';
 import { jsonResult, errorResult } from '../mcp-safeguards.js';
 import { DUET_BLOCK } from '../diary-role-blocks.js';
-import { appendRoleReport, rolesPluginEnabled, MAX_REPORT_LENGTH } from '../../plugins/roles/block-writer.js';
-import { minimalDailyPlan, rolePlanFile } from '../../plugins/roles/plan-file.js';
+import { appendRoleReport, localTime, rolesPluginEnabled, MAX_REPORT_LENGTH } from '../../plugins/roles/block-writer.js';
+import { minimalDailyPlan, rolePlanFile, rolesTimezone, todayDateString } from '../../plugins/roles/plan-file.js';
+
+/** What a reader sees of the text: no invisible characters, no backslash escapes. */
+function asRead(text) {
+  return text.replace(/\p{Cf}/gu, '').replace(/\\([!-/:-@[-`{-~])/g, '$1');
+}
 
 /** A line without the quote, list and emphasis marks in front of it. */
 function bareLine(line) {
@@ -26,34 +30,46 @@ function bareLine(line) {
 }
 
 /**
- * Why a note can't be written, or null. Empty text, the length limit and
- * ROLE:/TODAY: markers are left to appendRoleReport.
+ * Why a note can't be written, or null. Empty text and the length limit are
+ * left to appendRoleReport. The checks refuse rather than escape: the plan is
+ * read raw by roles, as Markdown by Obsidian and as HTML by the web view, and
+ * the web view neither sanitizes tags nor leaves queries unrun.
  */
 export function noteProblem(text) {
-  if (text.includes('$=')) {
+  const read = asRead(text);
+  if (read.includes('$=')) {
     return 'A note may not contain "$=", which the web view runs as code';
   }
-  // Not only at the start of a line: the web view finds query blocks anywhere.
-  if (text.includes('```') || /^(?:\s|>|[-*+]\s|\d+[.)]\s)*~~~/m.test(text)) {
+  // Anywhere, as the web view finds query blocks in the middle of a line too.
+  if (read.includes('```') || /^(?:\s|>|[-*+]\s|\d+[.)]\s)*~~~/m.test(read)) {
     return 'A note may not have code blocks';
   }
-  if (text.includes('<!--')) {
-    return 'A note may not contain HTML comments, which can hide the rest of the plan';
+  if (/<(?:[!?/]|[a-z][a-z0-9-]*(?:[\s/>]|$))/i.test(read)) {
+    return 'A note may not have HTML tags or comments. Write it in Markdown, and leave a space after "<"';
   }
-  for (const line of text.split('\n')) {
+  if (/&(?:#\w+|[a-z][a-z0-9]*);/i.test(read)) {
+    return 'A note may not have HTML character references. Type the character itself';
+  }
+  if (/(?:[(<[]|\]:)\s*<?(?:javascript|vbscript|data):(?=\S)/i.test(read)) {
+    return 'A note may not have script or data links';
+  }
+  for (const line of read.split('\n')) {
     const bare = bareLine(line);
-    if (/^(?:->|→|-&gt;|&rarr;)/.test(bare)) {
+    if (/^(?:\p{Dash}+>|[→⇒⇨⟶⟹➔➙➜➝➞])/u.test(bare)) {
       return 'A note may not have a line that starts with an arrow: roles read "-> role:" as the user\'s own word. ' +
         'Pass on something the user wrote to a role with reply_to_role instead';
     }
     if (/^\[(?:[^\]\w]|[xX])\](?:\s|$)/.test(bare)) {
       return 'A note may not have checkboxes. Add a task with create_task instead';
     }
-    if (/^#{1,6}(?:\s|$)/.test(bare)) {
-      return 'A note may not have headings, which would split the entry';
+    if (/^(?:#{1,6}(?:\s|$)|=+\s*$|-+\s*$)/.test(bare)) {
+      return 'A note may not have headings or rules (a line of only "-" or "="), which would split the entry';
     }
-    if (/^<(?:[!?/]|[a-z][a-z0-9-]*(?:[\s/>]|$))/i.test(bare)) {
-      return 'A note may not start a line with an HTML tag. Write it in Markdown';
+    if (/^\[!/.test(bare)) {
+      return 'A note may not have callouts, which the planning context leaves out';
+    }
+    if (/^\s*\*\*Status:\*\*/i.test(line)) {
+      return 'A note may not have a "**Status:**" line, which is how a role sets its status';
     }
   }
   return null;
@@ -64,16 +80,15 @@ async function addDuetNote(args, ctx) {
   if (!enabled()) return errorResult('The roles plugin is not enabled, so nothing reads notes in the plan. Nothing was written.');
 
   if (typeof args.text !== 'string') return errorResult('text is required: the note to add');
-  const text = args.text.replace(/\r\n?/g, '\n').trim();
+  const text = args.text.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n').trim();
   const problem = noteProblem(text);
   if (problem) return errorResult(`${problem}. Nothing was written.`);
 
   // One reading of the clock, so a note at midnight can't get one day's file
   // and the other day's time.
-  const tz = getConfiguredTimezone();
   const now = ctx.now ? ctx.now() : new Date();
-  const date = now.toLocaleDateString('en-CA', { timeZone: tz });
-  const time = now.toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+  const date = todayDateString(now);
+  const time = localTime(now);
 
   const vaultPath = getAbsoluteVaultPath();
   const file = rolePlanFile(vaultPath, date);
@@ -90,7 +105,7 @@ async function addDuetNote(args, ctx) {
     file: path.relative(vaultPath, file),
     written: !written.repeated,
     created_plan: written.createdFile,
-    user_timezone: tz,
+    user_timezone: rolesTimezone(),
   }, written.repeated
     ? 'The latest Claude Duet note in today\'s plan already says exactly this, so nothing was added.'
     : `Added a note to the Claude Duet block in today's plan at ${time}. The chief of staff reads it on its next run.`);
