@@ -14,7 +14,7 @@
  * renders as Markdown inside the HTML.
  */
 
-import { ROLE_NAME_RE } from '../../src/diary-role-blocks.js';
+import { DUET_BLOCK, ROLE_NAME_RE } from '../../src/diary-role-blocks.js';
 
 const BLOCK_RE = /<!-- ROLE:([a-z0-9-]+):START -->\n?([\s\S]*?)<!-- ROLE:\1:END -->/g;
 const ENTRY_HEADING_RE = /^### (\d{1,2}:\d{2}(?::\d{2})?)\s*$/;
@@ -254,7 +254,7 @@ export function renderNeedsYou(parsedBlocks, titles) {
 /**
  * Replace each ROLE block in a page's Markdown with its card. A heading
  * line ("Staff · N roles · latest report HH:MM") and the "Needs you" list
- * introduce the first card.
+ * introduce the first card. The count and time leave out Claude Duet's notes.
  * Markdown without ROLE blocks is returned unchanged.
  */
 export function roleBlocksToCards(markdown) {
@@ -270,15 +270,19 @@ export function roleBlocksToCards(markdown) {
   const parsedBlocks = new Map(blocks.map(m => [m[1], parseRoleBlock(m[2], knownRoles)]));
   const titles = new Map([...parsedBlocks].map(([role, parsed]) => [role, parsed.title || titleCase(role)]));
 
-  const times = [...parsedBlocks.values()]
-    .flatMap(parsed => parsed.segments)
+  // Claude Duet's notes get a card, but they are not a role's report.
+  const staff = [...parsedBlocks].filter(([role]) => role !== DUET_BLOCK);
+  const times = staff
+    .flatMap(([, parsed]) => parsed.segments)
     .filter(s => s.kind === 'entry' && !s.dispatch && s.heading && TIME_RE.test(s.heading))
     .map(s => s.heading.padStart(5, '0'))
     .sort();
-  const staffMeta = [`${blocks.length} role${blocks.length === 1 ? '' : 's'}`];
+  const staffMeta = [`${staff.length} role${staff.length === 1 ? '' : 's'}`];
   if (times.length) staffMeta.push(`latest report ${times[times.length - 1]}`);
-  const staffHead = `<div class="role-staff-head" role="heading" aria-level="2"><span class="role-staff-title">Staff</span> <span class="role-staff-meta">${staffMeta.join(' · ')}</span></div>\n\n` +
-    renderNeedsYou(parsedBlocks, titles) + '\n';
+  const staffHead = staff.length
+    ? `<div class="role-staff-head" role="heading" aria-level="2"><span class="role-staff-title">Staff</span> <span class="role-staff-meta">${staffMeta.join(' · ')}</span></div>\n\n`
+    : '';
+  const intro = `${staffHead}${renderNeedsYou(parsedBlocks, titles)}\n`;
 
   let first = true;
   return markdown.replace(BLOCK_RE, (match, role) => {
@@ -286,7 +290,7 @@ export function roleBlocksToCards(markdown) {
       return match;
     }
     const card = renderCard(role, parsedBlocks.get(role), titles);
-    const prefix = first ? staffHead : '';
+    const prefix = first ? intro : '';
     first = false;
     return `${prefix}${card}`;
   });

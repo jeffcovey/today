@@ -1,7 +1,8 @@
 /**
  * Writes role-agent reports into the day's plan file, inside the durable
  * ROLE marker blocks defined in src/diary-role-blocks.js. Used by report.js,
- * the only way roles write to the vault.
+ * the only way roles write to the vault, and by the MCP server's add_duet_note
+ * tool for Claude Duet's notes.
  *
  * Content inside a block is append-only: new entries are inserted before the
  * END marker, and existing lines (including the user's replies) are never
@@ -553,15 +554,24 @@ export function appendRoleReply(filePath, role, text) {
   }
 }
 
+/** The text under a block's last "### HH:MM" heading, or null without one. */
+function lastEntryText(block) {
+  const lines = block.split('\n');
+  const insideFences = linesInsideFences(lines);
+  const last = lines.findLastIndex((line, index) => !insideFences[index] && headingTime(line) !== null);
+  return last === -1 ? null : lines.slice(last + 1).join('\n').trim();
+}
+
 /**
  * Append a role report to a plan file. Creates the file (from
  * `initialContent`) and the role's block when missing; otherwise inserts
  * the new entry just before the block's END marker, leaving existing
- * content untouched.
+ * content untouched. With `skipRepeat`, text that is already the block's
+ * last entry is not written again, so a caller may safely retry.
  *
- * Returns { ok, createdFile, createdBlock, error }.
+ * Returns { ok, createdFile, createdBlock, repeated, error }.
  */
-export function appendRoleReport(filePath, role, text, { time, status, title, initialContent = '' } = {}) {
+export function appendRoleReport(filePath, role, text, { time, status, title, initialContent = '', skipRepeat = false } = {}) {
   const errors = validateRoleReport(role, text, { status, title });
   if (errors.length > 0) {
     return { ok: false, error: errors.join('; ') };
@@ -598,6 +608,10 @@ export function appendRoleReport(filePath, role, text, { time, status, title, in
         let createdBlock = false;
         const endIndex = original.indexOf(endMarker);
         if (original.includes(startMarker) && endIndex !== -1) {
+          const block = original.slice(original.indexOf(startMarker), endIndex);
+          if (skipRepeat && lastEntryText(block) === text.trim()) {
+            return { ok: true, createdFile, createdBlock, repeated: true };
+          }
           const before = original.slice(0, endIndex).replace(/\n*$/, '\n\n');
           updated = before + entry + original.slice(endIndex);
         } else {
@@ -608,7 +622,7 @@ export function appendRoleReport(filePath, role, text, { time, status, title, in
 
         const { conflict } = writeFileAtomicCAS(filePath, updated, original);
         if (!conflict) {
-          return { ok: true, createdFile, createdBlock };
+          return { ok: true, createdFile, createdBlock, repeated: false };
         }
       }
 

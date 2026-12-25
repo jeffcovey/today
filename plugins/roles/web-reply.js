@@ -9,7 +9,7 @@
  */
 
 import path from 'path';
-import { ROLE_NAME_RE } from '../../src/diary-role-blocks.js';
+import { DUET_BLOCK, ROLE_NAME_RE } from '../../src/diary-role-blocks.js';
 import { appendRoleReply, defaultTitle, rolesPluginEnabled } from './block-writer.js';
 import { todayPlanRelativePath } from './plan-file.js';
 
@@ -42,12 +42,15 @@ function blockTitle(blockHtml, role) {
 export function roleReplyFormHtml(role, title, relativePath) {
   const id = `role-reply-${role}`;
   const name = escapeHtml(title);
+  const reader = role === DUET_BLOCK
+    ? 'The chief of staff reads it on its next run, and Claude Duet sees it when it next reads this plan.'
+    : 'The agent reads it on its next run.';
   return `<details class="task-section role-reply">
 <summary>Reply to ${name}</summary>
 <form class="role-reply-form" data-role="${role}" data-file="${escapeHtml(relativePath)}">
 <label for="${id}" class="form-label">Your reply to ${name}</label>
 <textarea id="${id}" name="text" class="form-control" rows="4" required aria-describedby="${id}-help"></textarea>
-<div id="${id}-help" class="form-text">Markdown works. Saved as the last item here, starting with "-&gt; ${role}:". The agent reads it on its next run.</div>
+<div id="${id}-help" class="form-text">Markdown works. Saved as the last item here, starting with "-&gt; ${role}:". ${reader}</div>
 <div class="d-flex align-items-center gap-2 mt-2">
 <button type="submit" class="btn btn-primary btn-sm">Send reply</button>
 <span class="role-reply-status small" role="status" aria-live="polite"></span>
