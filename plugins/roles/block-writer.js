@@ -1,7 +1,8 @@
 /**
  * Writes role-agent reports into the day's plan file, inside the durable
  * ROLE marker blocks defined in src/diary-role-blocks.js. Used by report.js,
- * the only way roles write to the vault.
+ * the only way roles write to the vault, and by the MCP server's add_duet_note
+ * tool for Claude Duet's notes.
  *
  * Content inside a block is append-only: new entries are inserted before the
  * END marker, and existing lines (including the user's replies) are never
@@ -14,7 +15,8 @@ import path from 'path';
 import { acquireFileLock as acquireDiaryLock, releaseFileLock as releaseDiaryLock } from '../../src/file-lock.js';
 import { writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { ROLE_NAME_RE, roleStartMarker, roleEndMarker } from '../../src/diary-role-blocks.js';
-import { getFullConfig, getTimezone } from '../../src/config.js';
+import { getFullConfig } from '../../src/config.js';
+import { rolesTimezone } from './plan-file.js';
 
 export const MAX_REPORT_LENGTH = 2000;
 export const MAX_REPLY_LENGTH = 4000;
@@ -104,8 +106,8 @@ export function formatRoleEntry(text, { time, status } = {}) {
   return lines.join('\n');
 }
 
-function localTime(date = new Date()) {
-  const tz = process.env.TZ || getTimezone();
+export function localTime(date = new Date()) {
+  const tz = rolesTimezone();
   return date.toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' });
 }
 
@@ -249,7 +251,7 @@ function statusKeyFromLabel(label) {
 }
 
 function localDate(date = new Date()) {
-  const tz = process.env.TZ || getTimezone();
+  const tz = rolesTimezone();
   return date.toLocaleDateString('en-CA', { timeZone: tz });
 }
 
@@ -554,20 +556,53 @@ export function appendRoleReply(filePath, role, text) {
 }
 
 /**
+ * A block's last "### HH:MM" entry as { time, text }, the text up to the
+ * user's first reply to it, or null without a heading.
+ */
+function lastEntry(block) {
+  const lines = block.replace(/\r\n/g, '\n').split('\n');
+  const insideFences = linesInsideFences(lines);
+  const last = lines.findLastIndex((line, index) => !insideFences[index] && headingTime(line) !== null);
+  if (last === -1) return null;
+  const reply = lines.findIndex((line, index) => index > last && !insideFences[index] && REPLY_LINE_RE.test(line));
+  return {
+    time: headingTime(lines[last]),
+    text: lines.slice(last + 1, reply === -1 ? undefined : reply).join('\n').trim()
+  };
+}
+
+function minutesOfDay(time) {
+  const [hours, minutes] = time.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+/** Whether the block's last entry is this text, written at most `within` minutes before `time`. */
+function isRepeat(block, text, time, within) {
+  const entry = lastEntry(block);
+  if (!entry || entry.text !== text.replace(/\r\n/g, '\n').trim()) return false;
+  const age = minutesOfDay(time) - minutesOfDay(entry.time);
+  // When clocks go back an hour, a minute later reads as 59 minutes earlier.
+  return [age, age + 60].some(minutes => minutes >= 0 && minutes <= within);
+}
+
+/**
  * Append a role report to a plan file. Creates the file (from
  * `initialContent`) and the role's block when missing; otherwise inserts
  * the new entry just before the block's END marker, leaving existing
- * content untouched.
+ * content untouched. With `skipRepeatMinutes`, text that the block's
+ * last entry already gave that recently is not written again, so a caller may
+ * safely retry.
  *
- * Returns { ok, createdFile, createdBlock, error }.
+ * Returns { ok, createdFile, createdBlock, repeated, error }.
  */
-export function appendRoleReport(filePath, role, text, { time, status, title, initialContent = '' } = {}) {
+export function appendRoleReport(filePath, role, text, { time, status, title, initialContent = '', skipRepeatMinutes = null } = {}) {
   const errors = validateRoleReport(role, text, { status, title });
   if (errors.length > 0) {
     return { ok: false, error: errors.join('; ') };
   }
 
-  const entry = formatRoleEntry(text, { time: time || localTime(), status });
+  const entryTime = time || localTime();
+  const entry = formatRoleEntry(text, { time: entryTime, status });
   const startMarker = roleStartMarker(role);
   const endMarker = roleEndMarker(role);
   const lockPath = `${filePath}.lock`;
@@ -598,6 +633,10 @@ export function appendRoleReport(filePath, role, text, { time, status, title, in
         let createdBlock = false;
         const endIndex = original.indexOf(endMarker);
         if (original.includes(startMarker) && endIndex !== -1) {
+          const block = original.slice(original.indexOf(startMarker), endIndex);
+          if (skipRepeatMinutes !== null && isRepeat(block, text, entryTime, skipRepeatMinutes)) {
+            return { ok: true, createdFile, createdBlock, repeated: true };
+          }
           const before = original.slice(0, endIndex).replace(/\n*$/, '\n\n');
           updated = before + entry + original.slice(endIndex);
         } else {
@@ -608,7 +647,7 @@ export function appendRoleReport(filePath, role, text, { time, status, title, in
 
         const { conflict } = writeFileAtomicCAS(filePath, updated, original);
         if (!conflict) {
-          return { ok: true, createdFile, createdBlock };
+          return { ok: true, createdFile, createdBlock, repeated: false };
         }
       }
 

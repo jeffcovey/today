@@ -17,13 +17,13 @@ import { jsonResult, errorResult } from '../mcp-safeguards.js';
 import { saveRoleReply, ROLE_REPLY_ENDPOINT } from '../../plugins/roles/web-reply.js';
 import { rolesPluginEnabled, MAX_REPLY_LENGTH } from '../../plugins/roles/block-writer.js';
 import { todayPlanRelativePath, todayDateString } from '../../plugins/roles/plan-file.js';
-import { ROLE_NAME_RE } from '../diary-role-blocks.js';
+import { DUET_BLOCK, ROLE_NAME_RE } from '../diary-role-blocks.js';
 
-/** Roles with a block in this plan text, in order. */
+/** Roles with a block in this plan text, in order. Claude Duet's notes are not a role's. */
 export function rolesInPlan(text) {
   const roles = [];
   for (const m of String(text || '').matchAll(/<!-- ROLE:([a-z0-9-]+):START -->/g)) {
-    if (text.includes(`<!-- ROLE:${m[1]}:END -->`) && !roles.includes(m[1])) roles.push(m[1]);
+    if (m[1] !== DUET_BLOCK && text.includes(`<!-- ROLE:${m[1]}:END -->`) && !roles.includes(m[1])) roles.push(m[1]);
   }
   return roles;
 }
@@ -35,6 +35,9 @@ async function replyToRole(args, ctx) {
 
   const role = typeof args.role === 'string' ? args.role.trim().toLowerCase() : '';
   if (!ROLE_NAME_RE.test(role)) return errorResult(`"${args.role ?? ''}" is not a role name (lowercase letters, digits and hyphens)`);
+  if (role === DUET_BLOCK) {
+    return errorResult(`${DUET_BLOCK} is not a role: that block holds the notes add_duet_note writes. Reply to a role instead, such as the chief of staff. Nothing was written.`);
+  }
 
   const text = typeof args.text === 'string' ? args.text : '';
   if (!text.trim()) return errorResult('text is required: the reply the user wrote');

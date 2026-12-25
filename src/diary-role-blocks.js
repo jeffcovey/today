@@ -20,6 +20,13 @@
 
 export const ROLE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
+/**
+ * The block that holds Claude Duet's notes (src/mcp-tools/duet-notes.js). It
+ * has a role block's format but no role behind it: nothing launches it, and
+ * it isn't counted as one of the staff.
+ */
+export const DUET_BLOCK = 'claude-duet';
+
 export function roleStartMarker(role) {
   return `<!-- ROLE:${role}:START -->`;
 }

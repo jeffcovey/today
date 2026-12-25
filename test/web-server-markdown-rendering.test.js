@@ -1,11 +1,30 @@
+import { load as loadHtml } from 'cheerio';
 import {
   formatInlineDataviewValue,
   generateTableOfContentsHtml,
+  linkHtml,
   renderTableOfContentsCodeBlocks,
   resolveDataviewPath,
 } from '../src/markdown-rendering.js';
 
 describe('web-server markdown rendering helpers', () => {
+  test('a quote in a link\'s target or title stays inside its attribute', () => {
+    const attributes = html => Object.keys(loadHtml(html)('a').attr()).sort();
+    const target = linkHtml({ href: 'https://e.com/a"onmouseover="alert(1)', title: null, html: 'x' });
+    expect(attributes(target)).toEqual(['href', 'rel', 'target']);
+    const title = linkHtml({ href: '/a', title: 'b" onmouseover="alert(1)', html: 'x' });
+    expect(attributes(title)).toEqual(['href', 'title']);
+    expect(loadHtml(title)('a').attr('title')).toBe('b" onmouseover="alert(1)');
+  });
+
+  test('links open outside or resolve to the vault root', () => {
+    expect(linkHtml({ href: 'tasks/plans', title: '', html: 'x' })).toBe('<a href="/tasks/plans">x</a>');
+    expect(linkHtml({ href: 'mailto:a@example.com', html: 'x' })).toBe('<a href="mailto:a@example.com">x</a>');
+    expect(linkHtml({ href: '#top', html: 'x' })).toBe('<a href="#top">x</a>');
+    expect(linkHtml({ href: 'https://e.com/?a=1&b=2', html: '<b>x</b>' }))
+      .toBe('<a href="https://e.com/?a=1&b=2" target="_blank" rel="noopener noreferrer"><b>x</b></a>');
+  });
+
   test('nested this paths resolve for inline dataview rendering', () => {
     const properties = {
       metrics: {

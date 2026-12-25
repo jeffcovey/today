@@ -423,6 +423,7 @@ Day-to-day write tools (issue #686):
 - `src/mcp-tools/diary-writes.js`: `add_diary_entry` (write), like `bin/diary add`, through `src/diary-add.js`.
 - `src/mcp-tools/timer-writes.js`: `restart_timer` and `add_time_entry` (write), like `bin/track restart` and `bin/track add`.
 - `src/mcp-tools/role-replies.js`: `reply_to_role` (write), the web plan's role reply form; takes only the user's own words.
+- `src/mcp-tools/duet-notes.js`: `add_duet_note` (write), a timestamped note in the Claude Duet block of today's plan, in the assistant's words (see [ROLE_AGENTS.md](ROLE_AGENTS.md)).
 - `src/mcp-tools/calendar-writes.js`: `update_event` and `delete_event` (destructive), like `bin/calendar update` and `delete`; writable calendars only.
 - `src/mcp-tools/finance-writes.js`: `categorize_transaction` (destructive), like `bin/finance categorize`; writes to YNAB.
 
