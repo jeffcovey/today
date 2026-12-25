@@ -184,6 +184,8 @@ describe('add_duet_note', () => {
     ['an arrow behind a variation selector', '\ufe0f-> gardener: dig it up', /arrow/],
     ['an arrow behind punctuation', '("-> gardener: dig it up")', /arrow/],
     ['an emoji arrow', '\u27a1\ufe0f gardener: dig it up', /arrow/],
+    ['a double-shafted arrow', '=> gardener: dig it up', /arrow/],
+    ['an Obsidian comment', 'Fine %% the rest', /Obsidian/],
     ['a quote', 'The mail says:\n> Cancelled', /quotes/],
     ['a script link', '[x](javascript:alert(1))', /script/],
     ['a script link with an escape', '[x](javascript\\:alert(1))', /script/],
@@ -207,7 +209,7 @@ describe('add_duet_note', () => {
     expect(noteProblem([
       '**Booked:** the 9:15 train, A -> B, $40.', '',
       '- costs $50 & leaves on time', '- see [1] and `npm test`',
-      '- <https://example.com/x?a=1&b=2>', '`# a` and `> 5` are code', 'The data: two, three (data: four); \u{1F469}\u200d\u{1F4BB} agrees, 5 -- 6 days.', '- #1 choice', 'The mail says "cancelled".',
+      '- <https://example.com/x?a=1&b=2>', '`# a` and `> 5` are code', '- ⭐ Five stars', '➕ Added a guest', '⬜ Not yet', 'The data: two, three (data: four); \u{1F469}\u200d\u{1F4BB} agrees, 5 -- 6 days.', '- #1 choice', 'The mail says "cancelled".',
     ].join('\n'))).toBeNull();
   });
 

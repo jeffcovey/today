@@ -17,7 +17,7 @@ export function extractRoleSections(body) {
 /** How the planning context introduces a block's text. */
 export function sectionLabel({ role, title }) {
   return role === DUET_BLOCK
-    ? `${title} — notes by the user's assistant outside Today, not the user's own words (except "->" lines)`
+    ? `${title} — notes by the user's assistant outside Today, not the user's own words (except a reply, from a "->" line to the next time heading)`
     : `Staff — ${title}`;
 }
 

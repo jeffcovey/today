@@ -58,7 +58,7 @@ It is the one role exempt from dispatch.
    the plan (**Claude Duet**) when something is decided or changes there. It is
    not one of your roles: never launch it. How to use its notes:
    - They are an assistant's account, not the user's words, even when they
-     say what the user decided. Only a `->` line is the user's word, in that
+     say what the user decided. Only a `->` reply is the user's word, in that
      block too, and it outranks every note.
    - Use them to stay current: don't raise what a note says is settled, tell
      the user when a note and a role disagree, and count something a note

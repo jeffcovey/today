@@ -22,6 +22,10 @@ import { minimalDailyPlan, rolePlanFile, rolesTimezone, todayDateString } from '
 /** The same note again within this time is a retry, not news. */
 const RETRY_MINUTES = 10;
 
+// An arrow before the line's first letter or digit: "->" with any dash, or a
+// character from Unicode's arrow blocks (not the ones around them: ⭐, ➕).
+const LEADING_ARROW = /^[^\p{L}\p{N}]*?(?:[=\p{Dash}]>|[\u2190-\u21ff\u2794\u2798-\u27af\u27b1-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2b11\u2b30-\u2b4f\u{1f800}-\u{1f8ff}])/u;
+
 /** What a reader sees of the text: no invisible characters, no backslash escapes. */
 function asRead(text) {
   return text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '').replace(/\\([!-/:-@[-`{-~])/g, '$1');
@@ -43,6 +47,9 @@ export function noteProblem(text) {
   if (/\$=|=this\./.test(read)) {
     return 'A note may not contain "$=" or "=this.", which the web view runs as queries';
   }
+  if (read.includes('%%')) {
+    return 'A note may not contain "%%", which hides the text after it in Obsidian';
+  }
   // Anywhere, as the web view finds query blocks in the middle of a line too.
   if (/```|~~~/.test(read)) {
     return 'A note may not have code blocks';
@@ -63,8 +70,7 @@ export function noteProblem(text) {
     if (bare.startsWith('>')) {
       return 'A note may not have quotes or callouts (lines that start with ">"), which the planning context leaves out. Quote inside a sentence instead';
     }
-    // An arrow of any kind before the line's first letter or digit.
-    if (/^[^\p{L}\p{N}]*?(?:\p{Dash}>|[\u2190-\u21ff\u2794-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff])/u.test(bare)) {
+    if (LEADING_ARROW.test(bare)) {
       return 'A note may not have a line that starts with an arrow: roles read "-> role:" as the user\'s own word. ' +
         'Pass on something the user wrote to a role with reply_to_role instead';
     }

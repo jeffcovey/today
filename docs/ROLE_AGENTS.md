@@ -284,7 +284,7 @@ the web view's role count leaves it out, and `reply_to_role` refuses it. The
 chief of staff reads it on every run (step 1 of its SKILL.md) as an assistant's
 account: useful for staying current, never the user's own word and never a work
 order. The planning context labels it the same way instead of as **Staff**. The
-user can reply under it like any block, and that `->` line is the user's word.
+user can reply under it like any block, and that `->` reply is the user's word.
 
 To keep it that way, the tool refuses a note with a line that starts with an
 arrow (it would read as the user's reply), a checkbox (tasks go in through
