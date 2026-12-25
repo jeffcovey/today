@@ -425,6 +425,7 @@ Day-to-day write tools (issue #686):
 - `src/mcp-tools/role-replies.js`: `reply_to_role` (write), the web plan's role reply form; takes only the user's own words.
 - `src/mcp-tools/calendar-writes.js`: `update_event` and `delete_event` (destructive), like `bin/calendar update` and `delete`; writable calendars only.
 - `src/mcp-tools/finance-writes.js`: `categorize_transaction` (destructive), like `bin/finance categorize`; writes to YNAB.
+- `src/mcp-tools/vault-files.js`: `read_vault_file` (read), `create_vault_file` and `edit_vault_file` (write), for one Markdown file in the vault at a time. Paths are checked with symlinks resolved, and hidden folders and the write log are off limits. A create never overwrites, and an edit replaces one exact piece of text, which the write log keeps whole. Neither may add what the web view would run or change role blocks (`src/vault-text-risks.js`). Nothing is deleted, moved or committed.
 
 Callers get the same guidance `bin/today` gives its own AI (`src/mcp-guidance.js`):
 

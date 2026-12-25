@@ -117,11 +117,13 @@ function resultSummary(result) {
 
 /**
  * Append one line per write to `<vault>/<write_log>/YYYY-MM-DD.md`.
- * Best effort: a failure to log never fails the tool.
+ * Best effort: a failure to log never fails the tool. Long arguments are cut,
+ * except those named in `whole`, which hold text that the write removed: they
+ * follow as JSON, with backticks as \u0060, so the text can be put back.
  *
  * @returns {string|null} The file written, or null.
  */
-export function logWrite({ tool, kind, args, result, policy, vaultPath, now = new Date() }) {
+export function logWrite({ tool, kind, args, whole = [], result, policy, vaultPath, now = new Date() }) {
   const dir = policy?.writeLogDir;
   if (!dir) return null;
   try {
@@ -141,7 +143,9 @@ export function logWrite({ tool, kind, args, result, policy, vaultPath, now = ne
     }
     const outcome = result?.isError ? 'refused or failed' : 'ok';
     const line = `- ${time} \`${tool}\` (${kind}) ${outcome}: ${resultSummary(result)}\n` +
-      `  - args: \`${JSON.stringify(summarizeArgs(args)).replace(/`/g, "'")}\`\n`;
+      `  - args: \`${JSON.stringify(summarizeArgs(args)).replace(/`/g, "'")}\`\n` +
+      whole.filter(key => typeof args?.[key] === 'string' && args[key].length > 300)
+        .map(key => `  - ${key}, whole: \`${JSON.stringify(args[key]).replace(/`/g, '\\u0060')}\`\n`).join('');
     fs.appendFileSync(file, line);
     return file;
   } catch {

@@ -342,7 +342,7 @@ export function createMCPServer({ readOnly = false } = {}) {
     }
 
     if (kind !== 'read') {
-      logWrite({ tool: name, kind, args, result, policy });
+      logWrite({ tool: name, kind, args, whole: registered?.logWhole, result, policy });
     }
     return result;
   });
