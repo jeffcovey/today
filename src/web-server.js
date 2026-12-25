@@ -1180,10 +1180,6 @@ function triggerTaskTimerSync() {
   })();
 }
 
-function processMarkdownLinks(text) {
-  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-}
-
 // Filter synced items to remove any already shown this session
 function applySyncedItems() {
   if (!taskTimerSyncedItems) return false;
@@ -1336,7 +1332,7 @@ async function getTaskTimerWidget() {
     const totalSeconds = phase === 'rest' ? restSeconds : workSeconds;
     const position = taskTimerState.itemsSeenCount;
     const total = taskTimerState.itemsSeenCount + (taskTimerState.items.length - taskTimerState.currentIndex - 1);
-    const displayText = processMarkdownLinks(item.displayText);
+    const displayText = renderMarkdownLinks(item.displayText);
 
     // Calculate initial display time (for paused state or page load)
     const elapsed = isPaused
@@ -1353,7 +1349,7 @@ async function getTaskTimerWidget() {
       } else if (taskTimerState.currentIndex + 1 < taskTimerState.items.length) {
         nextItem = taskTimerState.items[taskTimerState.currentIndex + 1];
       }
-      const nextText = nextItem ? processMarkdownLinks(nextItem.displayText) : null;
+      const nextText = nextItem ? renderMarkdownLinks(nextItem.displayText) : null;
 
       return timerCard({
         key: 'tasks',

@@ -225,18 +225,20 @@ async function editVaultFile(args = {}, ctx = {}) {
     if (before === null) return errorResult(`${file.rel} is not UTF-8 text, so an edit could damage it. ${NOTHING}`);
 
     // Callers send plain \n. A CRLF file is searched and written in its own;
-    // one with both kinds is searched as given, then in CRLF.
+    // one with both kinds is searched both ways, and the matches count together.
     const toCrlf = text => text.replace(/\r?\n/g, '\r\n');
-    const hasCrlf = before.includes('\r\n');
-    const asGiven = [oldText, newText];
-    const asCrlf = [toCrlf(oldText), toCrlf(newText)];
-    const forms = !hasCrlf ? [asGiven] : (/(?<!\r)\n/.test(before) ? [asGiven, asCrlf] : [asCrlf]);
-    const [find, replacement] = forms.find(([old]) => before.includes(old)) || forms[0];
-    const found = findUpToTwo(before, find);
+    const asGiven = { find: oldText, replacement: newText };
+    const asCrlf = { find: toCrlf(oldText), replacement: toCrlf(newText) };
+    let forms = [asGiven];
+    if (before.includes('\r\n')) {
+      const mixed = /(?<!\r)\n/.test(before);
+      forms = mixed && asCrlf.find !== asGiven.find ? [asGiven, asCrlf] : [mixed ? asGiven : asCrlf];
+    }
+    const found = forms.flatMap(form => findUpToTwo(before, form.find).map(at => ({ at, ...form })));
     if (found.length === 0) return errorResult(`old_text is not in ${file.rel}. Read the file again and copy the text exactly, spaces and line breaks included. ${NOTHING}`);
     if (found.length > 1) return errorResult(`old_text is in ${file.rel} more than once. Include more of the text around it. ${NOTHING}`);
 
-    const [at] = found;
+    const [{ at, find, replacement }] = found;
     const after = before.slice(0, at) + replacement + before.slice(at + find.length);
     if (!after.trim()) return errorResult(`That would leave ${file.rel} empty. Files are deleted by hand. ${NOTHING}`);
     const problem = addedRisk(before, after);

@@ -10,15 +10,16 @@
  * address or title inside its attribute and don't link to scripts.
  */
 
+import { marked } from 'marked';
 import { parseFrontmatter } from './frontmatter.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 
-// After "<", a comparison may follow: a digit, or a space and then a word. Not
-// a space and then a tag or emoji, since the web view takes some of those out.
 // Tags that only format, and only without attributes.
 const PLAIN_TAG = '\\/?(?:b|br|code|del|details|em|hr|i|ins|kbd|li|mark|ol|p|small|strong|sub|summary|sup|table|tbody|td|th|thead|tr|u|ul)\\s*\\/?>';
 const PLAIN_COMMENT = '!-- (?!\\s*(?:ROLE|TODAY):)(?:[^<>-]|-(?!-))*? -->';
-const HTML_START = `<(?!https?:\\/\\/|mailto:|=?\\s*(?:[\\d$]|$)|=?\\s+[\\p{L}("\'-]|${PLAIN_TAG}|${PLAIN_COMMENT})`;
+// "<" with a space or digit after it is a comparison: nothing the web view
+// takes out of a line, such as a tag or a date, takes a space along.
+const HTML_START = `<(?!https?:\\/\\/|mailto:|[\\w.+-]+@[\\w.-]+>|[\\s\\d$]|=[\\s\\d]|$|${PLAIN_TAG}|${PLAIN_COMMENT})`;
 // An element that holds code or raw text runs to its closing tag; any other
 // HTML runs to the next blank line, where Markdown takes over again. The whole
 // stretch is one item, so no part of it can be rewritten.
@@ -29,7 +30,8 @@ const KINDS = [
   { what: 'a dataviewjs block, which the web view runs as code', pattern: /```\s*dataviewjs[\s\S]*?(?:```|$(?![\s\S]))/gi },
   { what: 'an inline query ("$=" or "=this."), which the web view runs', pattern: /\$=[^`]*`?|=this\.[\w.]*/g },
   { what: 'a task query "by function", which the web view runs as code', pattern: /^(?:[^\S\n]|>|&gt;)*(?:filter|sort|group)\s+by\s+function\b.*$/gim },
-  { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', pattern: /^(?:[^\S\n]|[>*+-])*?(?:->|→)[^\S\n]*[a-z0-9][a-z0-9-]*[^\S\n]*:.*$/gim },
+  // Roles read plans as text, so the name may be in bold, or a word or two.
+  { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', pattern: /^(?:[^\S\n]|[>*+-]|\d+[.)]|\[[^\]\n]\])*?(?:->|→)[^\S\n]*[*_`]*[\p{L}\p{N}][^:\n]{0,30}:.*$/gimu },
 ];
 
 /**
@@ -50,7 +52,21 @@ function viewsOf(text) {
     }
   };
   collect(parseFrontmatter(text).properties);
-  return [text, replaceTagsWithEmojis(text), values.join('\n\n'), replaceTagsWithEmojis(values.join('\n\n'))];
+  // Every kind of line break as \n, which also keeps the line patterns quick.
+  return [text, replaceTagsWithEmojis(text), values.join('\n\n'), replaceTagsWithEmojis(values.join('\n\n'))]
+    .map(view => view.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n'));
+}
+
+/**
+ * The HTML that Markdown would let through. A "<" that was safe in a code
+ * span or block comes alive when an edit takes the backticks around it away.
+ */
+function liveHtml(text) {
+  const found = [];
+  marked.walkTokens(marked.lexer(text), token => {
+    if (token.type === 'html') found.push(token.raw.trim());
+  });
+  return found;
 }
 
 /** The first item of `after` that `before` doesn't have as often. */
@@ -84,6 +100,11 @@ export function addedRisk(before, after) {
       const shown = added.trim().replace(/\s+/g, ' ');
       return `The new text may not add or change ${what}: ${shown.length > 60 ? `${shown.slice(0, 60)}…` : shown}`;
     }
+  }
+  // Without a risky "<" there is no HTML to bring to life.
+  if (afterViews[0].match(HTML)) {
+    const added = firstAdded(liveHtml(before), liveHtml(after));
+    if (added !== null) return `The edit would turn text shown as code into HTML: ${added.slice(0, 60)}`;
   }
   return null;
 }

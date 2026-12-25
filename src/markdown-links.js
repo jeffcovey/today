@@ -1,5 +1,5 @@
 /**
- * Markdown links [text](address) in a task's text, as HTML.
+ * Markdown links [text](address "title") in a task's text, as HTML.
  *
  * The address comes from the vault, and the task reader has already taken
  * dates and priority marks out of it, so it is checked here, in the form that
@@ -20,8 +20,11 @@ function decoded(address) {
 }
 
 export function renderMarkdownLinks(text) {
-  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (whole, label, address) => {
+  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (whole, label, target) => {
+    const [, address, inDouble, inSingle] = /^\s*(\S+?)(?:\s+"([^"]*)"|\s+'([^']*)')?\s*$/.exec(target) || [null, target.trim()];
     if (/^(?:javascript|vbscript|data):/i.test(decoded(address))) return label;
-    return `<a href="${address.replace(/"/g, '%22')}" target="_blank" rel="noopener">${label}</a>`;
+    const title = inDouble ?? inSingle;
+    const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
+    return `<a href="${address.replace(/"/g, '%22')}" target="_blank" rel="noopener noreferrer"${titleAttr}>${label}</a>`;
   });
 }

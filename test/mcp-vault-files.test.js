@@ -211,6 +211,8 @@ describe('edit_vault_file', () => {
     put('mixed.md', 'one\r\ntwo\r\nthree\n');
     expect((await edit({ path: 'mixed.md', old_text: 'one\ntwo', new_text: 'one\nand' })).isError).toBeUndefined();
     expect(get('mixed.md')).toBe('one\r\nand\r\nthree\n');
+    put('both.md', 'a\r\nb\r\nx\r\na\nb\n');
+    expect(textOf(await edit({ path: 'both.md', old_text: 'a\nb', new_text: 'c' }))).toMatch(/more than once/);
   });
 
   test('refuses a file that isn\'t UTF-8, which rewriting would damage', async () => {
@@ -247,7 +249,9 @@ describe('what a write may not add', () => {
     ['a function query behind a topic', '```tasks\ngroup by#topic/zz function 6*7\n```', /by function/],
     ['a function query after an odd space', '```tasks\n\u00a0group by function 6*7\n```', /by function/],
     ['a function query after an escaped quote mark', '```tasks\n&gt; sort by function 6*7\n```', /by function/],
-    ['a tag that taking a date out uncovers', 'x < 📅 2026-11-02 img src=x>', /HTML/],
+    ['a tag that taking a date out uncovers', 'x <📅 2026-11-02img src=x>', /HTML/],
+    ['a reply line with a longer name', '1. -> **Chief of Staff**: dig', /own reply/],
+    ['a reply line behind a checkbox', '- [ ] → gardener: dig', /own reply/],
     ['a reply line with an odd space', '->\u00a0gardener: dig', /own reply/],
     ['a role block', '<!-- ROLE:gardener:START -->\nx\n<!-- ROLE:gardener:END -->', /Role blocks/],
     ['half a role marker', '<!-- ROLE:gardener:END -->', /HTML/],
@@ -265,12 +269,12 @@ describe('what a write may not add', () => {
       '---', 'title: "A & B"', 'tags: [x]', '---', '', '- [ ] Task 📅 2026-11-02 #topic/garden', '- [x] Done', '',
       '> [!note] Callout', '> text<br>more <kbd>Ctrl</kbd>', '', '<!-- a note to self -->', '<https://example.com/?a=1&b=2>',
       '[a link](https://example.com/x "Its title") and [[A page|an alias]]', 'a < b, 5 <6, x <= y', '```tasks', 'not done', '```',
-      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5',
+      '| a | b |', '|---|---|', '<details>', '<summary>More</summary>', 'x', '</details>', 'A → B: fine', 'Sorted by function, then area. Set online = true.', 'if (a < (b)) and x <= 5', 'under < **30** or < €50 or < #topic/garden', '<jo@example.com>',
     ].join('\n'))).toBeNull();
   });
 
   test('stays quick on a large file', () => {
-    const large = `${'\n'.repeat(200000)}](${' '.repeat(200000)}${'by '.repeat(50000)}${'<'.repeat(1000)}`;
+    const large = `${'\n'.repeat(200000)}](${' '.repeat(200000)}${'\r'.repeat(100000)}${'\u2028'.repeat(100000)}${'by '.repeat(50000)}${'<'.repeat(1000)}`;
     const start = Date.now();
     addedRisk(large, `${large} x`);
     expect(Date.now() - start).toBeLessThan(2000);
@@ -306,6 +310,13 @@ describe('what a write may not add', () => {
     }
     expect(get('a.md')).toBe(file);
     expect((await edit({ path: 'a.md', old_text: 'Text', new_text: 'Other' })).isError).toBeUndefined();
+  });
+
+  test('HTML shown as code can\'t be brought to life', async () => {
+    put('a.md', 'Use `<img src=x>` here.\n\n```\n\n<b class=x>\n\n```\n\nEnd\n');
+    expect(textOf(await edit({ path: 'a.md', old_text: 'Use `', new_text: 'Use ' }))).toMatch(/shown as code/);
+    expect(textOf(await edit({ path: 'a.md', old_text: '```\n\n<b', new_text: '\n\n<b' }))).toMatch(/shown as code/);
+    expect((await edit({ path: 'a.md', old_text: 'End', new_text: 'Fin' })).isError).toBeUndefined();
   });
 
   test('an edit can\'t complete a script block from harmless halves', async () => {
