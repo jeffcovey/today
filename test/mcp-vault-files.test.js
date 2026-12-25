@@ -202,6 +202,14 @@ describe('edit_vault_file', () => {
     expect(get('a.md')).toBe('one two two aaa\n');
   });
 
+  test('takes a long old_text, up to the limit', async () => {
+    const long = `${'- item\n'.repeat(12000)}${'x'.repeat(15000)}`;
+    put('a.md', `start\r\n${long.replace(/\n/g, '\r\n')}\r\nend\r\n`);
+    expect((await edit({ path: 'a.md', old_text: long, new_text: 'gone' })).isError).toBeUndefined();
+    expect(get('a.md')).toBe('start\r\ngone\r\nend\r\n');
+    expect(textOf(await edit({ path: 'a.md', old_text: 'y'.repeat(100001), new_text: '' }))).toMatch(/limit/);
+  });
+
   test('keeps a CRLF file\'s line endings', async () => {
     put('a.md', 'one\r\ntwo\r\nthree\r\n');
     expect((await edit({ path: 'a.md', old_text: 'one\ntwo', new_text: 'one\nand\ntwo' })).isError).toBeUndefined();
@@ -332,7 +340,25 @@ describe('what a write may not add', () => {
     expect((await edit({ path: 'a.md', old_text: 'next line', new_text: 'other line' })).isError).toBeUndefined();
     put('b.md', '- [ ] Use `<img src=x>`\nNow `<i class=x>`\n');
     expect((await edit({ path: 'b.md', old_text: '- [ ] Use', new_text: '- [x] Use' })).isError).toBeUndefined();
+    expect((await edit({ path: 'b.md', old_text: 'Use', new_text: 'Try' })).isError).toBeUndefined();
+    expect((await edit({ path: 'b.md', old_text: 'Now', new_text: '- [ ]\nNow' })).isError).toBe(true);
     expect((await edit({ path: 'b.md', old_text: 'Now', new_text: '- [ ] Now' })).isError).toBe(true);
+  });
+
+  test('a tag in the first line can\'t pass the body off as front matter', async () => {
+    const line = '``<img src=x onerror=alert(1)>`` x';
+    put('a.md', `top\n\n${line}\n\nend\n`);
+    expect((await edit({ path: 'a.md', old_text: `top\n\n${line}\n\nend`, new_text: `---#topic/zz\ntop\n\n\`#topic/zz${line}\n\n---\nend` })).isError).toBe(true);
+  });
+
+  test('an old address that wraps can\'t be given a handler', async () => {
+    put('a.md', '<details>\nsee <https://x.example/a\nlong>\n</details>\n');
+    expect((await edit({ path: 'a.md', old_text: 'long', new_text: 'onfocus=alert(1) tabindex=0' })).isError).toBe(true);
+  });
+
+  test('a task under a plugin\'s marker can be ticked', async () => {
+    put('a.md', '<!-- DUE_TODAY:START -->\n- [ ] Dig\n<!-- DUE_TODAY:END -->\n');
+    expect((await edit({ path: 'a.md', old_text: '- [ ]', new_text: '- [x]' })).isError).toBeUndefined();
   });
 
   test('HTML shown as code can\'t be brought to life', async () => {

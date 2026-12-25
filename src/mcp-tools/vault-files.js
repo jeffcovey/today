@@ -152,7 +152,6 @@ function locked(abs, write) {
   }
 }
 
-const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const NOTHING = 'Nothing was changed.';
 const LATER = 'Lists such as tasks and projects show the change after the next sync.';
 
@@ -205,16 +204,20 @@ async function createVaultFile(args = {}, ctx = {}) {
 
 /**
  * Where `needle` is in `text`, overlapping matches included, up to two. Callers
- * send plain \n, so a line break in it matches either kind.
+ * send plain \n, so both are compared with every \r\n read as one.
+ * @returns {Array<{at: number, end: number}>} Positions in `text` itself.
  */
 function findUpToTwo(text, needle) {
-  const pattern = new RegExp(needle.split(/\r?\n/).map(escapeRegExp).join('\\r?\\n'), 'g');
+  const plain = text.replace(/\r\n/g, '\n');
+  const wanted = needle.replace(/\r\n/g, '\n');
+  const original = position => {
+    let index = 0;
+    for (let passed = 0; passed < position; passed++) index += text.startsWith('\r\n', index) ? 2 : 1;
+    return index;
+  };
   const found = [];
-  let match;
-  while (found.length < 2 && (match = pattern.exec(text)) !== null) {
-    found.push({ at: match.index, matched: match[0] });
-    // One place, not two, when it starts with the \r of a \r\n.
-    pattern.lastIndex = match.index + (match[0].startsWith('\r\n') ? 2 : 1);
+  for (let from = plain.indexOf(wanted); from !== -1 && found.length < 2; from = plain.indexOf(wanted, from + 1)) {
+    found.push({ at: original(from), end: original(from + wanted.length) });
   }
   return found;
 }
@@ -224,7 +227,9 @@ async function editVaultFile(args = {}, ctx = {}) {
   if (typeof oldText !== 'string' || !oldText) return errorResult('old_text is required: the exact text to replace');
   if (typeof newText !== 'string') return errorResult('new_text is required; pass "" to delete old_text');
   if (oldText === newText) return errorResult(`new_text is the same as old_text. ${NOTHING}`);
-  if (newText.length > WRITE_MAX_LENGTH) return errorResult(`new_text is ${newText.length} characters; the limit is ${WRITE_MAX_LENGTH}. ${NOTHING}`);
+  for (const [name, text] of [['old_text', oldText], ['new_text', newText]]) {
+    if (text.length > WRITE_MAX_LENGTH) return errorResult(`${name} is ${text.length} characters; the limit is ${WRITE_MAX_LENGTH}. ${NOTHING}`);
+  }
   const file = locate(args, ctx, true);
   if (!file.ok) return errorResult(`${file.error}. ${NOTHING}`);
   if (!file.exists) return errorResult(`There is no ${file.rel} in the vault. ${NOTHING}`);
@@ -237,11 +242,11 @@ async function editVaultFile(args = {}, ctx = {}) {
     if (found.length === 0) return errorResult(`old_text is not in ${file.rel}. Read the file again and copy the text exactly, spaces and line breaks included. ${NOTHING}`);
     if (found.length > 1) return errorResult(`old_text is in ${file.rel} more than once. Include more of the text around it. ${NOTHING}`);
 
-    const [{ at, matched }] = found;
+    const [{ at, end }] = found;
     // Line breaks as they are where the new text goes.
     const eol = (/\r?\n/.exec(before.slice(at)) || /\r?\n/.exec(before) || ['\n'])[0];
     const replacement = newText.replace(/\r?\n/g, () => eol);
-    const after = before.slice(0, at) + replacement + before.slice(at + matched.length);
+    const after = before.slice(0, at) + replacement + before.slice(end);
     if (!after.trim()) return errorResult(`That would leave ${file.rel} empty. Files are deleted by hand. ${NOTHING}`);
     const problem = addedRisk(before, after);
     if (problem) return errorResult(`${problem}. ${NOTHING}`);
@@ -251,7 +256,7 @@ async function editVaultFile(args = {}, ctx = {}) {
     return jsonResult({
       path: file.rel,
       line: before.slice(0, at).split('\n').length,
-      removed_characters: matched.length,
+      removed_characters: end - at,
       added_characters: replacement.length,
     }, `Edited ${file.rel}. ${LATER}`);
   });
