@@ -49,15 +49,30 @@ const KINDS = [
   { what: 'a dataviewjs block, which the web view runs as code', pattern: /```\s*dataviewjs[\s\S]*?(?:```|$(?![\s\S]))/gi },
   { what: 'an inline query ("$=" or "=this."), which the web view runs', pattern: /(?:`[^\S\n]*)?\$=[^`]*`?|=this\.[\w.]*/g },
   { what: 'a task query "by function", which the web view runs as code', pattern: /^(?:[^\S\n]|>|&gt;)*(?:filter|sort|group)\s+by\s+function\b.*$/gim },
-  { what: 'a line that starts with "-> name:", which roles read as the user\'s own reply', find: replyLines },
+  { what: '"{{", which the web view fills in with parts of the page', pattern: /\{\\?\{/g },
+  { what: 'a "{data-file" mark, which the web view puts on tasks itself', pattern: /\{[\\\s]*data[\\\s-]*file/gi },
+  { what: 'a line that starts with "-> name:", or the text under one, which roles read as the user\'s own reply', find: replies },
 ];
 
 // Roles read plans as text, so the name may be in bold, or a title like "Chief
 // of Staff". A sentence or a clock time after an arrow is neither.
-const REPLY = /^(?:\s|[>*+-]|\d+[.)])*?(?:->|→)\s*[*_`]*(?!\d+:|https?:\/\/)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*\s*:/u;
+const REPLY = /^(?:\s|[>*+-]|\d+[.)])*?(?:->|→)\s*[*_`]*(?!\d+:|[\p{L}\d+.-]+:\/\/)(?:[\p{L}\d][\p{L}\d-]*|\p{Lu}[\p{L}-]*(?: (?:of|the|and|\p{Lu}[\p{L}-]*)){1,4})[*_`]*\s*:/u;
 
-function replyLines(text) {
-  return text.split('\n').filter(line => REPLY.test(line.replace(/\p{Cf}/gu, '')));
+/** Each reply with the lines under it: it runs to the next heading, role block or reply. */
+function replies(text) {
+  const found = [];
+  let open = false;
+  for (const line of text.split('\n')) {
+    if (REPLY.test(line.replace(/\p{Cf}/gu, ''))) {
+      found.push([line]);
+      open = true;
+    } else if (/^\s*(?:#{1,6}\s|<!--)/.test(line)) {
+      open = false;
+    } else if (open) {
+      found.at(-1).push(line);
+    }
+  }
+  return found.map(lines => lines.join('\n').trimEnd());
 }
 
 /**

@@ -2823,7 +2823,7 @@ Contents:
   // Inject timer widgets
   const widgetsHtml = await getActivityBar({ timer: currentTimer });
 
-  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml);
+  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', () => widgetsHtml);
 }
 
 // Editor rendering
@@ -6087,7 +6087,7 @@ async function renderMarkdown(filePath, urlPath) {
   const showFasting = /^\/?diary\//.test(urlPath);
   const widgetsHtml = await getActivityBar({ timer: currentTimer, showFasting });
 
-  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml);
+  return html.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', () => widgetsHtml);
 }
 
 // Resolve a vault-relative URL path to a markdown file the way the vault
@@ -8937,7 +8937,7 @@ app.get('/*path', authMiddleware, async (req, res) => {
         const widgetsHtml = await getActivityBar({ timer: currentTimer, showFasting });
 
         const html = injectRoleReplyForms(
-          cachedHtml.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', widgetsHtml),
+          cachedHtml.replace('<!--TIMER_WIDGETS_PLACEHOLDER-->', () => widgetsHtml),
           path.relative(VAULT_PATH, fullPath)
         );
         res.send(html);

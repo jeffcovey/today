@@ -28,7 +28,8 @@ export const READ_MAX_BYTES = 100 * 1024;
 export const WRITE_MAX_LENGTH = 100 * 1000;
 // Letters, digits, emoji and plain punctuation: names that every synced
 // machine can store, and that mean nothing to a shell or a plugin's file list.
-const NEW_NAME_RE = /^[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\u200d _.'’&+()=@~–—-]+$/u;
+// No straight quote: the web view puts paths in its pages' scripts.
+const NEW_NAME_RE = /^[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\u200d _.’&+()=@~–—-]+$/u;
 const MAX_NAME_BYTES = 200;
 const MAX_PATH_BYTES = 500;
 
@@ -117,7 +118,7 @@ function realOr(file) {
 function newNameProblem(names) {
   for (const name of names) {
     if (!NEW_NAME_RE.test(name) || /^[\s-]|\s$|[. ]$/.test(name)) {
-      return `"${name}" can't be used as a new name: use letters, digits, spaces and simple punctuation such as - _ . ' ( ), and don't start with a dash or a space`;
+      return `"${name}" can't be used as a new name: use letters, digits, spaces and simple punctuation such as - _ . ’ ( ), not a straight quote, and don't start with a dash or a space`;
     }
     if (Buffer.byteLength(name) > MAX_NAME_BYTES) return `"${name.slice(0, 40)}…" is too long for a file name`;
   }

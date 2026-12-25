@@ -119,10 +119,11 @@ function resultSummary(result) {
 /**
  * Append one line per write to `<vault>/<write_log>/YYYY-MM-DD.md`.
  * Best effort: a failure to log never fails the tool. Long arguments are cut,
- * except those named in `whole`, which hold text that the write removed: when
- * the args line can't show one exactly, it follows as JSON, so the text can be
- * put back. Backticks, "<" and "=this." are escaped, since the log is a page of
- * the web view, where a role marker would end the code span.
+ * except those named in `whole`, which hold text that the write removed (or may
+ * have, if it failed after it began): when the args line can't show one exactly,
+ * it follows as JSON, so the text can be put back. Backticks, "<" and "=this."
+ * are escaped, since the log is a page of the web view, where a role marker
+ * would end the code span.
  *
  * @returns {string|null} The file written, or null.
  */
