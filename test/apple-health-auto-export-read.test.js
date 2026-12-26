@@ -87,7 +87,7 @@ const files = () => fs.readdirSync(logs).sort();
 describe('apple-health-auto-export read', () => {
   test('loads a .zip export that is newer than the last .json one', () => {
     writeJson(jsonName(-9, -8), { step_count: { '-9': 900, '-8': 80 } });
-    writeZip(zipName(-1), { step_count: { '-9': 900, '-8': 800, '-1': 100 } });
+    writeZip(zipName(-1), { step_count: { '-8': 800, '-1': 100 } });
 
     const output = read();
     expect(steps(output)).toEqual({ [day(-9)]: 900, [day(-8)]: 800, [day(-1)]: 100 });
@@ -95,132 +95,97 @@ describe('apple-health-auto-export read', () => {
     expect(output.metadata.warnings).toBeUndefined();
     // No files_processed: the loader replaces the source's rows.
     expect(output.files_processed).toBeUndefined();
-    expect(files()).toEqual([zipName(-1)]);
+    // Every sync replaces all the rows, so the next one needs both files too.
+    expect(files()).toEqual([jsonName(-9, -8), zipName(-1)].sort());
   });
 
-  test('keeps and loads an older .json that has a reading no newer export has', () => {
-    writeJson(jsonName(-9, -8), { step_count: { '-9': 900, '-8': 800 } });
-    writeJson(jsonName(-3, -2), { step_count: { '-2': 20 }, dietary_water: { '-2': 3 } });
-    writeZip(zipName(-1), { step_count: { '-2': 200, '-1': 100 } });
-
-    for (let sync = 0; sync < 2; sync++) {
-      const output = read();
-      expect(steps(output)).toEqual({ [day(-9)]: 900, [day(-8)]: 800, [day(-2)]: 200, [day(-1)]: 100 });
-      expect(output.entries.filter(e => e.metric_name === 'dietary_water').map(e => e.value)).toEqual([3]);
-      expect(files()).toHaveLength(3);
-    }
-  });
-
-  test('metrics_filter limits what is loaded, not what keeps a file', () => {
-    writeJson(jsonName(-3, -2), { step_count: { '-2': 20 }, dietary_water: { '-2': 3 } });
-    writeZip(zipName(-1), { step_count: { '-2': 200 } });
-
-    expect(read({ metrics_filter: 'step_count' }).entries.map(e => e.metric_name)).toEqual(['step_count']);
-    expect(files()).toHaveLength(2);
-
-    const output = read({ metrics_filter: 'stepcount' });
-    expect(output.entries).toEqual([]);
-    expect(output.metadata.warnings).toEqual(['No export has any of the metrics in metrics_filter']);
-    expect(files()).toHaveLength(2);
-  });
-
-  test('never deletes a .zip, whose routes may be nowhere else', () => {
-    writeZip(zipName(-40), { step_count: { '-40': 400 } });
-    writeZip(zipName(-2), { step_count: { '-2': 20 } });
-    writeZip(zipName(-1), { step_count: { '-2': 200, '-1': 100 } });
-
-    expect(steps(read())).toEqual({ [day(-2)]: 200, [day(-1)]: 100 });
-    expect(files()).toHaveLength(3);
-  });
-
-  test('deletes a .json made before the retention period, without opening it', () => {
-    fs.writeFileSync(path.join(logs, jsonName(-50, -40)), 'cut off');
-    writeZip(zipName(-1), { step_count: { '-1': 100 } });
-
-    expect(read().metadata.warnings).toBeUndefined();
-    expect(files()).toEqual([zipName(-1)]);
-  });
-
-  test('keeps a .json whose name has no date, since it may be the newer one', () => {
-    writeJson('HealthAutoExport.json', { step_count: { '-1': 50 } });
-    writeZip(zipName(-1), { step_count: { '-1': 100 } });
-
-    expect(steps(read())).toEqual({ [day(-1)]: 100 });
-    expect(files()).toHaveLength(2);
-  });
-
-  test('cleanup_old_files = false deletes nothing', () => {
-    writeJson(jsonName(-3, -2), { step_count: { '-2': 20 } });
-    writeZip(zipName(-1), { step_count: { '-2': 200 } });
-
-    expect(steps(read({ cleanup_old_files: false }))).toEqual({ [day(-2)]: 200 });
-    expect(files()).toHaveLength(2);
-  });
-
-  test('the export made last wins, whatever days it covers and whatever its modification time', () => {
+  test('the export made last wins, whatever days it covers', () => {
     writeZip(zipName(-1), { step_count: { '-4': 9000 } });
     writeZip(zipName(-2, '200000'), { step_count: { '-4': 100, '-3': 300, '-2': 200 } });
     writeZip(zipName(-2, '070000'), { step_count: { '-2': 20 } });
+    writeJson(`HealthAutoExport-${day(-3)}.json`, { step_count: { '-3': 30, '-5': 500 } });
+    writeJson('HealthAutoExport.json', { step_count: { '-5': 50, '-6': 600 } });
 
     const output = read();
-    expect(steps(output)).toEqual({ [day(-4)]: 9000, [day(-3)]: 300, [day(-2)]: 200 });
-    expect(output.metadata.source_files).toEqual([zipName(-1), zipName(-2, '200000'), zipName(-2, '070000')]);
+    expect(steps(output)).toEqual({ [day(-6)]: 600, [day(-5)]: 500, [day(-4)]: 9000, [day(-3)]: 300, [day(-2)]: 200 });
+    expect(output.metadata.source_files).toEqual([
+      zipName(-1), zipName(-2, '200000'), zipName(-2, '070000'), `HealthAutoExport-${day(-3)}.json`, 'HealthAutoExport.json',
+    ]);
   });
 
-  test('names an unreadable export, keeps it, and has the loader keep the stored rows', () => {
+  test('deletes only .json exports that end before the retention period, unopened', () => {
+    fs.writeFileSync(path.join(logs, jsonName(-50, -40)), 'cut off');
+    fs.writeFileSync(path.join(logs, zipName(-40)), 'cut off');
+    writeJson(jsonName(-3, -2), { step_count: { '-2': 20 } });
+    writeZip(zipName(-1), { step_count: { '-2': 200, '-1': 100 } });
+
+    read({ cleanup_old_files: false });
+    expect(files()).toHaveLength(4);
+
+    const output = read();
+    expect(output.metadata.warnings).toBeUndefined();
+    expect(output.metadata.deleted_files).toEqual([jsonName(-50, -40)]);
+    expect(files()).toEqual([zipName(-40), jsonName(-3, -2), zipName(-1)].sort());
+  });
+
+  test('stops at an unreadable export, whose stored rows stay', () => {
+    writeZip(zipName(-3), { step_count: { '-4': 400, '-3': 30 } });
+    fs.writeFileSync(path.join(logs, zipName(-2)), 'cut off');
+    writeZip(zipName(-1), { step_count: { '-1': 100 } });
+
+    const output = read();
+    // The older export's partial readings must not replace the stored ones.
+    expect(steps(output)).toEqual({ [day(-1)]: 100 });
+    expect(output.files_processed).toEqual([]);
+    expect(output.metadata.warnings).toEqual([expect.stringContaining(`${zipName(-2)} could not be read, so it and any older export were not loaded: `)]);
+    expect(files()).toHaveLength(3);
+  });
+
+  test('fails the sync, which keeps the stored rows, when the newest export is unreadable', () => {
     writeZip(zipName(-2), { step_count: { '-2': 200 } });
     fs.writeFileSync(path.join(logs, zipName(-1)), 'cut off');
 
-    const output = read();
-    expect(steps(output)).toEqual({ [day(-2)]: 200 });
-    expect(output.files_processed).toEqual([]);
-    expect(output.metadata.warnings).toEqual([expect.stringContaining(`${zipName(-1)} was not loaded: `)]);
+    expect(read().error).toContain(`${zipName(-1)} could not be read`);
     expect(files()).toHaveLength(2);
   });
 
-  test('names exports in a format it does not read', () => {
+  test('fails the sync when there is no recent export', () => {
+    const none = 'No Health Auto Export file from the last 30 days could be loaded from vault/logs';
+    expect(read().error).toBe(none);
+
+    writeJson(jsonName(-60, -45), { step_count: { '-45': 100 } });
+    writeZip(zipName(-40), { step_count: { '-40': 100 } });
+    expect(read().error).toBe(`${none} | the newest older one is ${zipName(-40)}`);
+    expect(files()).toHaveLength(2);
+  });
+
+  test('names exports in a format it does not read, and loads the rest', () => {
     writeZip(zipName(-2), { step_count: { '-2': 200 } });
     fs.writeFileSync(path.join(logs, 'HealthAutoExport_a.csv'), 'Date,Steps\n');
     fs.mkdirSync(path.join(logs, 'HealthAutoExport_b'));
     const csvZip = new AdmZip();
     csvZip.addFile('Steps.csv', Buffer.from('Date,Steps\n'));
-    fs.writeFileSync(path.join(logs, 'HealthAutoExport_c.zip'), csvZip.toBuffer());
+    fs.writeFileSync(path.join(logs, zipName(-1)), csvZip.toBuffer());
     fs.writeFileSync(path.join(logs, 'HealthAutoExport_d.json'), JSON.stringify({ data: { workouts: [] } }));
 
     const output = read();
     expect(steps(output)).toEqual({ [day(-2)]: 200 });
+    expect(output.files_processed).toBeUndefined();
     expect(output.metadata.warnings.sort()).toEqual([
+      `${zipName(-1)} was not loaded: it has no health metrics`,
       'HealthAutoExport_a.csv was not loaded: only .json and .zip exports can be read',
       'HealthAutoExport_b was not loaded: only .json and .zip exports can be read',
-      'HealthAutoExport_c.zip was not loaded: no .json file in the zip',
-      'HealthAutoExport_d.json was not loaded: no health metrics in it',
-    ]);
-    expect(files()).toHaveLength(5);
+      'HealthAutoExport_d.json was not loaded: it has no health metrics',
+    ].sort());
   });
 
-  test('says when no export has anything recent', () => {
-    writeJson(jsonName(-60, -45), { step_count: { '-45': 100 } });
+  test('says when the exports have nothing to load', () => {
+    writeZip(zipName(-1), { step_count: { '-45': 100, '-1': 100 } });
+    expect(read({ metrics_filter: 'stepcount' }).metadata.warnings).toEqual(['The exports have no readings that match metrics_filter from the last 30 days']);
 
+    writeZip(zipName(-1), { step_count: { '-45': 100 } });
     const output = read();
     expect(output.entries).toEqual([]);
-    expect(output.metadata.warnings).toEqual(['No export has readings from the last 30 days']);
-    expect(files()).toHaveLength(1);
-  });
-
-  test('an export with an empty metrics list is not a failure', () => {
-    writeZip(zipName(-2), { step_count: { '-2': 200 } });
-    writeJson(jsonName(-2, -1), {});
-
-    const output = read();
-    expect(steps(output)).toEqual({ [day(-2)]: 200 });
-    expect(output.metadata.warnings).toBeUndefined();
-  });
-
-  test('fails the sync, which keeps the stored rows, when no export can be loaded', () => {
-    expect(read().error).toBe('No Health Auto Export file could be loaded from vault/logs');
-
-    fs.writeFileSync(path.join(logs, zipName(-1)), 'cut off');
-    expect(read().error).toContain(`No Health Auto Export file could be loaded from vault/logs | ${zipName(-1)} was not loaded: `);
-    expect(files()).toHaveLength(1);
+    expect(output.metadata.warnings).toEqual(['The exports have no readings from the last 30 days']);
   });
 });

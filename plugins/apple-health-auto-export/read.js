@@ -21,7 +21,7 @@ const logsDirectory = config.logs_directory || `${process.env.VAULT_PATH}/logs`;
 const retentionDays = config.retention_days || 30;
 const cleanupOldFiles = config.cleanup_old_files !== false;
 // READ_ONLY=true (an MCP server's pre-read sync): read the exports and leave
-// the older ones in place for the next full sync to clean up.
+// the old ones in place for the next full sync to clean up.
 const readOnly = process.env.READ_ONLY === 'true';
 
 // Metrics to include (if specified, otherwise include all)
@@ -30,9 +30,21 @@ const metricsFilter = config.metrics_filter
   : null;
 
 /**
- * The app's exports in the logs directory: a .json file, or a .zip holding that
- * .json with workout routes. Anything else that carries the app's name is
- * returned as skipped, so a format this reader doesn't know is reported.
+ * When an export was made, from its name and on the phone's clock, as
+ * YYYYMMDDHHMMSS. HealthAutoExport_<that>.zip gives it. A name with dates only
+ * is taken as made at the end of its last day. '' for any other name.
+ */
+function exportedAt(name) {
+  const time = name.match(/^HealthAutoExport_(\d{14})/i);
+  if (time) return time[1];
+  const lastDay = [...name.matchAll(/\d{4}-\d{2}-\d{2}/g)].pop();
+  return lastDay ? `${lastDay[0].replaceAll('-', '')}240000` : '';
+}
+
+/**
+ * The app's exports in the logs directory, newest first: a .json file, or a .zip
+ * holding that .json with workout routes. Anything else that carries the app's
+ * name is returned as skipped, so a format this reader doesn't know is reported.
  */
 function listExportFiles() {
   const logsDir = path.join(projectRoot, logsDirectory);
@@ -41,27 +53,21 @@ function listExportFiles() {
   if (!fs.existsSync(logsDir)) return { exports, skipped };
 
   for (const dirent of fs.readdirSync(logsDir, { withFileTypes: true })) {
-    if (!/HealthAutoExport/i.test(dirent.name)) continue;
-    const readable = !dirent.isDirectory() && /^HealthAutoExport.*\.(json|zip)$/i.test(dirent.name);
-    (readable ? exports : skipped).push(dirent.name);
+    const { name } = dirent;
+    if (!/HealthAutoExport/i.test(name)) continue;
+    if (!dirent.isDirectory() && /^HealthAutoExport.*\.(json|zip)$/i.test(name)) {
+      exports.push({ name, path: path.join(logsDir, name), madeAt: exportedAt(name) });
+    } else {
+      skipped.push(name);
+    }
   }
-  return { exports: exports.map(name => ({ name, path: path.join(logsDir, name) })), skipped };
+  exports.sort((a, b) => b.madeAt.localeCompare(a.madeAt) || b.name.localeCompare(a.name));
+  return { exports, skipped };
 }
 
 /**
- * When an export was made, from its name and on the phone's clock, as
- * YYYYMMDDHHMMSS. HealthAutoExport_<that>.zip gives it. A name with only a date
- * range gives the day, so the end of it is used. '' for any other name.
- */
-function exportedAt(name) {
-  const time = name.match(/^HealthAutoExport_(\d{14})/i);
-  if (time) return time[1];
-  const range = name.match(/^HealthAutoExport-\d{4}-\d{2}-\d{2}-(\d{4})-(\d{2})-(\d{2})/i);
-  return range ? `${range.slice(1).join('')}240000` : '';
-}
-
-/**
- * The metrics in one export. Throws when it can't be read.
+ * The metrics in one export, or null when it has no list of them. Throws when
+ * the file can't be read.
  */
 function readMetrics(file) {
   const documents = /\.zip$/i.test(file.name)
@@ -69,26 +75,8 @@ function readMetrics(file) {
       .filter(entry => !entry.isDirectory && /\.json$/i.test(entry.entryName) && !entry.entryName.startsWith('__MACOSX/'))
       .map(entry => entry.getData().toString('utf8'))
     : [fs.readFileSync(file.path, 'utf8')];
-  if (documents.length === 0) throw new Error('no .json file in the zip');
-
   const metrics = documents.map(text => JSON.parse(text)?.data?.metrics).filter(Array.isArray);
-  if (metrics.length === 0) throw new Error('no health metrics in it');
-  return metrics.flat();
-}
-
-/**
- * Read one export: its entries inside the retention period, by ID. One made
- * before that period has none, so it isn't opened. Throws when it can't be read.
- */
-function readExport(file, cutoffDate) {
-  const madeAt = exportedAt(file.name);
-  const entries = new Map();
-  if (!madeAt || madeAt.slice(0, 8) >= cutoffDate.replaceAll('-', '')) {
-    for (const metric of readMetrics(file)) {
-      for (const entry of processMetric(metric, cutoffDate)) entries.set(entry.id, entry);
-    }
-  }
-  return { ...file, entries, madeAt, modifiedAt: fs.statSync(file.path).mtimeMs };
+  return metrics.length > 0 ? metrics.flat() : null;
 }
 
 /**
@@ -127,6 +115,11 @@ function processMetric(metric, cutoffDate) {
   const { name: metricName, units, data } = metric;
 
   if (!data || !Array.isArray(data)) {
+    return entries;
+  }
+
+  // Skip if metrics filter is set and this metric isn't included
+  if (metricsFilter && !metricsFilter.includes(metricName)) {
     return entries;
   }
 
@@ -177,56 +170,61 @@ function main() {
   const { exports, skipped } = listExportFiles();
   const warnings = skipped.map(name => `${name} was not loaded: only .json and .zip exports can be read`);
 
+  // An export made before the retention period has nothing left to load.
   const cutoffDate = getCutoffDate();
+  const cutoff = cutoffDate.replaceAll('-', '');
+  const isExpired = file => file.madeAt !== '' && file.madeAt.slice(0, 8) < cutoff;
+  const expired = exports.filter(isExpired);
+
+  // Newest first, and the first reading for a day stays: the last day in an
+  // export is only part of a day.
+  const byId = new Map();
   const loaded = [];
-  let unread = false;
-  for (const file of exports) {
+  let unreadable = false;
+  for (const file of exports.filter(file => !isExpired(file))) {
     try {
-      loaded.push(readExport(file, cutoffDate));
+      const metrics = readMetrics(file);
+      if (!metrics) {
+        warnings.push(`${file.name} was not loaded: it has no health metrics`);
+        continue;
+      }
+      const entries = metrics.flatMap(metric => processMetric(metric, cutoffDate));
+      for (const [id, entry] of new Map(entries.map(entry => [entry.id, entry]))) {
+        if (!byId.has(id)) byId.set(id, entry);
+      }
+      loaded.push(file.name);
     } catch (error) {
-      unread = true;
-      warnings.push(`${file.name} was not loaded: ${error.message}`);
+      // Stop here: an older export could put its partial readings over the ones
+      // already stored from this file.
+      warnings.push(`${file.name} could not be read, so it and any older export were not loaded: ${error.message}`);
+      unreadable = true;
+      break;
     }
   }
 
-  // A top-level error fails the sync and keeps the rows already loaded.
+  // A top-level error fails the sync and keeps the stored rows.
   if (loaded.length === 0) {
-    const error = [`No Health Auto Export file could be loaded from ${logsDirectory}`, ...warnings].join(' | ');
+    const lastExpired = expired.length > 0 ? `the newest older one is ${expired[0].name}` : null;
+    const error = [
+      `No Health Auto Export file from the last ${retentionDays} days could be loaded from ${logsDirectory}`,
+      ...warnings,
+      lastExpired
+    ].filter(Boolean).join(' | ');
     console.log(JSON.stringify({ error, entries: [] }));
     return;
   }
 
-  // Newest first, so that the newest one's reading wins: the last day in an
-  // export is only part of a day.
-  loaded.sort((a, b) =>
-    b.madeAt.localeCompare(a.madeAt) || b.modifiedAt - a.modifiedAt || b.name.localeCompare(a.name));
-
-  // A sync replaces all of the source's rows, so an older export that still has
-  // a reading no newer one has must stay. The others have nothing left to load.
-  const merged = new Map();
-  const superseded = [];
-  for (const file of loaded) {
-    const sizeBefore = merged.size;
-    for (const [id, entry] of file.entries) {
-      if (!merged.has(id)) merged.set(id, entry);
-    }
-    if (merged.size === sizeBefore && file !== loaded[0]) superseded.push(file);
-  }
-
   // Sort by date descending, then by metric name
-  const allEntries = [...merged.values()]
-    .filter(entry => !metricsFilter || metricsFilter.includes(entry.metric_name))
-    .sort((a, b) => b.date.localeCompare(a.date) || a.metric_name.localeCompare(b.metric_name));
+  const allEntries = [...byId.values()].sort((a, b) =>
+    b.date.localeCompare(a.date) || a.metric_name.localeCompare(b.metric_name));
 
   const metricCounts = {};
   for (const { metric_name: name } of allEntries) metricCounts[name] = (metricCounts[name] || 0) + 1;
 
-  // Only dated .json files are cleaned up: a .zip also has workout routes, which
-  // aren't loaded and may be in no other export, and a file whose name has no
-  // date may be the newer one.
+  // .zip files stay: they also have workout routes, which aren't loaded.
   const deletedFiles = [];
   if (cleanupOldFiles && !readOnly) {
-    for (const file of superseded.filter(({ name, madeAt }) => madeAt && /\.json$/i.test(name))) {
+    for (const file of expired.filter(({ name }) => /\.json$/i.test(name))) {
       try {
         fs.unlinkSync(file.path);
         deletedFiles.push(file.name);
@@ -236,22 +234,20 @@ function main() {
     }
   }
 
-  if (merged.size === 0) {
-    warnings.push(`No export has readings from the last ${retentionDays} days`);
-  } else if (allEntries.length === 0) {
-    warnings.push('No export has any of the metrics in metrics_filter');
+  if (allEntries.length === 0) {
+    warnings.push(`The exports have no ${metricsFilter ? 'readings that match metrics_filter' : 'readings'} from the last ${retentionDays} days`);
   }
 
   const through = allEntries.length > 0 ? `, readings through ${allEntries[0].date}` : '';
   console.log(JSON.stringify({
     entries: allEntries,
     // An empty list makes the loader add and update rows without clearing the
-    // source first, so the rows from an export that couldn't be read stay.
-    files_processed: unread ? [] : undefined,
+    // source first, so rows that only an unreadable export had stay.
+    files_processed: unreadable ? [] : undefined,
     metadata: {
-      message: `Newest export loaded: ${loaded[0].name}${through}`,
+      message: `Newest export loaded: ${loaded[0]}${through}`,
       warnings: warnings.length > 0 ? warnings : undefined,
-      source_files: loaded.map(file => file.name),
+      source_files: loaded,
       entries_count: allEntries.length,
       metrics_count: Object.keys(metricCounts).length,
       retention_days: retentionDays,
