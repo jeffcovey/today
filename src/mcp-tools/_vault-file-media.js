@@ -4,7 +4,6 @@
  * a picture of the page where there is no text to speak of (a scan).
  */
 
-import { isUtf8 } from 'buffer';
 import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -33,22 +32,17 @@ const PICTURES = [
 // Some PDFs have something else first: a byte order mark, a content type, or
 // the 128 bytes an old Mac put there, of which the first is zero.
 const PDF_RE = /^(?:\xef\xbb\xbf|application\/pdf|\0[^]{127})?\s*%PDF-/;
-// Or a few lines, as text that quotes a PDF does, too.
+// Or a few lines, but text that quotes a PDF does, too, so there the name decides.
 const PDF_LINE_RE = /[\r\n]%PDF-\d\.\d\s*[\r\n]/;
 
-/** What a file is, by its first bytes, whatever its name says. */
-export function mediaKind(headBytes) {
+/** What a file is, by its first bytes, whatever its name says but for a doubtful PDF. */
+export function mediaKind(headBytes, name) {
   const head = headBytes.toString('latin1');
   const picture = PICTURES.find(([, matches]) => matches(head));
   if (picture) return { kind: 'image', format: picture[0] };
   const start = head.slice(0, 1024);
-  // An ar archive has a line of its own before each file in it.
-  const afterLines = PDF_LINE_RE.test(start) && !startsAsUtf8(headBytes) && !head.startsWith('!<arch>');
-  return PDF_RE.test(start) || afterLines ? { kind: 'pdf' } : null;
+  return PDF_RE.test(start) || (/\.pdf$/i.test(name) && PDF_LINE_RE.test(start)) ? { kind: 'pdf' } : null;
 }
-
-/** Whether a file's first bytes are UTF-8, but for a last character that is cut off. */
-export const startsAsUtf8 = head => [0, 1, 2, 3].some(cut => isUtf8(head.subarray(0, Math.max(0, head.length - cut))));
 
 /**
  * Read an open file in a child process.

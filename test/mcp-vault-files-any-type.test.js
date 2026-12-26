@@ -267,6 +267,14 @@ describe('names a caller sends back a little differently', () => {
     for (const name of listed) expect((await read({ path: name })).content[1].text).toBe(name);
   });
 
+  test('keep their spaces when it is a folder', async () => {
+    put('y/a.txt', 'x');
+    put(' y/b.txt', 'x');
+    expect(await paths({ folder: ' y' })).toEqual([' y/b.txt']);
+    expect(await paths({ folder: ' y/' })).toEqual([' y/b.txt']);
+    expect(await paths({ folder: 'y ' })).toEqual(['y/a.txt']);
+  });
+
   test('are not guessed at', async () => {
     put('a\u00a0b.txt', 'one');
     put('a\u202fb.txt', 'two');
@@ -295,7 +303,7 @@ describe('PDFs', () => {
     const pdf = pdfOf([{ text: LETTER }]);
     put('bom.pdf', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), pdf]));
     put('junk.pdf', Buffer.concat([Buffer.from('application/pdf'), pdf, Buffer.alloc(500)]));
-    put('lines.pdf', Buffer.concat([Buffer.from('Sent by post\n'), Buffer.from([0xe9, 0x0a]), pdf]));
+    put('lines.pdf', Buffer.concat([Buffer.from('Sent by post\n'), pdf]));
     put('header.pdf', Buffer.concat([Buffer.alloc(128), pdf]));
     for (const name of ['bom.pdf', 'junk.pdf', 'header.pdf', 'lines.pdf']) {
       const result = await read({ path: name });
@@ -340,7 +348,7 @@ describe('PDFs', () => {
     const result = await read({ path: 'table.pdf', as_images: true });
     expect(picturesOf(result)).toHaveLength(1);
     expect(textOf(result)).toContain('Dear reader');
-    expect(result.content[0].text).not.toMatch(/text alone|little or no text/);
+    expect(result.content[0].text).not.toMatch(/text alone|little or no text|as_images/);
   });
 
   test('what was typed into a form is there', async () => {
@@ -349,10 +357,13 @@ describe('PDFs', () => {
   });
 
   test('what a page hides from its reader isn\'t given as part of it', async () => {
-    put('sly.pdf', pdfOf([{ text: LETTER, notes: ['/Subtype /Text /F 2 /Contents (hidden words)', '/Subtype /Link /Contents (link words)', '/Subtype /Text /Contents (plain words)'] }]));
+    put('sly.pdf', pdfOf([{ text: LETTER, notes: ['/Subtype /Text /F 2 /Contents (hidden words)', '/Subtype /Link /Contents (link words)', '/Subtype /Text /Contents (plain words)',
+      '/Subtype /Widget /FT /Tx /Ff 8192 /T (PIN) /V (sesame)', '/Subtype /FileAttachment /FS << /Type /Filespec /F (extra.csv) >>'] }]));
     const text = textOf(await read({ path: 'sly.pdf' }));
     expect(text).toContain('[Note on the page] plain words');
-    expect(text).not.toMatch(/hidden words|link words/);
+    expect(text).not.toMatch(/hidden words|link words|sesame/);
+    expect(text).toMatch(/\[Form field\] PIN: \(a password/);
+    expect(text).toMatch(/File attached to the page.*extra\.csv/);
   });
 
   test('a long one comes in parts, by text and by pictures', async () => {

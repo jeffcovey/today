@@ -27,7 +27,7 @@ import { withFileLocks } from '../file-lock.js';
 import { addedRisk } from '../vault-text-risks.js';
 import { cutToBytes } from '../cut-text.js';
 import { clampInt, formatInstant } from './_shared.js';
-import { mediaKind, readPdf, readPicture, startsAsUtf8 } from './_vault-file-media.js';
+import { mediaKind, readPdf, readPicture } from './_vault-file-media.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const READ_MAX_BYTES = 100 * 1024;
@@ -218,6 +218,9 @@ function hasManyControls(bytes) {
   return count > Math.max(2, bytes.length / 100);
 }
 
+// The last character may be cut off, where the start of a file ends.
+const startsAsUtf8 = head => [0, 1, 2, 3].some(cut => isUtf8(head.subarray(0, Math.max(0, head.length - cut))));
+
 /**
  * A text file's text. `note` says what may be wrong with it, as old files may
  * not be UTF-8, and nothing in them says what they are.
@@ -303,7 +306,7 @@ async function readVaultFile(args = {}, ctx = {}) {
     const isUtf16 = UTF16_RE.test(head.toString('hex', 0, 2));
     const isBinary = !isUtf16 && hasManyControls(head);
     // A note may start with the very bytes it is about, or have control characters that came along with a copied text.
-    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head);
+    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head, file.abs);
     if (!media && isBinary && !isMarkdown) return unreadable(file.rel, size);
     const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
     if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);
@@ -395,8 +398,9 @@ async function withStats(entries) {
 }
 
 async function listVaultFiles(args = {}, ctx = {}) {
-  const given = String(args.folder ?? '').trim().replace(/\/+$/, '');
-  const isTop = given === '' || given === '.' || (given === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx)) && !fs.existsSync(path.join(vaultOf(ctx), given)));
+  // Not trimmed for the lookup, since a name can start or end with a space.
+  const given = String(args.folder ?? '').replace(/\/+\s*$/, '');
+  const isTop = ['', '.'].includes(given.trim()) || (given === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx)) && !fs.existsSync(path.join(vaultOf(ctx), given)));
   const folder = isTop
     ? { ok: true, rel: '', abs: fs.realpathSync(vaultOf(ctx)), exists: true }
     : locateForRead(given, ctx, { folder: true });
