@@ -21,8 +21,18 @@ The rule these markers must satisfy is in the header of `src/pr-ready.js`.
 
    > Review commits `<base>..<head>` of jeffcovey/today PR `<N>`. You did not
    > write this code. Make a temporary worktree outside the repository, detached
-   > at `<head>`, work only there, and remove it when done. On a Dependabot PR, do not
-   > install or run anything. Read `REVIEW.md`
+   > at `<head>`, work only there, and remove it when done. On a Dependabot PR, never
+   > install, import, or run anything: not the PR's code, tests, or scripts,
+   > nor any package, old or new version, not even in a temporary directory or
+   > against mocked input. The new versions are
+   > unvetted outside code, and this session can write to the repository. To
+   > read a package's source, fetch it with
+   > `npm pack <name>@<version> --ignore-scripts` into a new temporary
+   > directory, unpack it with `tar`, and only read it. Mark a finding that
+   > only a run could settle **plausible**. This binds the `code-review` skill
+   > and every subagent too: put this rule in the arguments you give the skill
+   > and in each subagent's prompt, and if a step of the skill says to run
+   > something, skip it and say so. Read `REVIEW.md`
    > from `origin/main`. Invoke the `code-review` skill at effort `<effort>` on
    > the PR, without `--comment` or `--fix`, and check the range against each
    > rule. Report every finding the range introduces or leaves stale, wherever
