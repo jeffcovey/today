@@ -1,6 +1,5 @@
 /** Pictures of any format, as PNG or JPEG of a size that MCP clients take. */
 
-import { createRequire } from 'module';
 import { loadPackage } from './packages.js';
 import { wholeOf } from './text.js';
 
@@ -111,11 +110,28 @@ export async function readPicture(source, format, maxImageChars) {
   return { format, width, height, animated: isAnimated(data), others, images };
 }
 
+// Which utif2 reads. Of any other it makes a black page, and doesn't say so.
+const TIFF_PACKINGS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 32767, 32773, 32809, 32946, 34316, 34676, 34713, 34892]);
+
+/** A picture the right way up, by the number a scanner or camera leaves in it. */
+function turned(canvas, orientation, { createCanvas }) {
+  const { width: w, height: h } = canvas;
+  const how = {
+    2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
+    5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, h, 0], 7: [0, -1, -1, 0, h, w], 8: [0, -1, 1, 0, 0, w],
+  }[orientation];
+  if (!how) return canvas;
+  const right = orientation > 4 ? createCanvas(h, w) : createCanvas(w, h);
+  const context = right.getContext('2d');
+  context.setTransform(...how);
+  context.drawImage(canvas, 0, 0);
+  return right;
+}
+
 /** A TIFF, which can hold many pages, as a scanner or a fax makes them. */
 export async function openTiff(source, maxImageChars) {
-  await loadPackage('utif2');
   // It looks for its helper the old way, which an import doesn't give it.
-  const UTIF = createRequire(import.meta.url)('utif2');
+  const UTIF = await loadPackage('utif2', { old: true });
   const data = wholeOf(source);
   const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.length);
   let pages;
@@ -130,9 +146,11 @@ export async function openTiff(source, maxImageChars) {
     count: pages.length,
     async readPage(number) {
       const page = pages[number - 1];
+      const packing = page.t259?.[0] ?? 1;
+      if (!TIFF_PACKINGS.has(packing)) return { page: number, text: '', image: null, failed: true, problems: [`it is compressed in a way (${packing}) that can't be read here`] };
       UTIF.decodeImage(buffer, page);
       const { width, height } = page;
-      const canvas = await canvasOf({ data: UTIF.toRGBA8(page), width, height });
+      const canvas = turned(await canvasOf({ data: UTIF.toRGBA8(page), width, height }), page.t274?.[0], await canvasPackage());
       const image = await encode(await drawn(canvas, Math.min(1, MAX_EDGE / Math.max(width, height))), maxImageChars);
       delete page.data;
       return { page: number, text: '', image, failed: !image };

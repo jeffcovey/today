@@ -17,6 +17,7 @@
  *   picture: { name, format, width, height, animated, others, images, done }
  *   archive: { name, listing: { type, entries, hidden, links }, done }
  *   any:     { name, error, done }, a sentence without a subject ("needs a password")
+ *   and `damaged` with the last, if it came out of an archive that is
  *
  * where `name` says which file it is, in an archive or not, and each image is
  * { data, mimeType, width, height }, data in base64; `cut` is how much of the
@@ -26,7 +27,7 @@
 
 import fs from 'fs';
 import zlib from 'zlib';
-import { listArchive, MAX_UNPACKED, unpack } from './archive.js';
+import { checkArchive, listArchive, MAX_UNPACKED, tooLargeText, unpack, wasDamaged } from './archive.js';
 import { oldSlidePictures, readEpub, readMobi, readOldOffice, readOpenDocument, readSheets, readSlides, readWord, zippedKind } from './documents.js';
 import { fileKind, HEAD_BYTES } from './kind.js';
 import { MissingPackageError } from './packages.js';
@@ -88,12 +89,25 @@ async function openArchive({ source, names }) {
   return listArchive(source, names[0]);
 }
 
+const plainPath = path => path.split('/').map(plainName).join('/');
+const partsOf = path => path.split('/');
+
+/**
+ * What a path leads to in an archive: a file, with the rest of the path if it
+ * goes on inside it, or a folder.
+ */
 function findEntry(entries, inner) {
   const files = entries.filter(entry => !entry.isFolder);
-  const under = same => files.filter(({ path }) => same(inner, path)).sort((a, b) => b.path.length - a.path.length)[0];
-  // The longest, for an archive in an archive.
-  return under((asked, path) => asked === path || asked.startsWith(`${path}/`))
-    ?? under((asked, path) => plainName(asked) === plainName(path));
+  const folders = new Set(entries.flatMap(({ path, isFolder }) => partsOf(path).map((_, i, all) => all.slice(0, i + 1).join('/')).slice(0, isFolder ? undefined : -1)));
+  for (const plain of [path => path, plainPath]) {
+    const asked = plain(inner);
+    // The longest, for an archive in an archive.
+    const entry = files.filter(({ path }) => asked === plain(path) || asked.startsWith(`${plain(path)}/`)).sort((a, b) => b.path.length - a.path.length)[0];
+    if (entry) return { entry, rest: partsOf(inner).slice(partsOf(entry.path).length).join('/') };
+    const folder = [...folders].find(path => plain(path) === asked);
+    if (folder) return { folder };
+  }
+  return {};
 }
 
 /** Follow a path that goes on inside an archive, and in archives in it. */
@@ -110,18 +124,17 @@ async function follow(file, inner, forListing) {
     if (!archive) return { ...file, error: file.unpacked ? 'is one compressed file, not a folder; read_vault_file reads what is in it' : 'is not a folder, nor an archive that can be opened here' };
     if (archive.locked) return { ...file, error: 'needs a password, so it can\'t be opened here' };
     if (!inner) return { ...file, archive, inner: '' };
-    if (isHidden(inner)) return { ...file, error: 'has hidden files and folders, which can\'t be used' };
-    const entry = findEntry(archive.entries, inner);
+    const { entry, folder, rest } = findEntry(archive.entries, inner);
+    if (isHidden(entry?.path ?? folder ?? inner)) return { ...file, error: 'has hidden files and folders, which can\'t be used' };
     if (!entry) {
-      const isFolder = archive.entries.some(({ path }) => path === inner || path.startsWith(`${inner}/`));
-      if (isFolder && forListing) return { ...file, archive, inner };
-      return { ...file, error: isFolder ? `has a folder ${inner}, not a file; list_vault_files shows what is in it` : `has no ${inner} in it. list_vault_files shows what is` };
+      if (folder && forListing) return { ...file, archive, inner: folder };
+      return { ...file, error: folder ? `has a folder ${inner}, not a file; list_vault_files shows what is in it` : `has no ${inner} in it. list_vault_files shows what is` };
     }
     const result = entry.data ? { source: bufferSource(entry.data) } : await unpack(file.source, file.names[0], entry);
     const name = `${file.name}/${entry.path}`;
     if (result.error) return { name, error: result.error };
     file = { source: result.source, name, names: [name] };
-    inner = plainName(inner) === plainName(entry.path) ? '' : inner.slice(entry.path.length + 1);
+    inner = rest;
   }
   return { ...file, error: `is more than ${MAX_DEPTH} archives deep` };
 }
@@ -167,8 +180,14 @@ async function readZip(file) {
   if (archive.locked) return { error: 'needs a password, so it can\'t be opened here' };
   const paths = archive.entries.filter(entry => !entry.isFolder).map(entry => entry.given);
   const kind = zippedKind(paths, names[0]);
+  if (paths.includes('encrypted-package')) return { error: 'needs a password, so it can\'t be opened here' };
+  if (kind === 'sheet') {
+    // What reads these unpacks them by itself, and looks at neither.
+    if (archive.entries.reduce((sum, entry) => sum + (entry.size ?? 0), 0) > MAX_UNPACKED) return { error: tooLargeText };
+    await checkArchive(source, names[0]);
+  }
   const read = {
-    word: () => readWord(source),
+    word: () => readWord(source, names[0], paths),
     sheet: () => readSheets(source),
     slides: () => readSlides(source, names[0], paths),
     epub: () => readEpub(source, names[0], paths),
@@ -213,7 +232,7 @@ async function readPages(file, opened) {
     const chars = part.image?.data.length ?? 0;
     // The first page always goes out, and is made to fit by itself.
     if (sent > 0 && (textBytes + bytes > READ_MAX_BYTES || imageChars + chars > options.maxImageChars)) break;
-    part.problems = [...problems];
+    part.problems = [...part.problems ?? [], ...problems];
     problems.clear();
     await send({ part });
     sent++;
@@ -268,11 +287,11 @@ async function read(file) {
 
   // Nothing knows it by its first bytes, so ask what else might.
   if (kind !== 'old office') {
-    const picture = await readPicture(source, 'little-known', options.maxImageChars);
-    if (!picture.error) return picture;
     const archive = await listArchive(source, names[0]);
     if (archive?.locked) return { error: 'needs a password, so it can\'t be opened here' };
     if (archive && archive.entries.length > 0) return describeArchive(file, archive);
+    const picture = await readPicture(source, 'little-known', options.maxImageChars);
+    if (!picture.error) return picture;
   }
   const words = wordsIn(source);
   if (words) {
@@ -294,5 +313,5 @@ try {
 } catch (error) {
   result = { error: error instanceof MissingPackageError ? 'can\'t be read until Today\'s packages are installed (npm install)' : 'can\'t be read; it may be damaged' };
 }
-await send({ name: file.name, ...result, done: true });
+await send({ name: file.name, ...result, damaged: wasDamaged(), done: true });
 process.exit(0);

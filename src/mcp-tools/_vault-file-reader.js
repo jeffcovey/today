@@ -78,6 +78,12 @@ const imageBlock = image => ({ type: 'image', data: image.data, mimeType: image.
 
 /** What the reader said about a file, as a tool's reply. */
 export function readerReply(result, { rel, fromPage, fromCharacter, asImages }) {
+  const { damaged, ...sound } = result;
+  if (damaged) {
+    const reply = readerReply(sound, { rel, fromPage, fromCharacter, asImages });
+    reply.content[0].text += `${sound.error && !sound.pages ? '.' : ''} The archive is damaged, so some of this may be wrong or missing.`;
+    return reply;
+  }
   const name = result.name ?? rel;
   if (result.pages) return pagesReply(name, result, { fromPage, fromCharacter, asImages });
   if (result.error) return errorResult(`${name} ${result.error}`);

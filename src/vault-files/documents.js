@@ -4,16 +4,37 @@
  * where the file turns out to be something else.
  */
 
+import path from 'path';
 import { unpackSome } from './archive.js';
 import { loadPackage } from './packages.js';
 import { wholeOf } from './text.js';
 
 const LOCKED = { error: 'needs a password, so it can\'t be opened here' };
+const PROTECTED = { error: 'is a copy-protected e-book, so its text can\'t be read here' };
 const ONLY_TEXT = 'This is the text alone: pictures, charts and layout are left out.';
 
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: '\u00a0' };
+// The named characters of HTML 4, those of Latin-1 and Greek by their place there.
+const inOrder = (from, names) => names.split(' ').map((name, i) => [name, String.fromCharCode(from + i)]);
+const ENTITIES = new Map([
+  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', '\''],
+  ...inOrder(160, 'nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest '
+    + 'Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig '
+    + 'agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml'),
+  ...inOrder(913, 'Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho'),
+  ...inOrder(931, 'Sigma Tau Upsilon Phi Chi Psi Omega'),
+  ...inOrder(945, 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf sigma tau upsilon phi chi psi omega'),
+  ...inOrder(8592, 'larr uarr rarr darr harr'),
+  ...Object.entries({
+    OElig: 'Œ', oelig: 'œ', Scaron: 'Š', scaron: 'š', Yuml: 'Ÿ', fnof: 'ƒ', circ: 'ˆ', tilde: '˜', ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009', zwnj: '\u200c', zwj: '\u200d', lrm: '\u200e', rlm: '\u200f',
+    ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', sbquo: '‚', ldquo: '“', rdquo: '”', bdquo: '„', dagger: '†', Dagger: '‡', bull: '•', hellip: '…', permil: '‰', prime: '′', Prime: '″', lsaquo: '‹', rsaquo: '›',
+    oline: '‾', frasl: '⁄', euro: '€', image: 'ℑ', weierp: '℘', real: 'ℜ', trade: '™', alefsym: 'ℵ', crarr: '↵', lArr: '⇐', uArr: '⇑', rArr: '⇒', dArr: '⇓', hArr: '⇔', forall: '∀', part: '∂', exist: '∃', empty: '∅',
+    nabla: '∇', isin: '∈', notin: '∉', ni: '∋', prod: '∏', sum: '∑', minus: '−', lowast: '∗', radic: '√', prop: '∝', infin: '∞', ang: '∠', and: '∧', or: '∨', cap: '∩', cup: '∪', int: '∫', there4: '∴', sim: '∼', cong: '≅',
+    asymp: '≈', ne: '≠', equiv: '≡', le: '≤', ge: '≥', sub: '⊂', sup: '⊃', nsub: '⊄', sube: '⊆', supe: '⊇', oplus: '⊕', otimes: '⊗', perp: '⊥', sdot: '⋅', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋', lang: '〈', rang: '〉',
+    loz: '◊', spades: '♠', clubs: '♣', hearts: '♥', diams: '♦', thetasym: 'ϑ', upsih: 'ϒ', piv: 'ϖ',
+  }),
+]);
 const unescapeXml = text => text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+));/gi, (all, hex, decimal, name) => {
-  if (name) return ENTITIES[name] ?? all;
+  if (name) return ENTITIES.get(name) ?? all;
   const code = hex ? parseInt(hex, 16) : Number(decimal);
   return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
 });
@@ -58,7 +79,8 @@ const number = path => Number(/(\d+)\.xml$/.exec(path)?.[1] ?? 0);
 /** Which kind of document a zip is, by what is in it. */
 export function zippedKind(paths, name) {
   const has = path => paths.includes(path);
-  if (has('word/document.xml')) return 'word';
+  // Some versions of Word put a number in it.
+  if (paths.some(each => /^word\/document\d*\.xml$/.test(each))) return 'word';
   if (has('xl/workbook.xml') || has('xl/workbook.bin')) return 'sheet';
   if (has('ppt/presentation.xml')) return 'slides';
   if (has('META-INF/container.xml') && has('mimetype')) return 'epub';
@@ -67,7 +89,30 @@ export function zippedKind(paths, name) {
   return null;
 }
 
-export async function readWord(source) {
+/** Sections of a document, each but the first under its title. */
+const sectioned = sections => sections.map(([title, text]) => [title, neat(text ?? '')]).filter(([, text]) => text)
+  .map(([title, text]) => (title ? `--- ${title} ---\n${text}` : text)).join('\n\n');
+
+/** A .docx, its templates and those with macros. */
+export async function readWord(source, name, paths) {
+  const wanted = paths.filter(each => /^word\/(document|header|footer|footnotes|endnotes|comments)\d*\.xml$/.test(each));
+  const files = await unpackSome(source, name, wanted);
+  if (!files) return null;
+  const textOf = kind => {
+    const texts = wanted.filter(each => new RegExp(`^word/(${kind})\\d*\\.xml$`).test(each)).sort((a, b) => number(a) - number(b)).map(each => neat(markupText((files.get(each)?.toString('utf8') ?? '')
+      // The last line of a table's cell ends with the cell.
+      .replace(/<\/w:p>\s*<\/w:tc>/g, '</w:tc>')
+      .replace(/<w:noBreakHyphen\/>/g, '<w:t>-</w:t>')
+      .replace(/<w:comment\s[^>]*?w:author="([^"]*)"[^>]*>/g, '$&<w:t>$1: </w:t>'),
+    // What was moved or deleted is still in there, and a text box is twice.
+    { line: /^w:(p|br|cr|tr)$/, tab: /^w:(tab|tc)$/, only: /:t$/, skip: /^(mc:Fallback|w:(moveFrom|del|tabs))$/ })));
+    return [...new Set(texts)].filter(Boolean).join('\n');
+  };
+  const text = sectioned([['', textOf('document')], ['Headers and footers', textOf('header|footer')], ['Footnotes', textOf('footnotes')], ['Endnotes', textOf('endnotes')], ['Comments', textOf('comments')]]);
+  return { text, what: 'a Word document', notes: [ONLY_TEXT] };
+}
+
+async function readOldWord(source) {
   const { default: WordExtractor } = await loadPackage('word-extractor');
   let document;
   try {
@@ -75,28 +120,31 @@ export async function readWord(source) {
   } catch (error) {
     return /password|encrypt/i.test(error.message) ? LOCKED : null;
   }
-  const sections = [
+  const text = sectioned([
     ['', document.getBody()],
     ['Text boxes', document.getTextboxes()],
     ['Headers and footers', document.getHeaders()],
     ['Footnotes', document.getFootnotes()],
     ['Endnotes', document.getEndnotes()],
     ['Comments', document.getAnnotations()],
-  ];
-  const text = sections.map(([title, part]) => [title, neat(part ?? '')]).filter(([, part]) => part)
-    .map(([title, part]) => (title ? `--- ${title} ---\n${part}` : part)).join('\n\n');
+  ]);
   return { text, what: 'a Word document', notes: [ONLY_TEXT] };
 }
 
+// An import of it leaves out the letters of any language but Western ones.
+const sheetPackage = () => loadPackage('@e965/xlsx', { old: true });
+
 export async function readSheets(source) {
-  const XLSX = await loadPackage('@e965/xlsx').then(loaded => loaded.default ?? loaded);
+  const XLSX = await sheetPackage();
   let book;
   try {
-    book = XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false });
+    // With its cells that hold no value, as a formula's may be missing.
+    book = XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, sheetStubs: true });
   } catch (error) {
     return /password|encrypt/i.test(error.message) ? LOCKED : null;
   }
   let unknown = 0;
+  let hasEmpty = false;
   const text = book.SheetNames.map((name, i) => {
     const sheet = book.Sheets[name];
     const notes = [];
@@ -112,14 +160,23 @@ export async function readSheets(source) {
         rows.get(r)[c] = /[",\r\n]/.test(shown) ? `"${shown.replace(/"/g, '""')}"` : shown;
         first = Math.min(first, c);
       }
-      if (cell.f && cell.v === undefined) unknown++;
+      if (cell.f && (cell.t === 'z' || cell.v === undefined)) unknown++;
       for (const { t } of cell.c ?? []) if (t?.trim()) notes.push(`[Note on ${address}] ${t.trim()}`);
     }
     const hidden = book.Workbook?.Sheets?.[i]?.Hidden ? ' (hidden)' : '';
+    hasEmpty ||= rows.size === 0;
     const lines = [...rows.keys()].sort((a, b) => a - b).map(row => rows.get(row).slice(first).join(','));
     return [`--- Sheet: ${name}${hidden} ---`, lines.join('\n'), ...notes].filter(Boolean).join('\n');
   }).join('\n\n');
   const notes = ['Each sheet is given as CSV, with the values its cells show, not their formulas; charts and pictures are left out.'];
+  if (hasEmpty) {
+    // A sheet it can't take, such as one over 512 MB, comes out empty, unless it is told to say so.
+    try {
+      XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, WTF: true });
+    } catch {
+      notes.push('Something in the file was too much for the reader, so a sheet that is empty here may not be.');
+    }
+  }
   if (unknown > 0) notes.push(`${unknown} cell(s) hold a formula whose value isn't in the file, and are blank here.`);
   return { text, what: 'a spreadsheet', notes };
 }
@@ -151,11 +208,30 @@ export async function readSlides(source, name, paths) {
   return { text, what: `a presentation of ${slides.length} slide(s)`, notes: [ONLY_TEXT] };
 }
 
+const ODF_TEXT = { line: /^(text:(p|h|line-break)|table:table-row)$/, tab: /^(text:tab|table:table-cell)$/, skip: /^(office:automatic-styles|text:tracked-changes)$/ };
+const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+/** The text of a piece of OpenDocument, with its comments and footnotes marked as such. */
+function openDocumentText(markup) {
+  const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' '));
+  return neat(markupText(markup
+    .replace(/<text:s\b[^>]*\/>/g, ' ')
+    .replace(/<office:annotation\b[^>]*>([^]*?)<\/office:annotation>/g, (_all, comment) => {
+      const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
+      return ` [Comment${who ? ` by ${who}` : ''}: ${inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''))}] `;
+    })
+    .replace(/<text:note\b[^>]*>([^]*?)<\/text:note>/g, (_all, note) => ` [Note: ${inside(note.replace(/<text:note-citation\b[^]*?<\/text:note-citation>/, ''))}] `)
+    .replace(/<presentation:notes\b[^>]*>/g, '$&<text:p>[Speaker notes]</text:p>'), ODF_TEXT));
+}
+
 /** An OpenDocument text or presentation. */
 export async function readOpenDocument(source, name) {
-  const files = await unpackSome(source, name, ['content.xml']);
+  const files = await unpackSome(source, name, ['content.xml', 'styles.xml', 'META-INF/manifest.xml']);
   if (!files?.has('content.xml')) return null;
-  const text = neat(markupText(files.get('content.xml').toString('utf8'), { line: /^(text:(p|h|line-break)|table:table-row)$/, tab: /^(text:tab|table:table-cell)$/, skip: /^(office:automatic-styles|text:tracked-changes)$/ }));
+  const read = each => files.get(each)?.toString('utf8') ?? '';
+  if (/<manifest:encryption-data\b/.test(read('META-INF/manifest.xml'))) return LOCKED;
+  const edges = new Set([...read('styles.xml').matchAll(/<style:(header|footer)(-left|-first)?\b[^>]*>([^]*?)<\/style:\1\2>/g)].map(([, , , piece]) => openDocumentText(piece)).filter(Boolean));
+  const text = sectioned([['', openDocumentText(read('content.xml'))], ['Headers and footers', [...edges].join('\n')]]);
   return { text, what: 'an OpenDocument file', notes: [ONLY_TEXT] };
 }
 
@@ -166,10 +242,22 @@ export async function readEpub(source, name, paths) {
   if (!files) return null;
   const read = path => files.get(path)?.toString('utf8') ?? '';
   const book = attribute(/<rootfile\s[^>]*>/.exec(read('META-INF/container.xml'))?.[0] ?? '', 'full-path');
-  const folder = book?.includes('/') ? book.slice(0, book.lastIndexOf('/') + 1) : '';
-  const items = new Map([...read(book).matchAll(/<(?:\w+:)?item\s[^>]*>/g)].map(([tag]) => [attribute(tag, 'id'), folder + decodeURIComponent(attribute(tag, 'href') ?? '')]));
+  // Addresses are from the folder of the file they are in.
+  const addressed = (from, href) => {
+    try {
+      href = decodeURIComponent(href);
+    } catch {
+      // A % that is only that.
+    }
+    return path.posix.join(from, href);
+  };
+  const folder = path.posix.dirname(book ?? '');
+  const items = new Map([...read(book).matchAll(/<(?:\w+:)?item\s[^>]*>/g)].map(([tag]) => [attribute(tag, 'id'), addressed(folder, attribute(tag, 'href') ?? '')]));
   const chapters = [...read(book).matchAll(/<(?:\w+:)?itemref\s[^>]*>/g)].map(([tag]) => items.get(attribute(tag, 'idref')));
   if (chapters.length === 0) return null;
+  // Lent and bought books are locked this way. Fonts alone often are in open ones.
+  const locked = new Set([...read('META-INF/encryption.xml').matchAll(/<(?:\w+:)?CipherReference\s[^>]*>/g)].map(([tag]) => addressed('', attribute(tag, 'URI') ?? '')));
+  if (chapters.some(each => locked.has(each))) return PROTECTED;
   const missing = chapters.filter(path => !files.has(path)).length;
   const text = chapters.map(path => neat(markupText(read(path), HTML_TEXT))).filter(Boolean).join('\n\n');
   const notes = [ONLY_TEXT];
@@ -184,7 +272,8 @@ export function readMobi(source) {
   const record = i => data.subarray(data.readUInt32BE(78 + 8 * i), i + 1 < count ? data.readUInt32BE(86 + 8 * i) : data.length);
   const head = record(0);
   const packing = head.readUInt16BE(0);
-  if (head.readUInt16BE(12) !== 0) return { error: 'is a copy-protected e-book, so its text can\'t be read here' };
+  // Elsewhere those bytes are where its reader left off.
+  if (data.toString('latin1', 60, 68) === 'BOOKMOBI' && head.readUInt16BE(12) !== 0) return PROTECTED;
   if (packing !== 1 && packing !== 2) return null;
   const isMobi = head.toString('latin1', 16, 20) === 'MOBI';
   const encoding = isMobi && head.readUInt32BE(28) === 65001 ? 'utf-8' : 'windows-1252';
@@ -231,7 +320,7 @@ function unpackPalm(packed) {
 
 /** Office files up to 2003, which are little file systems: Word, Excel, PowerPoint. */
 export async function readOldOffice(source) {
-  const XLSX = await loadPackage('@e965/xlsx').then(loaded => loaded.default ?? loaded);
+  const XLSX = await sheetPackage();
   let files;
   try {
     files = XLSX.CFB.read(wholeOf(source), { type: 'buffer' });
@@ -240,7 +329,7 @@ export async function readOldOffice(source) {
   }
   const stream = name => XLSX.CFB.find(files, name)?.content;
   if (stream('EncryptedPackage')) return LOCKED;
-  if (stream('WordDocument')) return readWord(source);
+  if (stream('WordDocument')) return readOldWord(source);
   if (stream('Workbook') || stream('Book')) return readSheets(source);
   const slides = stream('PowerPoint Document');
   return slides ? readOldSlides(Buffer.from(slides)) : null;
@@ -278,7 +367,7 @@ function readOldSlides(data) {
 
 /** The pictures in a .ppt, which are kept one after another; null if it is none. */
 export async function oldSlidePictures(source) {
-  const XLSX = await loadPackage('@e965/xlsx').then(loaded => loaded.default ?? loaded);
+  const XLSX = await sheetPackage();
   let files;
   try {
     files = XLSX.CFB.read(wholeOf(source), { type: 'buffer' });

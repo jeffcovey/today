@@ -97,11 +97,48 @@ async function archiveOf(type, files, switches = []) {
   return Buffer.from(seven.FS.readFile(`/${made}`));
 }
 
+/** Put other bytes of the same length in, wherever the first ones are. */
+function swapped(data, from, to) {
+  const changed = Buffer.from(data);
+  for (let at = changed.indexOf(from); at !== -1; at = changed.indexOf(from, at + 1)) changed.write(to, at, 'latin1');
+  return changed;
+}
+
+/** A TIFF without compression, of three bytes a pixel. */
+function tiffOf(width, height, pixels, more = {}) {
+  const tags = { 256: width, 257: height, 258: 8, 259: 1, 262: 2, 273: 8, 277: 3, 278: height, 279: pixels.length, ...more };
+  const directory = Buffer.alloc(2 + 12 * Object.keys(tags).length + 4);
+  directory.writeUInt16LE(Object.keys(tags).length, 0);
+  Object.entries(tags).forEach(([tag, value], i) => {
+    directory.writeUInt16LE(Number(tag), 2 + 12 * i);
+    directory.writeUInt16LE(4, 4 + 12 * i);
+    directory.writeUInt32LE(1, 6 + 12 * i);
+    directory.writeUInt32LE(value, 10 + 12 * i);
+  });
+  const head = Buffer.from('II*\0\0\0\0\0', 'latin1');
+  head.writeUInt32LE(8 + pixels.length, 4);
+  return Buffer.concat([head, pixels, directory]);
+}
+
 const docxOf = (paragraphs, more = {}) => archiveOf('zip', {
   '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
   'word/document.xml': `<w:document xmlns:w="w"><w:body>${paragraphs.map(text => `<w:p><w:r><w:t>${text.replace('&', '&amp;')}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`,
   ...more,
 });
+
+/** An .xlsx of one sheet, from the XML of its rows. */
+function sheetOf(rows, reach = 'A1:B9') {
+  const XML = 'http://schemas.openxmlformats.org';
+  const link = (type, target) => `<Relationships xmlns="${XML}/package/2006/relationships"><Relationship Id="r1" Type="${XML}/officeDocument/2006/relationships/${type}" Target="${target}"/></Relationships>`;
+  const type = (part, kind) => `<Override PartName="/xl/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${kind}+xml"/>`;
+  return archiveOf('zip', {
+    '[Content_Types].xml': `<Types xmlns="${XML}/package/2006/content-types">${type('workbook', 'sheet.main')}${type('worksheets/sheet1', 'worksheet')}</Types>`,
+    '_rels/.rels': link('officeDocument', 'xl/workbook.xml'),
+    'xl/workbook.xml': `<workbook xmlns="${XML}/spreadsheetml/2006/main" xmlns:r="${XML}/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="r1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': link('worksheet', 'worksheets/sheet1.xml'),
+    'xl/worksheets/sheet1.xml': `<worksheet xmlns="${XML}/spreadsheetml/2006/main"><dimension ref="${reach}"/><sheetData>${rows}</sheetData></worksheet>`,
+  });
+}
 
 /** An Office file up to 2003: a little file system of streams. */
 function oldOfficeOf(streams) {
@@ -609,6 +646,26 @@ describe('iPhone photos and other pictures', () => {
     expect(await sizeOf(picturesOf(result)[0])).toEqual([30, 20]);
     expect(textOf(await read({ path: 'fax.tif', from_page: 2 }))).toMatch(/has 1 page, so there is no page 2/);
   });
+
+  test('a TIFF is shown the right way up, and one it can\'t unpack isn\'t shown black', async () => {
+    // Red on the left and white on the right; turned a quarter to the right, red is on top.
+    const pixels = Buffer.concat(Array.from({ length: 20 * 40 }, (_, i) => Buffer.from(i % 40 < 20 ? [255, 0, 0] : [255, 255, 255])));
+    put('turned.tif', tiffOf(40, 20, pixels, { 274: 6 }));
+    const [picture] = picturesOf(await read({ path: 'turned.tif' }));
+    expect(await sizeOf(picture)).toEqual([20, 40]);
+    const shown = createCanvas(20, 40).getContext('2d');
+    shown.drawImage(await loadImage(Buffer.from(picture.data, 'base64')), 0, 0);
+    expect([5, 35].map(y => shown.getImageData(10, y, 1, 1).data[1] > 128)).toEqual([false, true]);
+    put('odd.tif', tiffOf(40, 20, pixels, { 259: 50000 }));
+    const odd = await read({ path: 'odd.tif' });
+    expect(picturesOf(odd)).toHaveLength(0);
+    expect(textOf(odd)).toMatch(/Page 1 couldn't be read.*compressed in a way \(50000\) that can't be read here/);
+  });
+
+  test('a camera\'s raw photo isn\'t called a film', async () => {
+    put('photo.cr3', Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypcrx '), Buffer.alloc(100)]));
+    expect(textOf(await read({ path: 'photo.cr3' }))).toMatch(/of a kind that can't be opened here/);
+  });
 });
 
 describe('Office files and e-books', () => {
@@ -637,6 +694,44 @@ describe('Office files and e-books', () => {
     expect(doc.content[1].text).toBe('Dear Sam,\nThe tulips are in.');
   });
 
+  test('all parts of a Word file, whatever they are called', async () => {
+    const part = (tag, words) => `<w:${tag}><w:p><w:r><w:t>${words}</w:t></w:r></w:p></w:${tag}>`;
+    const body = '<w:p><w:pPr><w:tabs><w:tab w:val="left"/></w:tabs></w:pPr><w:r><w:t>One</w:t><w:tab/><w:t>two</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>'
+      + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    put('report.dotx', await archiveOf('zip', {
+      'word/document2.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/header1.xml': part('hdr', 'Top'),
+      'word/header2.xml': part('hdr', 'Top'),
+      'word/footnotes.xml': `<w:footnotes>${part('footnote', 'Small print')}</w:footnotes>`,
+      'word/comments.xml': '<w:comments><w:comment w:id="0" w:author="Sam"><w:p><w:r><w:t>Really?</w:t></w:r></w:p></w:comment></w:comments>',
+    }));
+    expect((await read({ path: 'report.dotx' })).content[1].text)
+      .toBe('One\ttwo\na\tb\n\n--- Headers and footers ---\nTop\n\n--- Footnotes ---\nSmall print\n\n--- Comments ---\nSam: Really?');
+  });
+
+  test('what a spreadsheet leaves out is said', async () => {
+    put('sum.xlsx', await sheetOf('<row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>1+1</f></c></row>'));
+    expect((await read({ path: 'sum.xlsx' })).content[0].text).toMatch(/1 cell\(s\) hold a formula whose value isn't in the file/);
+    put('empty.xlsx', XLSX.write({ SheetNames: ['S', 'T'], Sheets: { S: XLSX.utils.aoa_to_sheet([['x']]), T: {} } }, { type: 'buffer', bookType: 'xlsx' }));
+    expect((await read({ path: 'empty.xlsx' })).content[0].text).not.toMatch(/too much for the reader/);
+  });
+
+  test('old spreadsheets in the letters of their time', async () => {
+    const record = Buffer.from(' Caf\x82 Zo\x89  ', 'latin1');
+    const head = Buffer.alloc(32);
+    head[0] = 3;
+    head.writeUInt32LE(1, 4);
+    head.writeUInt16LE(65, 8);
+    head.writeUInt16LE(record.length, 10);
+    head[29] = 2; // Code page 850.
+    const field = Buffer.alloc(32);
+    field.write('NAME');
+    field.write('C', 11);
+    field[16] = record.length - 1;
+    put('names.dbf', Buffer.concat([head, field, Buffer.from([13]), record, Buffer.from([26])]));
+    expect((await read({ path: 'names.dbf' })).content[1].text).toMatch(/NAME\nCafé Zoë/);
+  });
+
   test('Excel, new and old, every sheet', async () => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Plant', 'Price', 'Note'], ['Rose, red', 12.5], [], ['', '', 'A "new" one']]), 'Plants');
@@ -650,15 +745,7 @@ describe('Office files and e-books', () => {
   });
 
   test('a spreadsheet with one cell far off from the rest', async () => {
-    const XML = 'http://schemas.openxmlformats.org';
-    const link = (type, target) => `<Relationships xmlns="${XML}/package/2006/relationships"><Relationship Id="r1" Type="${XML}/officeDocument/2006/relationships/${type}" Target="${target}"/></Relationships>`;
-    put('far.xlsx', await archiveOf('zip', {
-      '[Content_Types].xml': `<Types xmlns="${XML}/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`,
-      '_rels/.rels': link('officeDocument', 'xl/workbook.xml'),
-      'xl/workbook.xml': `<workbook xmlns="${XML}/spreadsheetml/2006/main" xmlns:r="${XML}/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="r1"/></sheets></workbook>`,
-      'xl/_rels/workbook.xml.rels': link('worksheet', 'worksheets/sheet1.xml'),
-      'xl/worksheets/sheet1.xml': `<worksheet xmlns="${XML}/spreadsheetml/2006/main"><dimension ref="A1:XFD1048576"/><sheetData><row r="1"><c r="A1"><v>7</v></c></row><row r="1048576"><c r="XFD1048576"><v>5</v></c></row></sheetData></worksheet>`,
-    }));
+    put('far.xlsx', await sheetOf('<row r="1"><c r="A1"><v>7</v></c></row><row r="1048576"><c r="XFD1048576"><v>5</v></c></row>', 'A1:XFD1048576'));
     expect((await read({ path: 'far.xlsx' })).content[1].text).toBe(`--- Sheet: S ---\n7\n${','.repeat(16383)}5`);
   });
 
@@ -712,6 +799,53 @@ describe('Office files and e-books', () => {
     const book = await read({ path: 'book.epub' });
     expect(book.content[0].text).toMatch(/an e-book/);
     expect(book.content[1].text).toBe('Chapter one\nIt began.\n\nThe end.');
+  });
+
+  test('comments, notes and headers of an OpenDocument file are kept apart', async () => {
+    put('note.odt', await archiveOf('zip', {
+      mimetype: 'application/vnd.oasis.opendocument.text',
+      'content.xml': '<office:body><text:p>The total is <office:annotation office:name="1"><dc:creator>Sam</dc:creator><dc:date>2026-01-02T10:00:00</dc:date><text:p>was 90 &amp; up</text:p></office:annotation>100'
+        + '<text:note text:id="1"><text:note-citation>1</text:note-citation><text:note-body><text:p>plus tax</text:p></text:note-body></text:note>, due.</text:p></office:body>',
+      'styles.xml': '<style:master-page><style:header><text:p>Garden club</text:p></style:header><style:footer-first><text:p>Page one</text:p></style:footer-first></style:master-page>',
+    }));
+    expect((await read({ path: 'note.odt' })).content[1].text)
+      .toBe('The total is  [Comment by Sam: was 90 & up] 100 [Note: plus tax] , due.\n\n--- Headers and footers ---\nGarden club\nPage one');
+  });
+
+  test('a locked one is called that, not given as gibberish', async () => {
+    put('note.odt', await archiveOf('zip', {
+      mimetype: 'application/vnd.oasis.opendocument.text',
+      'content.xml': Buffer.from('8f3ac1b2', 'hex'),
+      'META-INF/manifest.xml': '<manifest:manifest><manifest:file-entry manifest:full-path="content.xml"><manifest:encryption-data/></manifest:file-entry></manifest:manifest>',
+    }));
+    expect(textOf(await read({ path: 'note.odt' }))).toMatch(/needs a password/);
+    const book = locked => archiveOf('zip', {
+      mimetype: 'application/epub+zip',
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/package/book.opf"/></rootfiles></container>',
+      'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
+      'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
+      'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
+      'OPS/package/two.xhtml': '<html><body><p>Two</p></body></html>',
+    });
+    put('open.epub', await book('OPS/fonts/a.otf'));
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo');
+    put('lent.epub', await book('OPS/package/two.xhtml'));
+    expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
+  });
+
+  test('an old Palm book, wherever its reader left off', async () => {
+    const words = Buffer.from('It was a dark night.');
+    const head = Buffer.alloc(16);
+    head.writeUInt16BE(1, 0);
+    head.writeUInt16BE(1, 8);
+    head.writeUInt32BE(200000, 12);
+    const start = Buffer.alloc(94);
+    start.write('TEXtREAd', 60);
+    start.writeUInt16BE(2, 76);
+    start.writeUInt32BE(94, 78);
+    start.writeUInt32BE(110, 86);
+    put('night.pdb', Buffer.concat([start, head, words]));
+    expect((await read({ path: 'night.pdb' })).content[1].text).toBe('It was a dark night.');
   });
 });
 
@@ -773,6 +907,37 @@ describe('archives', () => {
     const link = await read({ path: 'link.tar/link' });
     expect(link.isError).toBe(true);
     expect(textOf(link)).toMatch(/is a link to another file/);
+  });
+
+  test('names from other systems are read, and what one letter hides is still hidden', async () => {
+    const zip = await archiveOf('zip', { 'R1sum1.txt': 'cv', 'Icon#': 'one', 'Icon_': 'two', 'd/Icon#': 'three', 'Shot 3~~~PM.zip': await archiveOf('zip', { 'a.txt': 'shot' }), 'f~~~g/b.txt': 'b', '.env': 'secret' });
+    let old = swapped(swapped(swapped(zip, 'R1sum1.txt', 'R\x82sum\x82.txt'), 'Icon#', 'Icon\r'), '~~~', '\xe2\x80\xaf');
+    // Made on DOS, says each entry in the list at the end.
+    for (let at = old.indexOf('PK\x01\x02'); at !== -1; at = old.indexOf('PK\x01\x02', at + 1)) old[at + 5] = 0;
+    put('old.zip', old);
+    expect(await paths({ folder: 'old.zip', recursive: true })).toEqual(['old.zip/Icon\r', 'old.zip/Icon_', 'old.zip/Résumé.txt', 'old.zip/Shot 3\u202fPM.zip', 'old.zip/d/Icon\r', 'old.zip/f\u202fg/b.txt']);
+    for (const [given, text] of [['Résumé.txt', 'cv'], ['Re\u0301sume\u0301.txt', 'cv'], ['Icon\r', 'one'], ['Icon_', 'two'], ['d/Icon\r', 'three'], ['Shot 3 PM.zip/a.txt', 'shot'], ['f g/b.txt', 'b']]) {
+      expect((await read({ path: `old.zip/${given}` })).content[1].text).toBe(text);
+    }
+    expect(await paths({ folder: 'old.zip/f g' })).toEqual(['old.zip/f\u202fg/b.txt']);
+    for (const given of ['.env', ' .env', '\u2024env']) expect(textOf(await read({ path: `old.zip/${given}` }))).toMatch(/hidden files/);
+    old = await archiveOf('tar', { 'R1sum1.txt': 'cv', 'plain.txt': 'x' });
+    old = swapped(old, 'R1sum1.txt', 'R\xe9sum\xe9.txt');
+    old.write('        ', 148);
+    old.write(`${old.subarray(0, 512).reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0')}\0 `, 148);
+    put('old.tar', old);
+    const [name] = (await paths({ folder: 'old.tar' })).filter(each => !each.endsWith('plain.txt'));
+    expect((await read({ path: name })).content[1].text).toBe('cv');
+  });
+
+  test('a damaged one says so with what it gives', async () => {
+    put('bad.zip', swapped(await archiveOf('zip', { 'bill.txt': 'Amount due 100.00' }, ['-mx=0']), 'due 100', 'due 900'));
+    const result = await read({ path: 'bad.zip/bill.txt' });
+    expect(result.content[0].text).toMatch(/The archive is damaged, so some of this may be wrong or missing\.$/);
+    put('bad.docx', swapped(await archiveOf('zip', { '[Content_Types].xml': '<Types/>', 'word/document.xml': '<w:p><w:t>Due 100</w:t></w:p>' }, ['-mx=0']), 'Due 100', 'Due 900'));
+    expect(textOf(await read({ path: 'bad.docx' }))).toMatch(/The archive is damaged/);
+    put('good.zip', await archiveOf('zip', { 'bill.txt': 'Amount due' }));
+    expect(textOf(await read({ path: 'good.zip/bill.txt' }))).not.toMatch(/damaged/);
   });
 
   test('one that unpacks without end is stopped', async () => {

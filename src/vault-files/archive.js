@@ -7,6 +7,7 @@
  * archive has nowhere to lead.
  */
 
+import { isUtf8 } from 'buffer';
 import { loadPackage } from './packages.js';
 import { bufferSource } from './text.js';
 
@@ -19,6 +20,11 @@ export const SINGLE_FILE_RE = /^(?:\x1f\x8b|BZh[1-9]|\xfd7zXZ\0|\x28\xb5\x2f\xfd
 
 const ENOSPC = 51;
 const CRASHED = -1;
+
+let damaged = false;
+/** Whether something came out of an archive that isn't what went in, as its checksum shows. */
+export const wasDamaged = () => damaged;
+const noteDamage = errors => { damaged ||= errors.some(line => /CRC Failed|Data Error|Unexpected end/i.test(line)); };
 
 async function start(source, name, maxUnpacked = MAX_UNPACKED) {
   const { default: SevenZip } = await loadPackage('7z-wasm');
@@ -63,9 +69,35 @@ async function start(source, name, maxUnpacked = MAX_UNPACKED) {
 /** A path in an archive without "./" and the like, which it doesn't need there. */
 const tidy = given => given.split('/').filter(part => part !== '' && part !== '.' && part !== '..').join('/');
 
+// 7-Zip prints what it can't show in a name as "_", and garbles bytes that aren't UTF-8.
+const ODD = /[^\x20-\x5e\x60-\x7e]/;
+
+/**
+ * The names in a zip as they are stored, in order; null if they can't be had.
+ * Older ones are in the letters of the DOS or Unix that made them.
+ */
+async function storedNames(source) {
+  const tail = source.read(Math.max(0, source.size - 65557), 65557);
+  const end = tail.lastIndexOf('504b0506', undefined, 'hex');
+  if (end === -1 || end + 22 > tail.length) return null;
+  const size = tail.readUInt32LE(end + 12);
+  const list = source.read(source.size - tail.length + end - size, size);
+  const names = [];
+  for (let at = 0; at + 46 <= list.length && list.readUInt32LE(at) === 0x02014b50;) {
+    const [length, extra, comment] = [28, 30, 32].map(where => list.readUInt16LE(at + where));
+    const raw = list.subarray(at + 46, at + 46 + length);
+    const isUnix = list[at + 5] === 3;
+    let name = raw.toString('utf8');
+    if (!isUtf8(raw)) name = (await loadPackage('@e965/xlsx/dist/cpexcel.js', { old: true })).utils.decode(isUnix ? 1252 : 437, raw);
+    names.push(isUnix ? name : name.replaceAll('\\', '/'));
+    at += 46 + length + extra + comment;
+  }
+  return names;
+}
+
 /**
  * @returns {Promise<{type, entries: Array<{path, given, isFolder, isLink, size, modified, encrypted}>} | null>}
- *   null if it isn't an archive; `given` is an entry's path as the archive has it.
+ *   null if it isn't an archive; `given` is an entry's path as 7-Zip has it.
  */
 export async function listArchive(source, name) {
   const { file, out, errors, run } = await start(source, name);
@@ -95,6 +127,19 @@ export async function listArchive(source, name) {
     else if (key === 'Encrypted') entry.encrypted = value === '+';
     else if (/^(Symbolic|Hard) Link$/.test(key) && value) entry.isLink = true;
   }
+  if (type === 'zip' && entries.some(({ given }) => ODD.test(given))) {
+    const names = await storedNames(source);
+    if (names?.length === entries.length) entries.forEach((each, i) => { if (ODD.test(each.given)) each.path = tidy(names[i]); });
+  }
+  // Letters that no name has: the bytes behind them can't be told any more.
+  for (const each of entries) each.path = each.path.replace(/[\u{30000}-\u{10ffff}]/gu, '\ufffd');
+  for (const each of entries.filter(({ given }) => ODD.test(given))) {
+    // By a pattern, and by its place among what else fits that.
+    each.pattern = each.given.replace(/[*?_]|[^\x20-\x7e]+/g, odd => (/^[*?_]$/.test(odd) ? '?' : '*'));
+    const fits = new RegExp(`^${each.pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[^/]*').replaceAll('?', '[^/]')}$`, 'u');
+    const alike = entries.filter(other => !other.isFolder && fits.test(other.given));
+    each.place = [alike.indexOf(each), alike.length];
+  }
   return { type, entries: entries.filter(({ path }) => path !== '') };
 }
 
@@ -104,26 +149,40 @@ export async function listArchive(source, name) {
  */
 export async function unpack(source, name, entry = null, { maxUnpacked = MAX_UNPACKED } = {}) {
   if (entry?.size > maxUnpacked) return { error: tooLargeText };
-  const { FS, file, run, tooLarge } = await start(source, name, maxUnpacked);
+  const { FS, file, errors, run, tooLarge } = await start(source, name, maxUnpacked);
   // -spd: a * or ? in a name is only that.
-  run('e', '-y', '-aou', '-spd', '-ssc', '-p-', '-sccUTF-8', '-o/out', ...(entry ? [`-i!${entry.given}`] : []), file);
+  let which = [];
+  if (entry) which = entry.pattern ? [`-ir-!${entry.pattern}`] : ['-spd', `-i!${entry.given}`];
+  run('e', '-y', '-aou', '-ssc', '-p-', '-sccUTF-8', '-o/out', ...which, file);
   if (tooLarge()) return { error: tooLargeText };
   if (entry?.encrypted) return { error: 'needs a password, so it can\'t be opened here' };
-  const names = FS.readdir('/out').filter(found => found !== '.' && found !== '..');
-  const found = names.find(each => FS.isFile(FS.lstat(`/out/${each}`).mode));
+  // In the order they came out.
+  const files = FS.readdir('/out').map(each => FS.lookupPath(`/out/${each}`, { follow: false }).node)
+    .filter(node => FS.isFile(node.mode)).sort((a, b) => a.id - b.id).map(node => node.name);
+  const [place, count] = entry?.place ?? [0, files.length];
+  const found = files.length === count ? files[place] : undefined;
   if (!found) return { error: entry?.isLink ? 'is a link to another file, which can\'t be followed here' : 'can\'t be unpacked; the archive may be damaged' };
   const bytes = FS.readFile(`/out/${found}`);
-  if (entry?.size && bytes.length < entry.size) return { error: 'can\'t be unpacked in full; the archive may be damaged' };
+  noteDamage(errors);
+  damaged ||= Boolean(entry?.size && bytes.length < entry.size);
   return { source: bufferSource(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length)) };
 }
 
-const tooLargeText = `takes up more than ${MAX_UNPACKED / 1024 ** 3} GB unpacked, which is more than is safe to hold in memory`;
+export const tooLargeText = `takes up more than ${MAX_UNPACKED / 1024 ** 3} GB unpacked, which is more than is safe to hold in memory`;
+
+/** Look for damage in an archive that something else is going to unpack. */
+export async function checkArchive(source, name) {
+  const { file, errors, run } = await start(source, name);
+  run('t', '-p-', file);
+  noteDamage(errors);
+}
 
 /** Unpack the files that `wanted` picks, by path: for documents that are zips themselves. */
 export async function unpackSome(source, name, wanted) {
-  const { FS, file, run, tooLarge } = await start(source, name);
+  const { FS, file, errors, run, tooLarge } = await start(source, name);
   run('x', '-y', '-aos', '-spd', '-ssc', '-p-', '-sccUTF-8', '-o/out', ...wanted.map(given => `-i!${given}`), file);
   if (tooLarge()) return null;
+  noteDamage(errors);
   const files = new Map();
   for (const given of wanted) {
     try {
