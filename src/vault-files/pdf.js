@@ -4,7 +4,7 @@ import path from 'path';
 import { createRequire } from 'module';
 import { loadPackage } from './packages.js';
 import { encode, MAX_EDGE } from './pictures.js';
-import { cutToBytes, READ_MAX_BYTES } from './text.js';
+import { cutToBytes, READ_MAX_BYTES, trimLines } from './text.js';
 
 // A page with less text than this may be a scan with only a stamp or a page
 // number as text, so it is shown as a picture as well.
@@ -90,7 +90,7 @@ export async function openPdf(source, { fromPage, fromCharacter, asImages, maxIm
     async readPage(number) {
       const page = await pdf.getPage(number);
       const { items } = await page.getTextContent();
-      const plain = items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : '')).join('').replace(/[ \t]+$/gm, '').trim();
+      const plain = trimLines(items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : '')).join('')).trim();
       const letters = plain.replace(/\s/g, '').length;
       const text = [plain, annotationText(await page.getAnnotations())].filter(Boolean).join('\n\n');
 

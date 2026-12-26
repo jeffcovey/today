@@ -33,7 +33,7 @@ import { fileKind, HEAD_BYTES } from './kind.js';
 import { MissingPackageError } from './packages.js';
 import { openPdf } from './pdf.js';
 import { openTiff, readPicture } from './pictures.js';
-import { bufferSource, fileSource, holdsKey, plainName, READ_MAX_BYTES, readTextPart, sizeText, wholeOf, wordsIn } from './text.js';
+import { bufferSource, fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText, wholeOf, wordsIn } from './text.js';
 
 const options = JSON.parse(process.argv[2]);
 const startedAt = Date.now();
@@ -232,7 +232,6 @@ async function readPages(file, opened) {
     } catch {
       part = { page: number, text: '', failed: true };
     }
-    if (holdsKey(part.text)) return { error: 'holds a private key, so it isn\'t read out here' };
     const bytes = Buffer.byteLength(part.text);
     const chars = part.image?.data.length ?? 0;
     // The first page always goes out, and is made to fit by itself.

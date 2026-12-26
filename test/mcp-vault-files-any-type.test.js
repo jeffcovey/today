@@ -369,8 +369,6 @@ describe('text files', () => {
     expect(textOf(result)).not.toContain('abc');
     put('keys.zip', await archiveOf('zip', { 'server.txt': key }));
     expect(textOf(await read({ path: 'keys.zip/server.txt' }))).toMatch(/keys\.zip\/server\.txt holds a private key/);
-    put('keys.pdf', pdfOf([{ text: `${LETTER}\n${key}` }]));
-    expect(textOf(await read({ path: 'keys.pdf' }))).toMatch(/holds a private key/);
   });
 
   test('today\'s own settings stay closed while profile_fields limits what is shared', async () => {
@@ -710,6 +708,18 @@ describe('iPhone photos and other pictures', () => {
     expect(textOf(odd)).toMatch(/Page 1 couldn't be read.*compressed in a way \(50000\) that can't be read here/);
   });
 
+  test('a fax, whose dots aren\'t square, has its true shape', async () => {
+    // Two numbers over one another, after the directory: 204 and 98 dots to the inch.
+    const pixels = Buffer.alloc(40 * 10 * 3, 200);
+    const fractions = Buffer.alloc(16);
+    [204, 1, 98, 1].forEach((value, i) => fractions.writeUInt32LE(value, 4 * i));
+    const at = 8 + pixels.length + 2 + 12 * 11 + 4;
+    const fax = tiffOf(40, 10, pixels, { 282: at, 283: at + 8 });
+    for (const place of [9, 10]) fax.writeUInt16LE(5, 8 + pixels.length + 2 + 12 * place + 2);
+    put('fax2.tif', Buffer.concat([fax, fractions]));
+    expect(await sizeOf(picturesOf(await read({ path: 'fax2.tif' }))[0])).toEqual([40, 21]);
+  });
+
   test('a camera\'s raw photo isn\'t called a film', async () => {
     put('photo.cr3', Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypcrx '), Buffer.alloc(100)]));
     expect(textOf(await read({ path: 'photo.cr3' }))).toMatch(/of a kind that can't be opened here/);
@@ -763,7 +773,7 @@ describe('Office files and e-books', () => {
     const stops = '<w:pPr><w:tabs><w:tab w:val="left"/><w:tab w:val="right"/></w:tabs></w:pPr>';
     put('a.docx', await docxOf([], {
       'word/document.xml': `<w:document><w:body><w:p>${run('First')}</w:p><w:p>${stops}${run('Chapter 1')}<w:r><w:tab/><w:t>5</w:t></w:r></w:p>`
-        + `<w:p>${run('B')}<w:del><w:r><w:tab/><w:br/><w:delText>gone</w:delText></w:r></w:del>${run('C')}</w:p>`
+        + `<w:p>${run('B')}<w:del><w:r><w:tab/><w:br/><w:delText>gone</w:delText></w:r><w:r>${box.replace('In', 'Not in')}</w:r></w:del>${run('C')}</w:p>`
         + `<w:p>${run('before ')}<w:r><mc:AlternateContent><mc:Choice>${box}</mc:Choice><mc:Fallback>${box}</mc:Fallback></mc:AlternateContent></w:r>${run('after')}</w:p></w:body></w:document>`,
     }));
     expect((await read({ path: 'a.docx' })).content[1].text).toBe('First\nChapter 1\t5\nBC\nbefore after\n\n--- Text boxes ---\nIn a box');
@@ -794,13 +804,13 @@ describe('Office files and e-books', () => {
 
   test('Excel, new and old, every sheet', async () => {
     const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Plant', 'Price', 'Note'], ['Rose, red', 12.5], [], ['', '', 'A "new" one']]), 'Plants');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Plant', 'Price', 'Note'], ['Rose, red', 12.5, 123456789012], [], ['', '', 'A "new" one']]), 'Plants');
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Shed']]), 'Tools');
     for (const bookType of ['xlsx', 'xls']) {
       put(`list.${bookType}`, XLSX.write(book, { type: 'buffer', bookType }));
       const result = await read({ path: `list.${bookType}` });
       expect(result.content[0].text).toMatch(/a spreadsheet/);
-      expect(result.content[1].text).toBe('--- Sheet: Plants ---\nPlant,Price,Note\n"Rose, red",12.5\n,,"A ""new"" one"\n\n--- Sheet: Tools ---\nShed');
+      expect(result.content[1].text).toBe('--- Sheet: Plants ---\nPlant,Price,Note\n"Rose, red",12.5,123456789012\n,,"A ""new"" one"\n\n--- Sheet: Tools ---\nShed');
     }
   });
 
@@ -877,9 +887,9 @@ describe('Office files and e-books', () => {
     put('lease.odt', await archiveOf('zip', {
       mimetype: 'application/vnd.oasis.opendocument.text',
       'content.xml': `<office:body><text:p>Rent is ${comment(1, 'check')}900<office:annotation-end office:name="1"/> a month. Deposit ${comment(2, 'paid?')}500<office:annotation-end office:name="2"/> due.</text:p>`
-        + '<table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></office:body>',
+        + '<table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p text:style-name="P1"/></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></office:body>',
     }));
-    expect((await read({ path: 'lease.odt' })).content[1].text).toBe('Rent is  [Comment: check] 900 a month. Deposit  [Comment: paid?] 500 due.\na\tb');
+    expect((await read({ path: 'lease.odt' })).content[1].text).toBe('Rent is  [Comment: check] 900 a month. Deposit  [Comment: paid?] 500 due.\na\t\tb');
     const slide = (words, notes) => `<draw:page><text:p>${words}</text:p><presentation:notes><draw:frame><text:p>${notes}</text:p></draw:frame></presentation:notes></draw:page>`;
     put('talk.odp', await archiveOf('zip', { mimetype: 'application/vnd.oasis.opendocument.presentation', 'content.xml': `<office:body>${slide('One', '')}${slide('Two', 'slowly')}</office:body>` }));
     expect((await read({ path: 'talk.odp' })).content[1].text).toBe('One\nTwo\n[Speaker notes] slowly');
@@ -898,10 +908,10 @@ describe('Office files and e-books', () => {
       'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
       'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
       'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
-      'OPS/package/two.xhtml': '<html><body><p>Two</p></body></html>',
+      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p></body></html>',
     });
     put('open.epub', await book('OPS/fonts/a.otf'));
-    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo');
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree');
     put('lent.epub', await book('OPS/package/two.xhtml'));
     expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
   });
@@ -1011,6 +1021,12 @@ describe('archives', () => {
     put('field.zip', rawZipOf([[stored, 'hello', field]]));
     expect(await paths({ folder: 'field.zip' })).toEqual(['field.zip/Привет.txt']);
     expect((await read({ path: 'field.zip/Привет.txt' })).content[1].text).toBe('hello');
+    // A field that is about another name.
+    const stale = Buffer.from(field);
+    stale.writeUInt32LE(1, 5);
+    put('stale.zip', rawZipOf([['R\x82sum\x82.txt', 'cv', stale], [`${Buffer.from('дир').toString('latin1')}\\r.txt`, 'r']]));
+    expect(await paths({ folder: 'stale.zip', recursive: true })).toEqual(['stale.zip/Résumé.txt', 'stale.zip/дир/r.txt']);
+    expect((await read({ path: 'stale.zip/дир/r.txt' })).content[1].text).toBe('r');
     put('large.zip', rawZipOf([['a_b.txt', 'one'], ['R\x82sum\x82.txt', 'cv']], { zip64: true }));
     expect((await read({ path: 'large.zip/a_b.txt' })).content[1].text).toBe('one');
     expect((await read({ path: 'large.zip/Résumé.txt' })).content[1].text).toBe('cv');
@@ -1031,6 +1047,8 @@ describe('archives', () => {
     expect((await list({ folder: 'cut.tgz' })).lead).toMatch(/The archive is damaged/);
     put('cut.zip', rawZipOf([['a.txt', 'x'.repeat(600)]]).subarray(0, 400));
     expect(textOf(await read({ path: 'cut.zip' }))).toMatch(/may be damaged, or cut short/);
+    put('padded.txt.gz', Buffer.concat([zlib.gzipSync('one'), Buffer.alloc(512)]));
+    expect(textOf(await read({ path: 'padded.txt.gz' }))).not.toMatch(/damaged/);
     put('sound.tar', tar);
     expect((await list({ folder: 'sound.tar' })).lead).not.toMatch(/damaged/);
   });

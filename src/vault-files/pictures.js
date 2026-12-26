@@ -113,6 +113,18 @@ export async function readPicture(source, format, maxImageChars) {
 // Which utif2 reads. Of any other it makes a black page, and doesn't say so.
 const TIFF_PACKINGS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 32767, 32773, 32809, 32946, 34316, 34676, 34713, 34892]);
 
+/** A picture whose dots were not square, as a fax's aren't, in its true shape. */
+async function squared(canvas, across, down) {
+  if (!across || !down) return canvas;
+  // Each is a fraction.
+  const ratio = (across[0] / across[1]) / (down[0] / down[1]);
+  if (!(ratio > 0.2 && ratio < 5) || Math.abs(ratio - 1) < 0.01) return canvas;
+  const { createCanvas } = await canvasPackage();
+  const shaped = createCanvas(Math.round(canvas.width / Math.min(1, ratio)), Math.round(canvas.height * Math.max(1, ratio)));
+  shaped.getContext('2d').drawImage(canvas, 0, 0, shaped.width, shaped.height);
+  return shaped;
+}
+
 /** A picture the right way up, by the number a scanner or camera leaves in it. */
 function turned(canvas, orientation, { createCanvas }) {
   const { width: w, height: h } = canvas;
@@ -150,7 +162,8 @@ export async function openTiff(source, maxImageChars) {
       if (!TIFF_PACKINGS.has(packing)) return { page: number, text: '', image: null, failed: true, problems: [`it is compressed in a way (${packing}) that can't be read here`] };
       UTIF.decodeImage(buffer, page);
       const { width, height } = page;
-      const canvas = turned(await canvasOf({ data: UTIF.toRGBA8(page), width, height }), page.t274?.[0], await canvasPackage());
+      const plain = await canvasOf({ data: UTIF.toRGBA8(page), width, height });
+      const canvas = turned(await squared(plain, page.t282?.[0], page.t283?.[0]), page.t274?.[0], await canvasPackage());
       const image = await encode(await drawn(canvas, Math.min(1, MAX_EDGE / Math.max(width, height))), maxImageChars);
       delete page.data;
       return { page: number, text: '', image, failed: !image };

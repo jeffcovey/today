@@ -7,7 +7,7 @@
 import path from 'path';
 import { unpackSome } from './archive.js';
 import { loadPackage } from './packages.js';
-import { wholeOf } from './text.js';
+import { trimLines, wholeOf } from './text.js';
 
 const LOCKED = { error: 'needs a password, so it can\'t be opened here' };
 const PROTECTED = { error: 'is a copy-protected e-book, so its text can\'t be read here' };
@@ -42,14 +42,15 @@ const unescapeXml = text => text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+)
 /**
  * The text in XML or XHTML, with a line break after some elements and a tab
  * after others.
- * @param {{line: RegExp, tab?: RegExp, only?: RegExp, skip?: RegExp}} names Tested
- *   on element names; `only` keeps text to what is directly in such elements.
+ * @param {{line: RegExp, tab?: RegExp, only?: RegExp, skip?: RegExp, startsLine?: boolean}} names
+ *   Tested on element names; `only` keeps text to what is directly in such
+ *   elements, and with `startsLine` a line breaks before those of `line`, too.
  */
-export function markupText(markup, { line, tab = null, only = null, skip = null }) {
+export function markupText(markup, { line, tab = null, only = null, skip = null, startsLine = false }) {
   let out = '';
   const open = [];
   let skipping = 0;
-  for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<([^>]*)>|([^<]+)/g)) {
+  for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+)/g)) {
     if (comment) continue;
     if (tag !== undefined) {
       const name = /^\/?\s*([^\s/>]+)/.exec(tag)?.[1] ?? '';
@@ -58,6 +59,8 @@ export function markupText(markup, { line, tab = null, only = null, skip = null 
       if (skip?.test(name) && !single) skipping = Math.max(0, skipping + (closes ? -1 : 1));
       if (closes) open.pop();
       else if (!single) open.push(name);
+      // One that comes before the last was closed, as old pages have them.
+      if (startsLine && !closes && !single && !skipping && line.test(name) && out && !out.endsWith('\n')) out += '\n';
       if ((closes || single) && !skipping) {
         if (line.test(name)) out += '\n';
         else if (tab?.test(name)) out += '\t';
@@ -91,7 +94,7 @@ function without(markup, name, instead = () => '') {
   return out + markup.slice(at);
 }
 
-const neat = text => text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+const neat = text => trimLines(text.replace(/\r\n?/g, '\n')).replace(/\n{3,}/g, '\n\n').trim();
 const attribute = (tag, name) => {
   const value = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
   return value ? unescapeXml(value[1] ?? value[2]) : null;
@@ -123,17 +126,19 @@ export async function readWord(source, name, paths) {
   const boxes = [];
   const plain = markup => neat(markupText(markup
     // The last line of a table's cell ends with the cell.
-    .replace(/<\/w:p>\s*<\/w:tc>/g, '</w:tc>')
+    .replace(/<(?:\/w:p|w:p(?:\s[^>]*)?\/)>\s*<\/w:tc>/g, '</w:tc>')
     .replace(/<w:noBreakHyphen\/>/g, '<w:t>-</w:t>')
     .replace(/<w:comment\s[^>]*?w:author="([^"]*)"[^>]*>/g, '$&<w:t>$1: </w:t>'),
-  // What was moved or deleted is still in there.
-  { line: /^w:(p|br|cr|tr)$/, tab: /^w:(tab|tc)$/, only: /:t$/, skip: /^w:(moveFrom|del|tabs)$/ }));
+  { line: /^w:(p|br|cr|tr)$/, tab: /^w:(tab|tc)$/, only: /:t$/, skip: /^w:tabs$/ }));
   const textOf = kind => {
     const texts = wanted.filter(each => new RegExp(`^word/(${kind})\\d*\\.xml$`).test(each)).sort((a, b) => number(a) - number(b)).map(each => {
       // A text box is in there twice, for old versions of Word and new ones, in the middle of what is around it.
-      const once = without(files.get(each)?.toString('utf8') ?? '', 'mc:Fallback');
+      // What was moved or deleted is still in there, too.
+      const once = ['mc:Fallback', 'w:del', 'w:moveFrom'].reduce((markup, name) => without(markup, name), files.get(each)?.toString('utf8') ?? '');
       return plain(without(once, 'w:txbxContent', box => {
-        boxes.push(plain(box));
+        const text = plain(box);
+        // Each kind of page has a header of its own, mostly the same.
+        if (kind === 'document' || !boxes.includes(text)) boxes.push(text);
         return '';
       }));
     });
@@ -171,7 +176,7 @@ export async function readSheets(source) {
   let book;
   try {
     // With its cells that hold no value, as a formula's may be missing.
-    book = XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, sheetStubs: true });
+    book = XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, sheetStubs: true, cellNF: true });
   } catch (error) {
     return /password|encrypt/i.test(error.message) ? LOCKED : null;
   }
@@ -185,7 +190,9 @@ export async function readSheets(source) {
     let first = Infinity;
     for (const [address, cell] of Object.entries(sheet ?? {})) {
       if (address.startsWith('!')) continue;
-      const shown = XLSX.utils.format_cell(cell);
+      // A plain number in full, where a cell on the screen would round it: it may be an account's.
+      const isPlain = cell.t === 'n' && (!cell.z || cell.z === 'General');
+      const shown = isPlain ? String(Number(cell.v.toPrecision(15))) : XLSX.utils.format_cell(cell);
       if (shown !== '') {
         const { r, c } = XLSX.utils.decode_cell(address);
         if (!rows.has(r)) rows.set(r, []);
@@ -249,7 +256,7 @@ function openDocumentText(markup) {
   const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' '));
   let marked = markup.replace(/<text:s(\s[^>]*)?\/>/g, ' ')
     // The last line of a table's cell ends with the cell.
-    .replace(/<\/text:(p|h)>\s*<\/table:table-cell>/g, '</table:table-cell>');
+    .replace(/<(?:\/text:[ph]|text:[ph](?:\s[^>]*)?\/)>\s*<\/table:table-cell>/g, '</table:table-cell>');
   marked = without(marked, 'office:annotation', comment => {
     const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
     const said = inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''));
@@ -274,9 +281,9 @@ export async function readOpenDocument(source, name) {
   return { text, what: 'an OpenDocument file', notes: [ONLY_TEXT] };
 }
 
-const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i };
+const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i, startsLine: true };
 // What a script holds can look like tags.
-const pageText = markup => neat(markupText(without(without(markup, 'script'), 'style'), HTML_TEXT));
+const pageText = markup => neat(markupText(markup.replace(/<!--[^]*?-->/g, '').replace(/<(script|style)(?:\s(?:[^>]*[^>/])?)?>[^]*?<\/\1\s*>/gi, ''), HTML_TEXT));
 
 export async function readEpub(source, name, paths) {
   const files = await unpackSome(source, name, paths.filter(path => path === 'META-INF/container.xml' || /\.(opf|x?html?|xml)$/i.test(path)));

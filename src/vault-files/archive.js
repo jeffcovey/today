@@ -8,6 +8,7 @@
  */
 
 import { isUtf8 } from 'buffer';
+import zlib from 'zlib';
 import { loadPackage } from './packages.js';
 import { bufferSource } from './text.js';
 
@@ -26,7 +27,7 @@ let damaged = false;
 export const wasDamaged = () => damaged;
 export const setDamaged = () => { damaged = true; };
 // Errors with one file, as in "ERROR: CRC Failed : name", not with the rest of the archive.
-const noteDamage = (errors, name = '') => { damaged ||= errors.some(line => /^ERROR: [^/].* : /.test(line) && line.endsWith(name)); };
+const noteDamage = (errors, name = '') => { damaged ||= errors.some(line => /^ERROR: (CRC Failed|Data Error|Unexpected end of data)/.test(line) && line.endsWith(name)); };
 
 async function start(source, name, maxUnpacked = MAX_UNPACKED) {
   const { default: SevenZip } = await loadPackage('7z-wasm');
@@ -72,9 +73,10 @@ async function start(source, name, maxUnpacked = MAX_UNPACKED) {
 const tidy = given => given.split('/').filter(part => part !== '' && part !== '.' && part !== '..').join('/');
 
 /**
- * The names in a zip that 7-Zip doesn't print right, each in its place, and
- * null for the others; null if the list can't be had. Older names are in the
- * letters of the DOS or Unix that made them.
+ * What a zip's own list says of each name, in order: { name } where 7-Zip
+ * doesn't print it right, and { isUnix }, as folders end in "\" elsewhere. Null
+ * if the list can't be had. Older names are in the letters of the DOS or Unix
+ * that made them.
  */
 async function storedNames(source) {
   const from = Math.max(0, source.size - 65557);
@@ -100,21 +102,24 @@ async function storedNames(source) {
     let name = null;
     if (!isUtf8(raw)) {
       // 7-Zip prints bytes that aren't UTF-8 as other letters, unless the real name is there, too.
-      if (!hasField(list.subarray(at + 46 + length, at + 46 + length + extra), 0x7075)) {
+      if (!hasRealName(list.subarray(at + 46 + length, at + 46 + length + extra), raw)) {
         name = (await loadPackage('@e965/xlsx/dist/cpexcel.js', { old: true })).utils.decode(isUnix ? 1252 : 437, raw);
       }
     } else if (/[\0-\x1f\x7f]/.test(raw.toString('latin1'))) {
       // And it prints these as "_".
       name = raw.toString('utf8');
     }
-    names.push(isUnix ? name : name?.replaceAll('\\', '/'));
+    names.push({ name, isUnix });
     at += 46 + length + extra + comment;
   }
   return names;
 }
 
-function hasField(extra, wanted) {
-  for (let at = 0; at + 4 <= extra.length; at += 4 + extra.readUInt16LE(at + 2)) if (extra.readUInt16LE(at) === wanted) return true;
+/** Whether a name in Unicode is stored beside the old one, and belongs to it. */
+function hasRealName(extra, raw) {
+  for (let at = 0; at + 9 <= extra.length; at += 4 + extra.readUInt16LE(at + 2)) {
+    if (extra.readUInt16LE(at) === 0x7075) return extra.readUInt32LE(at + 5) === zlib.crc32(raw);
+  }
   return false;
 }
 
@@ -152,13 +157,20 @@ export async function listArchive(source, name) {
     else if (/^(Symbolic|Hard) Link$/.test(key) && value) entry.isLink = true;
   }
   // Only then: the list of names in a zip can be long.
-  if (type === 'zip' && entries.some(({ given }) => /[^\x20-\x5e\x60-\x7e]/.test(given))) {
+  if (type === 'zip' && entries.some(({ given }) => /[^\x20-\x5b\x5d\x5e\x60-\x7e]/.test(given))) {
     const names = await storedNames(source);
-    if (names?.length === entries.length) entries.forEach((each, i) => { if (names[i]) each.path = tidy(names[i]); });
+    if (names?.length === entries.length) {
+      entries.forEach((each, i) => {
+        const { name, isUnix } = names[i];
+        each.path = tidy(isUnix ? name ?? each.given : (name ?? each.given).replaceAll('\\', '/'));
+      });
+    }
   }
   // Letters that no name has: the bytes behind them can't be told any more.
   for (const each of entries) each.path = each.path.replace(/[\u{30000}-\u{10ffff}]/gu, '\ufffd');
-  return { type, damaged: out.some(line => /^Errors: \d/.test(line)), entries: entries.filter(({ path }) => path !== '') };
+  // At the end, and not in what the archive says of itself.
+  const damaged = out.slice(-4).some(line => /^Errors: \d/.test(line));
+  return { type, damaged, entries: entries.filter(({ path }) => path !== '') };
 }
 
 /**

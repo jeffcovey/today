@@ -15,8 +15,6 @@ const UTF16_RE = /^(fffe|feff)/;
 // PEM and OpenPGP, SSH2, and PuTTY keys.
 const PRIVATE_KEY_RE = /---- ?BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)? ?----|(?:^|\n)PuTTY-User-Key-File-\d/;
 
-export const holdsKey = text => PRIVATE_KEY_RE.test(text);
-
 export function fileSource(fd) {
   const { size } = fs.fstatSync(fd);
   return {
@@ -43,6 +41,14 @@ export function cutToBytes(text, maxBytes) {
   const bytes = Buffer.from(text.slice(0, maxBytes)).subarray(0, maxBytes);
   return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes, { stream: true });
 }
+
+/** Text without the spaces and tabs at the ends of its lines. */
+export const trimLines = text => text.split('\n').map(line => {
+  // Not by a pattern, which takes ages for a very long run of spaces.
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) end--;
+  return line.slice(0, end);
+}).join('\n');
 
 /** A name with the differences left out that a caller can't be expected to send back. */
 export const plainName = name => name.normalize('NFKC').replace(/[\u2018\u2019]/g, '\'').replace(/\s+/g, ' ').trim();
@@ -151,7 +157,7 @@ export function readTextPart(source, { name, what = '', notes = [], isMarkdown =
   };
 
   for (const text of decoded(source, how.encoding)) {
-    if (!keepKeys && holdsKey(tail + text)) return { error: 'holds a private key, so it isn\'t read out here' };
+    if (!keepKeys && PRIVATE_KEY_RE.test(tail + text)) return { error: 'holds a private key, so it isn\'t read out here' };
     tail = (tail + text).slice(-100);
     let at = 0;
     for (let next = text.indexOf('\n'); next !== -1; next = text.indexOf('\n', at)) {
