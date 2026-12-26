@@ -35,13 +35,16 @@ const PDF_RE = /^(?:\xef\xbb\xbf|application\/pdf|\0[^]{127})?\s*%PDF-/;
 // Or a few lines, but text that quotes a PDF does, too, so there the name decides.
 const PDF_LINE_RE = /[\r\n]%PDF-\d\.\d\s*[\r\n]/;
 
-/** What a file is, by its first bytes, whatever its name says but for a doubtful PDF. */
-export function mediaKind(headBytes, name) {
+/**
+ * What a file is, by its first bytes, whatever its name says but for a doubtful
+ * PDF. `names` are its own and that of the link to it, if it has one.
+ */
+export function mediaKind(headBytes, names) {
   const head = headBytes.toString('latin1');
   const picture = PICTURES.find(([, matches]) => matches(head));
   if (picture) return { kind: 'image', format: picture[0] };
   const start = head.slice(0, 1024);
-  return PDF_RE.test(start) || (/\.pdf$/i.test(name) && PDF_LINE_RE.test(start)) ? { kind: 'pdf' } : null;
+  return PDF_RE.test(start) || (names.some(name => /\.pdf$/i.test(name)) && PDF_LINE_RE.test(start)) ? { kind: 'pdf' } : null;
 }
 
 /**

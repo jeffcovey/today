@@ -47,9 +47,8 @@ const problems = new Set();
 for (const method of ['log', 'info', 'warn', 'error']) {
   console[method] = (...args) => {
     const line = args.join(' ').replace(/^Warning: /, '');
-    // Not gaps: mistakes in a font's hinting, a damaged index rebuilt, and a text
-    // box to draw afresh, whose text is read anyway.
-    if (!/^(TT: |Indexing all PDF objects|_getAppearance: )/.test(line)) problems.add(line.slice(0, 200));
+    // Not gaps: mistakes in a font's hinting, and a damaged index rebuilt.
+    if (!/^(TT: |Indexing all PDF objects)/.test(line)) problems.add(line.slice(0, 200));
   };
 }
 
@@ -140,11 +139,10 @@ function annotationText(annotations) {
       if (Array.isArray(value)) value = value.join(', ');
       if (note.password && value) value = '(a password, not read out)';
       if (typeof value === 'string' && value.trim()) lines.push(`[Form field] ${name}: ${value.trim()}`);
-    } else if (note.subtype === 'FileAttachment') {
-      lines.push(`[File attached to the page, which can't be read here] ${note.file?.filename ?? ''}`.trim());
-    } else if (!['Popup', 'Link'].includes(note.subtype) && note.contentsObj?.str?.trim()) {
-      lines.push(`[Note on the page] ${note.contentsObj.str.trim()}`);
+      continue;
     }
+    if (note.subtype === 'FileAttachment') lines.push(`[File attached to the page, which can't be read here] ${note.file?.filename ?? ''}`.trim());
+    if (!['Popup', 'Link'].includes(note.subtype) && note.contentsObj?.str?.trim()) lines.push(`[Note on the page] ${note.contentsObj.str.trim()}`);
   }
   return lines.join('\n');
 }

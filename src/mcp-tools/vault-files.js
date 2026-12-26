@@ -306,7 +306,7 @@ async function readVaultFile(args = {}, ctx = {}) {
     const isUtf16 = UTF16_RE.test(head.toString('hex', 0, 2));
     const isBinary = !isUtf16 && hasManyControls(head);
     // A note may start with the very bytes it is about, or have control characters that came along with a copied text.
-    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head, file.abs);
+    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head, [file.rel, file.abs]);
     if (!media && isBinary && !isMarkdown) return unreadable(file.rel, size);
     const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
     if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);
@@ -400,7 +400,7 @@ async function withStats(entries) {
 async function listVaultFiles(args = {}, ctx = {}) {
   // Not trimmed for the lookup, since a name can start or end with a space.
   const given = String(args.folder ?? '').replace(/\/+\s*$/, '');
-  const isTop = ['', '.'].includes(given.trim()) || (given === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx)) && !fs.existsSync(path.join(vaultOf(ctx), given)));
+  const isTop = ['', '.'].includes(given.trim()) || (given.trim() === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx)) && !fs.existsSync(path.join(vaultOf(ctx), given.trim())));
   const folder = isTop
     ? { ok: true, rel: '', abs: fs.realpathSync(vaultOf(ctx)), exists: true }
     : locateForRead(given, ctx, { folder: true });
