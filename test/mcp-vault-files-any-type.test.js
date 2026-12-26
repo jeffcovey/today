@@ -33,7 +33,7 @@ const put = (rel, data) => {
   fs.writeFileSync(path.join(vault, rel), data);
 };
 
-/** A PDF with one page per item: { text, picture, badPicture, field }. */
+/** A PDF with one page per item: { text, picture, badPicture, field, notes }. */
 function pdfOf(pages, { trailer = '', tall = false } = {}) {
   const objects = ['', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
   const add = body => objects.push(body);
@@ -41,13 +41,14 @@ function pdfOf(pages, { trailer = '', tall = false } = {}) {
   const kids = [];
   const fields = [];
   const height = tall ? 14000 : 792;
-  for (const { text = '', picture = false, badPicture = false, field = null } of pages) {
+  for (const { text = '', picture = false, badPicture = false, field = null, notes = [] } of pages) {
     const image = badPicture ? add(stream('/Type /XObject /Subtype /Image /Width 9 /Height 9 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode', 'not a jpeg')) : add(stream('/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8', 'abcdefghijkl'));
     const lines = text.split('\n').map((line, i) => `BT /F1 8 Tf 72 ${height - 62 - 9 * i} Td (${line}) Tj ET`).join('\n');
     const content = add(stream('', `${lines}\n${picture || badPicture ? 'q 400 0 0 400 72 72 cm /Im1 Do Q' : ''}`));
     const annots = field ? add(`<< /Type /Annot /Subtype /Widget /FT /Tx /T (${field[0]}) /V (${field[1]}) /Rect [72 600 300 620] >>`) : null;
     if (annots) fields.push(annots);
-    kids.push(add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 ${height}] /Contents ${content} 0 R ${annots ? `/Annots [${annots} 0 R]` : ''} `
+    const annotations = [...(annots ? [annots] : []), ...notes.map(note => add(`<< /Type /Annot ${note} /Rect [72 640 90 660] >>`))];
+    kids.push(add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 ${height}] /Contents ${content} 0 R /Annots [${annotations.map(n => `${n} 0 R`).join(' ')}] `
       + `/Resources << /Font << /F1 3 0 R >> /XObject << /Im1 ${image} 0 R >> >> >>`));
   }
   const refs = numbers => numbers.map(n => `${n} 0 R`).join(' ');
@@ -309,7 +310,9 @@ describe('PDFs', () => {
     put('two.zip', Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(26), Buffer.from('a.pdf'), pdf, Buffer.alloc(500)]));
     put('two.a', Buffer.concat([Buffer.from(`!<arch>\n${'a.pdf/'.padEnd(58)}\`\n`), pdf, Buffer.alloc(500)]));
     put('two.rar', Buffer.concat([Buffer.from('Rar!\x1a\x07\0'), Buffer.alloc(45), Buffer.from('a.pdf'), pdf, Buffer.alloc(500)]));
-    for (const name of ['two.tar', 'two.zip', 'two.a', 'two.rar']) expect(textOf(await read({ path: name }))).toMatch(/can't be read here/);
+    put('v7.tar', Buffer.concat([Buffer.from('a.pdf'), Buffer.alloc(507), pdf, Buffer.alloc(500)]));
+    put('two.cpio', Buffer.concat([Buffer.from([0xc7, 0x71]), Buffer.alloc(24), Buffer.from('a.pdf\0'), pdf, Buffer.alloc(500)]));
+    for (const name of ['two.tar', 'two.zip', 'two.a', 'two.rar', 'v7.tar', 'two.cpio']) expect(textOf(await read({ path: name }))).toMatch(/can't be read here/);
   });
 
   test('a page without text comes as a picture', async () => {
@@ -339,6 +342,13 @@ describe('PDFs', () => {
   test('what was typed into a form is there', async () => {
     put('form.pdf', pdfOf([{ text: LETTER, field: ['Full name', 'Sam Sample'] }]));
     expect(textOf(await read({ path: 'form.pdf' }))).toContain('[Form field] Full name: Sam Sample');
+  });
+
+  test('what a page hides from its reader isn\'t given as part of it', async () => {
+    put('sly.pdf', pdfOf([{ text: LETTER, notes: ['/Subtype /Text /F 2 /Contents (hidden words)', '/Subtype /Link /Contents (link words)', '/Subtype /Text /Contents (plain words)'] }]));
+    const text = textOf(await read({ path: 'sly.pdf' }));
+    expect(text).toContain('[Note on the page] plain words');
+    expect(text).not.toMatch(/hidden words|link words/);
   });
 
   test('a long one comes in parts, by text and by pictures', async () => {
@@ -451,49 +461,22 @@ describe('pictures', () => {
     expect(await sizeOf(photo.content[1])).toEqual([2000, 1500]);
   });
 
-  test.each([
-    ['white', ['white'], 'black'],
-    ['black', ['black'], 'white'],
-    ['white and black', ['white', 'black'], 'gray'],
-  ])('that are see-through get a background that shows them: %s', async (_what, colors, background) => {
+  test('that are see-through come on white and on black, so nothing is lost', async () => {
     const canvas = createCanvas(60, 20);
     const context = canvas.getContext('2d');
-    colors.forEach((color, i) => {
+    for (const [color, x] of [['white', 0], ['black', 20]]) {
       context.fillStyle = color;
-      context.fillRect(20 * i + 5, 5, 10, 10);
-    });
+      context.fillRect(x, 0, 20, 20);
+    }
     put('logo.png', canvas.toBuffer('image/png'));
     const result = await read({ path: 'logo.png' });
-    if (background === 'white') expect(result.content[0].text).not.toMatch(/see-through/);
-    else expect(result.content[0].text).toMatch(new RegExp(`shown on ${background}, which isn't part of it\\.$`));
-    const shown = createCanvas(60, 20).getContext('2d');
-    shown.drawImage(await loadImage(Buffer.from(result.content[1].data, 'base64')), 0, 0);
-    const lightAt = x => shown.getImageData(x, 10, 1, 1).data[1];
-    colors.forEach((_color, i) => expect(Math.abs(lightAt(20 * i + 10) - lightAt(20 * i + 1))).toBeGreaterThan(45));
-  });
-
-  test('that are see-through stay on white when that hides nothing, and say when something is hidden', async () => {
-    const chart = (...colors) => {
-      const canvas = createCanvas(400, 200);
-      const context = canvas.getContext('2d');
-      colors.forEach((color, i) => {
-        context.fillStyle = color;
-        context.fillRect(90 * i + 10, 20, 60, 100);
-      });
-      for (const [color, y] of [['#222222', 140], ['#666666', 160]]) {
-        context.fillStyle = color;
-        context.fillRect(10, y, 100, 5);
-      }
-      return canvas.toBuffer('image/png');
-    };
-    put('chart.png', chart('#ffd0d0', '#d0ffd0', '#d0d0ff', '#ffe8b0'));
-    const { content } = await read({ path: 'chart.png' });
-    expect(content[0].text).toBe('chart.png, a PNG picture of 400 × 200 pixels.');
-    const shown = createCanvas(400, 200).getContext('2d');
-    shown.drawImage(await loadImage(Buffer.from(content[1].data, 'base64')), 0, 0);
-    expect([...shown.getImageData(1, 1, 1, 1).data]).toEqual([255, 255, 255, 255]);
-    put('all.png', chart('white', 'black', '#777777'));
-    expect((await read({ path: 'all.png' })).content[0].text).toMatch(/see-through and shown on .*parts of about that color can't be seen/);
+    expect(result.content[0].text).toBe('logo.png, a PNG picture of 60 × 20 pixels. It is see-through, so it is shown twice: on white, then on black.');
+    const light = await Promise.all(picturesOf(result).map(async ({ data }) => {
+      const shown = createCanvas(60, 20).getContext('2d');
+      shown.drawImage(await loadImage(Buffer.from(data, 'base64')), 0, 0);
+      return [10, 30, 50].map(x => shown.getImageData(x, 10, 1, 1).data[0]);
+    }));
+    expect(light).toEqual([[255, 0, 255], [255, 0, 0]]);
   });
 
   test('that move say that they do', async () => {
@@ -510,6 +493,10 @@ describe('pictures', () => {
     put('odd.txt', picture(10, 10, 'image/png'));
     put('odd.md', picture(10, 10, 'image/png'));
     expect(picturesOf(await read({ path: 'odd.md' }))).toHaveLength(1);
+    const jpeg = picture(10, 10, 'image/jpeg');
+    const comment = Buffer.from('\n%PDF-1.4\n');
+    put('comment.jpg', Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, 0xfe, 0, comment.length + 2]), comment, jpeg.subarray(2)]));
+    expect(picturesOf(await read({ path: 'comment.jpg' }))).toHaveLength(1);
     put('fake.png', 'just words');
     expect(picturesOf(await read({ path: 'odd.txt' }))).toHaveLength(1);
     expect(textOf(await read({ path: 'fake.png' }))).toContain('just words');

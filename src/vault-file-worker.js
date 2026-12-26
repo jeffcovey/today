@@ -12,13 +12,12 @@
  *   PDF:     { pages }, then for each page { reading }, its number, and
  *            { part: { page, text, cut, failed, problems, image } }, then
  *            { reading: null } and { attachments, done }
- *   picture: { width, height, animated, background, image, done }
+ *   picture: { width, height, animated, images, done }
  *   either:  { error, done }, a sentence without a subject ("needs a password")
  *
- * where `image` is { data, mimeType, width, height }, data in base64; `cut` is
- * how much of the page's text is given when that isn't all of it; and
- * `background` is { color, hides } for a see-through picture: what was put
- * behind it, and whether that hides some of it.
+ * where each image is { data, mimeType, width, height }, data in base64; `cut`
+ * is how much of the page's text is given when that isn't all. A see-through
+ * picture has two `images`, on white and on black.
  */
 
 import fs from 'fs';
@@ -35,6 +34,9 @@ const JPEG_QUALITIES = [80, 65, 50];
 // number as text, so it is shown as a picture as well.
 const LITTLE_TEXT = 200;
 const ALMOST_NO_TEXT = 20;
+// A PDF annotation's flags, by the PDF standard.
+const HIDDEN = 2;
+const NO_VIEW = 32;
 
 const options = JSON.parse(process.argv[2]);
 const startedAt = Date.now();
@@ -80,42 +82,11 @@ function drawn(source, scale, background = 'white') {
   return canvas;
 }
 
-// Each with the contrast below which something on it counts as lost. Pictures
-// are made for white more than for the others, pale colors and all.
-const BACKGROUNDS = [['white', 1.07], ['black', 1.5], ['#777777', 1.5]];
-const LOST_SHARE = 0.005;
-
-const luminance = (r, g, b) => {
-  const [lr, lg, lb] = [r, g, b].map(v => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
-};
-const LEVELS = [1, 0, luminance(119, 119, 119)];
-
-/**
- * For a see-through picture, white if that hides next to nothing, or else the
- * background that hides least; null for any other picture.
- */
-function backgroundFor(image) {
+function isSeeThrough(image) {
   const small = drawn(image, Math.min(1, 400 / Math.max(image.width, image.height)), null);
   const { data } = small.getContext('2d').getImageData(0, 0, small.width, small.height);
-  const lost = BACKGROUNDS.map(() => 0);
-  let seen = 0;
-  let seeThrough = false;
-  for (let i = 0; i < data.length; i += 4) {
-    const alpha = data[i + 3];
-    if (alpha < 250) seeThrough = true;
-    if (alpha === 0) continue;
-    seen += alpha;
-    const own = luminance(data[i], data[i + 1], data[i + 2]);
-    BACKGROUNDS.forEach(([, least], n) => {
-      const contrast = (Math.max(own, LEVELS[n]) + 0.05) / (Math.min(own, LEVELS[n]) + 0.05);
-      if (contrast < least) lost[n] += alpha;
-    });
-  }
-  if (!seeThrough) return null;
-  const shares = lost.map(amount => (amount / (seen || 1) < LOST_SHARE ? 0 : amount));
-  const best = shares.indexOf(Math.min(...shares));
-  return { color: BACKGROUNDS[best][0], hides: shares[best] > 0 };
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return true;
+  return false;
 }
 
 function isAnimated(data) {
@@ -143,15 +114,20 @@ async function readPicture(data) {
   const { width, height } = image;
   if (!width || !height) return { error: 'can\'t be opened as a picture; it may be damaged' };
   const isJpeg = data[0] === 0xff && data[1] === 0xd8;
-  const background = isJpeg ? null : backgroundFor(image);
-  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), background?.color);
-  return { width, height, animated: isAnimated(data), background, image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
+  // Whatever one background hides shows on the other.
+  const backgrounds = !isJpeg && isSeeThrough(image) ? ['white', 'black'] : ['white'];
+  const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+  const maxChars = Math.floor(options.maxImageChars / backgrounds.length);
+  const images = backgrounds.map(color => encode(drawn(image, scale, color), maxChars, { lossless: !isJpeg }));
+  return { width, height, animated: isAnimated(data), images };
 }
 
 /** What was typed into a page's form and written on it as notes, which its text leaves out. */
 function annotationText(annotations) {
   const lines = [];
   for (const note of annotations) {
+    // Not what a reader of the page wouldn't see.
+    if (note.annotationFlags & (HIDDEN | NO_VIEW)) continue;
     if (note.subtype === 'Widget') {
       const name = note.alternativeText || note.fieldName || 'field';
       let value = note.fieldValue;
@@ -162,7 +138,7 @@ function annotationText(annotations) {
       }
       if (Array.isArray(value)) value = value.join(', ');
       if (typeof value === 'string' && value.trim()) lines.push(`[Form field] ${name}: ${value.trim()}`);
-    } else if (note.subtype !== 'Popup' && note.contentsObj?.str?.trim()) {
+    } else if (!['Popup', 'Link'].includes(note.subtype) && note.contentsObj?.str?.trim()) {
       lines.push(`[Note on the page] ${note.contentsObj.str.trim()}`);
     }
   }
@@ -176,7 +152,7 @@ async function readPdf(data) {
   } catch {
     return { error: 'can\'t be read until Today\'s packages are installed (npm install)' };
   }
-  const { getDocument, OPS } = reader;
+  const { getDocument } = reader;
   const assets = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
   let pdf;
   try {
@@ -207,7 +183,7 @@ async function readPdf(data) {
     await send({ reading: number });
     let part;
     try {
-      part = await readPage(pdf, number, OPS);
+      part = await readPage(pdf, number, reader);
     } catch {
       part = { page: number, text: '', failed: true };
     }
@@ -227,7 +203,7 @@ async function readPdf(data) {
   return { attachments };
 }
 
-async function readPage(pdf, number, OPS) {
+async function readPage(pdf, number, { OPS }) {
   const page = await pdf.getPage(number);
   const { items } = await page.getTextContent();
   const plain = items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : '')).join('').replace(/[ \t]+$/gm, '').trim();

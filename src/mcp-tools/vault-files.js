@@ -303,7 +303,7 @@ async function readVaultFile(args = {}, ctx = {}) {
     const isUtf16 = UTF16_RE.test(head.toString('hex', 0, 2));
     const isBinary = !isUtf16 && hasManyControls(head);
     // A note may start with the very bytes it is about, or have control characters that came along with a copied text.
-    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head, isBinary);
+    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head);
     if (!media && isBinary && !isMarkdown) return unreadable(file.rel, size);
     const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
     if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);

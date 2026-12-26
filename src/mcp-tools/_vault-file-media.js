@@ -29,19 +29,18 @@ const PICTURES = [
   ['BMP', head => head.startsWith('BM') && head.slice(6, 10) === '\0\0\0\0'],
 ];
 
-// Some PDFs have something else first. Text about PDFs may name the marker too,
-// but hardly at the start or on a line of its own.
-const PDF_RE = /^(?:\xef\xbb\xbf)?\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
+// Some PDFs have something else first: a byte order mark, a content type, the
+// 128 bytes an old Mac put there, or a few lines. Text about PDFs may name the
+// marker too, and archives and other files may hold a PDF, but hardly there.
+const PDF_RE = /^(?:\xef\xbb\xbf|application\/pdf|[^]{128})?\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
 
-/** What a file is, by its first bytes, whatever its name says; isBinary if they can't be text. */
-export function mediaKind(headBytes, isBinary = false) {
+/** What a file is, by its first bytes, whatever its name says. */
+export function mediaKind(headBytes) {
   const head = headBytes.toString('latin1');
-  const start = head.slice(0, 1024);
-  // Archives can hold a PDF as it is, and are not that PDF: zip, RAR, ar, cpio and tar.
-  const isArchive = /^(PK|Rar!|!<arch>|0707)/.test(head) || head.slice(257, 262) === 'ustar';
-  if (!isArchive && (PDF_RE.test(start) || (isBinary && start.includes('%PDF-')))) return { kind: 'pdf' };
   const picture = PICTURES.find(([, matches]) => matches(head));
-  return picture ? { kind: 'image', format: picture[0] } : null;
+  if (picture) return { kind: 'image', format: picture[0] };
+  // An ar archive has a line of its own before each file in it.
+  return PDF_RE.test(head.slice(0, 1024)) && !head.startsWith('!<arch>') ? { kind: 'pdf' } : null;
 }
 
 /**
@@ -95,16 +94,14 @@ const imageBlock = image => ({ type: 'image', data: image.data, mimeType: image.
 
 export async function readPicture(rel, format, fd, run = readMedia) {
   const picture = await run(fd, { kind: 'image', maxImageChars: MAX_IMAGE_CHARS });
-  if (picture.error || !picture.image) return errorResult(`${rel} ${picture.error || 'can\'t be made small enough to show'}`);
-  const { width, height, animated, background, image } = picture;
+  if (picture.error || !picture.images.every(Boolean)) return errorResult(`${rel} ${picture.error || 'can\'t be made small enough to show'}`);
+  const { width, height, animated, images } = picture;
+  const [image] = images;
   const notes = [`${rel}, a ${format} picture of ${width} × ${height} pixels.`];
   if (image.width !== width) notes.push(`It is shown at ${image.width} × ${image.height}, so fine detail may be lost.`);
   if (animated) notes.push('It is animated; only one frame is shown.');
-  if (background && (background.color !== 'white' || background.hides)) {
-    const color = background.color.startsWith('#') ? 'gray' : background.color;
-    notes.push(`It is see-through and shown on ${color}, which isn't part of it${background.hides ? '; parts of about that color can\'t be seen' : ''}.`);
-  }
-  return { content: [{ type: 'text', text: notes.join(' ') }, imageBlock(image)] };
+  if (images.length > 1) notes.push('It is see-through, so it is shown twice: on white, then on black.');
+  return { content: [{ type: 'text', text: notes.join(' ') }, ...images.map(imageBlock)] };
 }
 
 const listOf = numbers => (numbers.length === 1 ? `Page ${numbers[0]}` : `Pages ${numbers.join(', ')}`);
