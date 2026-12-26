@@ -8,7 +8,7 @@ import os from 'os';
 import path from 'path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { tools, READ_MAX_BYTES } from '../src/mcp-tools/vault-files.js';
-import { readMedia, readPdf, MAX_IMAGE_CHARS } from '../src/mcp-tools/_vault-file-media.js';
+import { readMedia, readPdf, readPicture, MAX_IMAGE_CHARS } from '../src/mcp-tools/_vault-file-media.js';
 import { clearConfigCache } from '../src/config.js';
 
 const byName = Object.fromEntries(tools.map(t => [t.name, t]));
@@ -176,6 +176,8 @@ describe('text files', () => {
   test('text about PDFs is text', async () => {
     const note = '# PDF notes\n\nA PDF file starts with `%PDF-1.7`.\n';
     put('pdf.txt', note);
+    put('quote.txt', `A small PDF:\n\n%PDF-1.4\n1 0 obj\n${note}`);
+    expect((await read({ path: 'quote.txt' })).content[1].text).toContain('1 0 obj');
     put('pdf.md', `%PDF-1.7 ${note}`);
     expect((await read({ path: 'pdf.txt' })).content[1].text).toBe(note);
     expect((await read({ path: 'pdf.md' })).content[1].text).toBe(`%PDF-1.7 ${note}`);
@@ -259,9 +261,9 @@ describe('names a caller sends back a little differently', () => {
 
   test('can hold anything, as the listing gives them', async () => {
     const long = `${'folder-with-a-long-name/'.repeat(25)}x.txt`;
-    for (const name of ['a\\b.txt', 'Icon\r', ' x\ny.txt ', long]) put(name, name);
+    for (const name of ['a\\b.txt', 'Icon\r', ' x\ny.txt ', 'y.txt', ' y.txt', long]) put(name, name);
     const listed = await paths({ recursive: true });
-    expect(listed).toHaveLength(4);
+    expect(listed).toHaveLength(6);
     for (const name of listed) expect((await read({ path: name })).content[1].text).toBe(name);
   });
 
@@ -293,8 +295,9 @@ describe('PDFs', () => {
     const pdf = pdfOf([{ text: LETTER }]);
     put('bom.pdf', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), pdf]));
     put('junk.pdf', Buffer.concat([Buffer.from('application/pdf'), pdf, Buffer.alloc(500)]));
+    put('lines.pdf', Buffer.concat([Buffer.from('Sent by post\n'), Buffer.from([0xe9, 0x0a]), pdf]));
     put('header.pdf', Buffer.concat([Buffer.alloc(128), pdf]));
-    for (const name of ['bom.pdf', 'junk.pdf', 'header.pdf']) {
+    for (const name of ['bom.pdf', 'junk.pdf', 'header.pdf', 'lines.pdf']) {
       const result = await read({ path: name });
       expect(result.content[0].text).toMatch(/a PDF: pages 1 to 1 of 1/);
       expect(textOf(result)).toContain('--- Page 1 ---\nDear reader');
@@ -312,7 +315,8 @@ describe('PDFs', () => {
     put('two.rar', Buffer.concat([Buffer.from('Rar!\x1a\x07\0'), Buffer.alloc(45), Buffer.from('a.pdf'), pdf, Buffer.alloc(500)]));
     put('v7.tar', Buffer.concat([Buffer.from('a.pdf'), Buffer.alloc(507), pdf, Buffer.alloc(500)]));
     put('two.cpio', Buffer.concat([Buffer.from([0xc7, 0x71]), Buffer.alloc(24), Buffer.from('a.pdf\0'), pdf, Buffer.alloc(500)]));
-    for (const name of ['two.tar', 'two.zip', 'two.a', 'two.rar', 'v7.tar', 'two.cpio']) expect(textOf(await read({ path: name }))).toMatch(/can't be read here/);
+    put('long.zip', Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(26), Buffer.from('a'.repeat(98)), pdf, Buffer.alloc(500)]));
+    for (const name of ['two.tar', 'two.zip', 'long.zip', 'two.a', 'two.rar', 'v7.tar', 'two.cpio']) expect(textOf(await read({ path: name }))).toMatch(/can't be read here/);
   });
 
   test('a page without text comes as a picture', async () => {
@@ -477,6 +481,11 @@ describe('pictures', () => {
       return [10, 30, 50].map(x => shown.getImageData(x, 10, 1, 1).data[0]);
     }));
     expect(light).toEqual([[255, 0, 255], [255, 0, 0]]);
+  });
+
+  test('that are see-through say how small the smaller of the two is', async () => {
+    const run = async () => ({ width: 1600, height: 1600, images: [1600, 784].map(size => ({ data: '', mimeType: 'image/png', width: size, height: size })) });
+    expect((await readPicture('art.png', 'PNG', 0, run)).content[0].text).toMatch(/as little as 784 × 784/);
   });
 
   test('that move say that they do', async () => {

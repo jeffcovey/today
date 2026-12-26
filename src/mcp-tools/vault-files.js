@@ -27,7 +27,7 @@ import { withFileLocks } from '../file-lock.js';
 import { addedRisk } from '../vault-text-risks.js';
 import { cutToBytes } from '../cut-text.js';
 import { clampInt, formatInstant } from './_shared.js';
-import { mediaKind, readPdf, readPicture } from './_vault-file-media.js';
+import { mediaKind, readPdf, readPicture, startsAsUtf8 } from './_vault-file-media.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const READ_MAX_BYTES = 100 * 1024;
@@ -174,6 +174,9 @@ function locateForWrite(args, ctx) {
  */
 function locateForRead(given, ctx, { folder = false } = {}) {
   const options = { vaultPath: vaultOf(ctx), projectRoot: ctx.projectRoot, anyType: true, folder };
+  // As it is first, since a name can start or end with a space.
+  const exact = resolveVaultFile(given, { ...options, exactName: true });
+  if (exact.ok && exact.exists) return exact;
   const file = resolveVaultFile(given, options);
   if (!file.ok || file.exists) return file;
   let found = '';
@@ -214,9 +217,6 @@ function hasManyControls(bytes) {
   for (const byte of bytes) if (byte < 32 && (byte < 7 || byte > 13) && byte !== 27) count++;
   return count > Math.max(2, bytes.length / 100);
 }
-
-// The last character may be cut off, where the start of a file ends.
-const startsAsUtf8 = head => [0, 1, 2, 3].some(cut => isUtf8(head.subarray(0, head.length - cut)));
 
 /**
  * A text file's text. `note` says what may be wrong with it, as old files may

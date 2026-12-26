@@ -4,6 +4,7 @@
  * a picture of the page where there is no text to speak of (a scan).
  */
 
+import { isUtf8 } from 'buffer';
 import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -29,19 +30,25 @@ const PICTURES = [
   ['BMP', head => head.startsWith('BM') && head.slice(6, 10) === '\0\0\0\0'],
 ];
 
-// Some PDFs have something else first: a byte order mark, a content type, the
-// 128 bytes an old Mac put there, or a few lines. Text about PDFs may name the
-// marker too, and archives and other files may hold a PDF, but hardly there.
-const PDF_RE = /^(?:\xef\xbb\xbf|application\/pdf|[^]{128})?\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
+// Some PDFs have something else first: a byte order mark, a content type, or
+// the 128 bytes an old Mac put there, of which the first is zero.
+const PDF_RE = /^(?:\xef\xbb\xbf|application\/pdf|\0[^]{127})?\s*%PDF-/;
+// Or a few lines, as text that quotes a PDF does, too.
+const PDF_LINE_RE = /[\r\n]%PDF-\d\.\d\s*[\r\n]/;
 
 /** What a file is, by its first bytes, whatever its name says. */
 export function mediaKind(headBytes) {
   const head = headBytes.toString('latin1');
   const picture = PICTURES.find(([, matches]) => matches(head));
   if (picture) return { kind: 'image', format: picture[0] };
+  const start = head.slice(0, 1024);
   // An ar archive has a line of its own before each file in it.
-  return PDF_RE.test(head.slice(0, 1024)) && !head.startsWith('!<arch>') ? { kind: 'pdf' } : null;
+  const afterLines = PDF_LINE_RE.test(start) && !startsAsUtf8(headBytes) && !head.startsWith('!<arch>');
+  return PDF_RE.test(start) || afterLines ? { kind: 'pdf' } : null;
 }
+
+/** Whether a file's first bytes are UTF-8, but for a last character that is cut off. */
+export const startsAsUtf8 = head => [0, 1, 2, 3].some(cut => isUtf8(head.subarray(0, Math.max(0, head.length - cut))));
 
 /**
  * Read an open file in a child process.
@@ -96,9 +103,9 @@ export async function readPicture(rel, format, fd, run = readMedia) {
   const picture = await run(fd, { kind: 'image', maxImageChars: MAX_IMAGE_CHARS });
   if (picture.error || !picture.images.every(Boolean)) return errorResult(`${rel} ${picture.error || 'can\'t be made small enough to show'}`);
   const { width, height, animated, images } = picture;
-  const [image] = images;
+  const image = images.reduce((a, b) => (b.width < a.width ? b : a));
   const notes = [`${rel}, a ${format} picture of ${width} × ${height} pixels.`];
-  if (image.width !== width) notes.push(`It is shown at ${image.width} × ${image.height}, so fine detail may be lost.`);
+  if (image.width !== width) notes.push(`It is shown at ${images.length > 1 ? 'as little as ' : ''}${image.width} × ${image.height}, so fine detail may be lost.`);
   if (animated) notes.push('It is animated; only one frame is shown.');
   if (images.length > 1) notes.push('It is see-through, so it is shown twice: on white, then on black.');
   return { content: [{ type: 'text', text: notes.join(' ') }, ...images.map(imageBlock)] };
@@ -130,7 +137,7 @@ export async function readPdf(rel, args, fd, maxTextBytes, run = readMedia) {
   if (pdf.error && !pdf.reading) notes.push('The reader stopped before it could look for files attached inside the PDF.');
   const pictured = pagesWhere(part => part.image);
   if (pictured.length > 0 && !asImages) notes.push(`${listOf(pictured)}: little or no text in the file, as in a scan, so shown as a picture.`);
-  if (pictured.length < parts.length) {
+  if (pictured.length < parts.length && !asImages) {
     notes.push('The rest is the text alone: pictures, handwriting and layout are left out, and a table\'s cells may be out of order. Pass as_images true to see the pages.');
   }
   const failed = pagesWhere(part => part.failed);
