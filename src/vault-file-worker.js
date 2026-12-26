@@ -12,12 +12,12 @@
  *   PDF:     { pages }, then for each page { reading }, its number, and
  *            { part: { page, text, cut, failed, problems, image } }, then
  *            { reading: null } and { attachments, done }
- *   picture: { width, height, animated, gray, image, done }
+ *   picture: { width, height, animated, background, image, done }
  *   either:  { error, done }, a sentence without a subject ("needs a password")
  *
  * where `image` is { data, mimeType, width, height }, data in base64; `cut` is
- * how much of the page's text is given when that isn't all of it; and `gray`
- * says that a gray background was put behind a light, see-through picture.
+ * how much of the page's text is given when that isn't all of it; and
+ * `background` is the color put behind a see-through picture.
  */
 
 import fs from 'fs';
@@ -79,20 +79,22 @@ function drawn(source, scale, background = 'white') {
   return canvas;
 }
 
-/** Whether a picture is see-through, with light parts that white would hide. */
-function needsGray(image) {
-  const small = drawn(image, Math.min(1, 100 / Math.max(image.width, image.height)), null);
+const BACKGROUNDS = [['white', '#ffffff', 255], ['black', '#000000', 0], ['gray', '#777777', 119]];
+
+/** For a see-through picture, the background on which the least of it is lost; otherwise null. */
+function backgroundFor(image) {
+  const small = drawn(image, Math.min(1, 200 / Math.max(image.width, image.height)), null);
   const { data } = small.getContext('2d').getImageData(0, 0, small.width, small.height);
+  const lost = BACKGROUNDS.map(() => 0);
   let seeThrough = false;
-  let weight = 0;
-  let light = 0;
   for (let i = 0; i < data.length; i += 4) {
     const alpha = data[i + 3];
     if (alpha < 250) seeThrough = true;
-    weight += alpha;
-    light += alpha * (data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11);
+    const light = data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11;
+    BACKGROUNDS.forEach(([, , level], n) => { if (Math.abs(light - level) < 45) lost[n] += alpha; });
   }
-  return seeThrough && weight > 0 && light / weight > 200;
+  // The first of equals, so white unless another is better.
+  return seeThrough ? BACKGROUNDS[lost.indexOf(Math.min(...lost))] : null;
 }
 
 function isAnimated(data) {
@@ -120,10 +122,9 @@ async function readPicture(data) {
   const { width, height } = image;
   if (!width || !height) return { error: 'can\'t be opened as a picture; it may be damaged' };
   const isJpeg = data[0] === 0xff && data[1] === 0xd8;
-  const gray = !isJpeg && needsGray(image);
-  // White and black both stand out against this one.
-  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), gray ? '#777777' : 'white');
-  return { width, height, animated: isAnimated(data), gray, image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
+  const [background, color] = (!isJpeg && backgroundFor(image)) || [null, 'white'];
+  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), color);
+  return { width, height, animated: isAnimated(data), background, image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
 }
 
 /** What was typed into a page's form and written on it as notes, which its text leaves out. */
@@ -217,7 +218,7 @@ async function readPage(pdf, number, OPS) {
   const part = { page: number, text: cutToBytes(text.slice(skip), options.maxTextBytes) };
   if (skip + part.text.length < text.length) part.cut = part.text.length;
   if (options.asImages || letters < ALMOST_NO_TEXT || (letters < LITTLE_TEXT && await hasPicture(page, OPS))) {
-    part.image = await renderPage(pdf, page);
+    part.image = await renderPage(pdf, page).catch(() => null);
     part.failed = !part.image;
   }
   page.cleanup();

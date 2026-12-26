@@ -268,11 +268,12 @@ const sizeText = bytes => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `
 
 /** Today's own settings hold the profile, which [mcp] profile_fields can keep from callers. */
 function isWithheldConfig(abs) {
-  if (!Array.isArray(getConfig('mcp')?.profile_fields)) return false;
   // Not by name, as some disks take TODAY.toml and today.toml for one file.
   const config = fs.statSync(getConfigPath(), { throwIfNoEntry: false });
   const file = fs.statSync(abs);
-  return config !== undefined && config.dev === file.dev && config.ino === file.ino;
+  if (config === undefined || config.dev !== file.dev || config.ino !== file.ino) return false;
+  // By its text too: a mistake elsewhere in the file can keep the setting from being read.
+  return Array.isArray(getConfig('mcp')?.profile_fields) || /^[^#\n]*\bprofile_fields\b/m.test(fs.readFileSync(abs, 'utf8'));
 }
 
 async function readVaultFile(args = {}, ctx = {}) {
@@ -289,9 +290,9 @@ async function readVaultFile(args = {}, ctx = {}) {
     const isMarkdown = file.abs.endsWith('.md');
     const isUtf16 = UTF16_RE.test(head.toString('hex', 0, 2));
     const isBinary = !isUtf16 && hasManyControls(head);
-    // A note may start with the very bytes it is about.
+    // A note may start with the very bytes it is about, or have control characters that came along with a copied text.
     const media = isMarkdown && !isBinary ? null : mediaKind(head, isBinary);
-    if (!media && isBinary) return unreadable(file.rel, size);
+    if (!media && isBinary && !isMarkdown) return unreadable(file.rel, size);
     const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
     if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);
     if (media?.kind === 'pdf') return await readPdf(file.rel, args, handle.fd, READ_MAX_BYTES);
@@ -305,7 +306,7 @@ async function readVaultFile(args = {}, ctx = {}) {
       filled += bytesRead;
     }
     const bytes = buffer.subarray(0, filled);
-    if (!isUtf16 && hasManyControls(bytes)) return unreadable(file.rel, size);
+    if (!isUtf16 && hasManyControls(bytes) && !(isMarkdown && isUtf8(bytes))) return unreadable(file.rel, size);
     const decoded = decodeText(bytes);
     if (!isMarkdown && PRIVATE_KEY_RE.test(decoded.text)) return errorResult(`${file.rel} holds a private key, so it isn't read out here`);
     return readTextPart(file.rel, decoded, args);

@@ -37,7 +37,9 @@ const PDF_RE = /^(?:\xef\xbb\xbf)?\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
 export function mediaKind(headBytes, isBinary = false) {
   const head = headBytes.toString('latin1');
   const start = head.slice(0, 1024);
-  if (PDF_RE.test(start) || (isBinary && start.includes('%PDF-'))) return { kind: 'pdf' };
+  // An archive can hold a PDF as it is, but not this near its start, a zip aside.
+  const isArchive = head.startsWith('PK') || head.slice(257, 262) === 'ustar';
+  if (!isArchive && (PDF_RE.test(start) || (isBinary && head.slice(0, 64).includes('%PDF-')))) return { kind: 'pdf' };
   const picture = PICTURES.find(([, matches]) => matches(head));
   return picture ? { kind: 'image', format: picture[0] } : null;
 }
@@ -94,11 +96,11 @@ const imageBlock = image => ({ type: 'image', data: image.data, mimeType: image.
 export async function readPicture(rel, format, fd, run = readMedia) {
   const picture = await run(fd, { kind: 'image', maxImageChars: MAX_IMAGE_CHARS });
   if (picture.error || !picture.image) return errorResult(`${rel} ${picture.error || 'can\'t be made small enough to show'}`);
-  const { width, height, animated, gray, image } = picture;
+  const { width, height, animated, background, image } = picture;
   const notes = [`${rel}, a ${format} picture of ${width} × ${height} pixels.`];
   if (image.width !== width) notes.push(`It is shown at ${image.width} × ${image.height}, so fine detail may be lost.`);
   if (animated) notes.push('It is animated; only one frame is shown.');
-  if (gray) notes.push('It is see-through and light, so it is shown on a gray background that isn\'t part of it.');
+  if (background) notes.push(`It is see-through and shown on ${background}, which isn't part of it; parts of about that color can't be seen.`);
   return { content: [{ type: 'text', text: notes.join(' ') }, imageBlock(image)] };
 }
 
@@ -125,6 +127,7 @@ export async function readPdf(rel, args, fd, maxTextBytes, run = readMedia) {
   } else if (to < pdf.pages) {
     notes.push(`There is more: read on with from_page ${to + 1}.`);
   }
+  if (pdf.error && !pdf.reading) notes.push('The reader stopped before it could look for files attached inside the PDF.');
   const pictured = pagesWhere(part => part.image);
   if (pictured.length > 0 && !asImages) notes.push(`${listOf(pictured)}: little or no text in the file, as in a scan, so shown as a picture.`);
   if (pictured.length < parts.length) {
