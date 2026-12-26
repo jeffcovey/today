@@ -95,6 +95,8 @@ describe('list_vault_files', () => {
   test('takes the top of the vault in any form', async () => {
     put('a.txt', 'x');
     for (const folder of [undefined, '', '.', '/', 'vault', 'vault/', ' vault ']) expect(await paths({ folder })).toEqual(['a.txt']);
+    put('vault /spaced.txt', 'x');
+    expect(await paths({ folder: 'vault ' })).toEqual(['vault /spaced.txt']);
     put('vault/inner.txt', 'x');
     expect(await paths({ folder: 'vault' })).toEqual(['vault/inner.txt']);
   });

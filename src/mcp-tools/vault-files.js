@@ -400,7 +400,8 @@ async function withStats(entries) {
 async function listVaultFiles(args = {}, ctx = {}) {
   // Not trimmed for the lookup, since a name can start or end with a space.
   const given = String(args.folder ?? '').replace(/\/+\s*$/, '');
-  const isTop = ['', '.'].includes(given.trim()) || (given.trim() === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx)) && !fs.existsSync(path.join(vaultOf(ctx), given.trim())));
+  const isTop = ['', '.'].includes(given.trim()) || (given.trim() === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx)) 
+    && ![given, given.trim()].some(name => fs.existsSync(path.join(vaultOf(ctx), name))));
   const folder = isTop
     ? { ok: true, rel: '', abs: fs.realpathSync(vaultOf(ctx)), exists: true }
     : locateForRead(given, ctx, { folder: true });
