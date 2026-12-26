@@ -307,8 +307,8 @@ describe('apple-health-auto-export', () => {
     const root = tempRoot();
     const reading = offset => ({ date: `${localDate(offset)} 00:00:00 -0500`, qty: 1000 });
     const exportOf = offsets => JSON.stringify({ data: { metrics: [{ name: 'step_count', units: 'count', data: offsets.map(reading) }] } });
-    write(root, 'vault/logs/HealthAutoExport-older.json', exportOf([-4, -3]));
-    write(root, 'vault/logs/HealthAutoExport-newer.json', exportOf([-4, -3, -2]));
+    write(root, `vault/logs/HealthAutoExport-${localDate(-4)}-${localDate(-3)}.json`, exportOf([-4, -3]));
+    write(root, `vault/logs/HealthAutoExport-${localDate(-4)}-${localDate(-2)}.json`, exportOf([-4, -3, -2]));
     return root;
   }
 
@@ -322,7 +322,7 @@ describe('apple-health-auto-export', () => {
   test('without READ_ONLY, exports a newer one covers are deleted', () => {
     const root = setup();
     expect(runReader('apple-health-auto-export', root).status).toBe(0);
-    expect(fs.readdirSync(path.join(root, 'vault/logs'))).toEqual(['HealthAutoExport-newer.json']);
+    expect(fs.readdirSync(path.join(root, 'vault/logs'))).toEqual([`HealthAutoExport-${localDate(-4)}-${localDate(-2)}.json`]);
   });
 });
 

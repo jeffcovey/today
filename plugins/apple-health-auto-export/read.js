@@ -12,9 +12,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { TZDate } from '@date-fns/tz';
 import AdmZip from 'adm-zip';
-import { getConfiguredTimezone } from '../../src/date-utils.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -51,17 +49,15 @@ function listExportFiles() {
 }
 
 /**
- * When an export was made, in epoch ms: the time in its name
- * (HealthAutoExport_YYYYMMDDHHMMSS.zip, the phone's local time), or else the
- * file's modification time.
+ * When an export was made, from its name and on the phone's clock, as
+ * YYYYMMDDHHMMSS. HealthAutoExport_<that>.zip gives it. A name with only a date
+ * range gives the day, so the end of it is used. '' for any other name.
  */
-function exportedAt(file) {
-  const stamp = file.name.match(/_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/);
-  if (stamp) {
-    const [year, month, day, hour, minute, second] = stamp.slice(1).map(Number);
-    return new TZDate(year, month - 1, day, hour, minute, second, getConfiguredTimezone()).getTime();
-  }
-  return fs.statSync(file.path).mtimeMs;
+function exportedAt(name) {
+  const time = name.match(/^HealthAutoExport_(\d{14})/i);
+  if (time) return time[1];
+  const range = name.match(/^HealthAutoExport-\d{4}-\d{2}-\d{2}-(\d{4})-(\d{2})-(\d{2})/i);
+  return range ? `${range.slice(1).join('')}240000` : '';
 }
 
 /**
@@ -75,28 +71,24 @@ function readMetrics(file) {
     : [fs.readFileSync(file.path, 'utf8')];
   if (documents.length === 0) throw new Error('no .json file in the zip');
 
-  return documents.flatMap(text => {
-    const metrics = JSON.parse(text)?.data?.metrics;
-    return Array.isArray(metrics) ? metrics : [];
-  });
+  const metrics = documents.map(text => JSON.parse(text)?.data?.metrics).filter(Array.isArray);
+  if (metrics.length === 0) throw new Error('no health metrics in it');
+  return metrics.flat();
 }
 
 /**
- * Read one export: its entries inside the retention period, by ID, and the
- * last day it has any reading for. Throws when it can't be read or has none.
+ * Read one export: its entries inside the retention period, by ID. One made
+ * before that period has none, so it isn't opened. Throws when it can't be read.
  */
 function readExport(file, cutoffDate) {
+  const madeAt = exportedAt(file.name);
   const entries = new Map();
-  let through = '';
-  for (const metric of readMetrics(file)) {
-    for (const reading of Array.isArray(metric.data) ? metric.data : []) {
-      const date = parseDate(reading.date);
-      if (date > through) through = date;
+  if (!madeAt || madeAt.slice(0, 8) >= cutoffDate.replaceAll('-', '')) {
+    for (const metric of readMetrics(file)) {
+      for (const entry of processMetric(metric, cutoffDate)) entries.set(entry.id, entry);
     }
-    for (const entry of processMetric(metric, cutoffDate)) entries.set(entry.id, entry);
   }
-  if (!through) throw new Error('no health readings in it');
-  return { ...file, entries, through, exportedAt: exportedAt(file) };
+  return { ...file, entries, madeAt, modifiedAt: fs.statSync(file.path).mtimeMs };
 }
 
 /**
@@ -135,11 +127,6 @@ function processMetric(metric, cutoffDate) {
   const { name: metricName, units, data } = metric;
 
   if (!data || !Array.isArray(data)) {
-    return entries;
-  }
-
-  // Skip if metrics filter is set and this metric isn't included
-  if (metricsFilter && !metricsFilter.includes(metricName)) {
     return entries;
   }
 
@@ -192,10 +179,12 @@ function main() {
 
   const cutoffDate = getCutoffDate();
   const loaded = [];
+  let unread = false;
   for (const file of exports) {
     try {
       loaded.push(readExport(file, cutoffDate));
     } catch (error) {
+      unread = true;
       warnings.push(`${file.name} was not loaded: ${error.message}`);
     }
   }
@@ -207,14 +196,13 @@ function main() {
     return;
   }
 
-  // Newest first: the last day of an export is only part of a day, so the
-  // export that runs furthest has the fullest readings.
+  // Newest first, so that the newest one's reading wins: the last day in an
+  // export is only part of a day.
   loaded.sort((a, b) =>
-    b.through.localeCompare(a.through) || b.exportedAt - a.exportedAt || b.name.localeCompare(a.name));
+    b.madeAt.localeCompare(a.madeAt) || b.modifiedAt - a.modifiedAt || b.name.localeCompare(a.name));
 
-  // Load every export, the newest one's reading winning. A sync replaces all of
-  // the source's rows, so an older export that still holds a reading no newer
-  // one has must stay; the rest have nothing left to load.
+  // A sync replaces all of the source's rows, so an older export that still has
+  // a reading no newer one has must stay. The others have nothing left to load.
   const merged = new Map();
   const superseded = [];
   for (const file of loaded) {
@@ -226,15 +214,19 @@ function main() {
   }
 
   // Sort by date descending, then by metric name
-  const allEntries = [...merged.values()].sort((a, b) =>
-    b.date.localeCompare(a.date) || a.metric_name.localeCompare(b.metric_name));
+  const allEntries = [...merged.values()]
+    .filter(entry => !metricsFilter || metricsFilter.includes(entry.metric_name))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.metric_name.localeCompare(b.metric_name));
 
   const metricCounts = {};
   for (const { metric_name: name } of allEntries) metricCounts[name] = (metricCounts[name] || 0) + 1;
 
+  // Only dated .json files are cleaned up: a .zip also has workout routes, which
+  // aren't loaded and may be in no other export, and a file whose name has no
+  // date may be the newer one.
   const deletedFiles = [];
   if (cleanupOldFiles && !readOnly) {
-    for (const file of superseded) {
+    for (const file of superseded.filter(({ name, madeAt }) => madeAt && /\.json$/i.test(name))) {
       try {
         fs.unlinkSync(file.path);
         deletedFiles.push(file.name);
@@ -244,15 +236,20 @@ function main() {
     }
   }
 
-  const newest = loaded[0];
-  if (allEntries.length === 0) {
-    warnings.push(`No readings from the last ${retentionDays} days: the newest export, ${newest.name}, ends ${newest.through}`);
+  if (merged.size === 0) {
+    warnings.push(`No export has readings from the last ${retentionDays} days`);
+  } else if (allEntries.length === 0) {
+    warnings.push('No export has any of the metrics in metrics_filter');
   }
 
+  const through = allEntries.length > 0 ? `, readings through ${allEntries[0].date}` : '';
   console.log(JSON.stringify({
     entries: allEntries,
+    // An empty list makes the loader add and update rows without clearing the
+    // source first, so the rows from an export that couldn't be read stay.
+    files_processed: unread ? [] : undefined,
     metadata: {
-      message: `Newest export: ${newest.name}, readings through ${newest.through}`,
+      message: `Newest export loaded: ${loaded[0].name}${through}`,
       warnings: warnings.length > 0 ? warnings : undefined,
       source_files: loaded.map(file => file.name),
       entries_count: allEntries.length,
