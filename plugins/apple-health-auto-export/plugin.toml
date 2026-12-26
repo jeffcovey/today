@@ -21,9 +21,10 @@ Setup:
 
 Every export from the last `retention_days` is loaded. Where two have the same
 reading, the one made later is used, going by its name: the time in a .zip name,
-or the last day in a .json name. Each sync names the newest export it loaded and
-any it couldn't load. A .json file older than `retention_days` is deleted (see
-`cleanup_old_files`); a .zip is not, since its workout routes aren't loaded.
+or the last day in a .json name (then the file's modification time). Each sync
+names the newest export it loaded and any it couldn't load. A .json file older
+than `retention_days` is deleted (see `cleanup_old_files`); a .zip is not, since
+its workout routes aren't loaded.
 
 The export file contains metrics including:
 - Step counts and distance walked

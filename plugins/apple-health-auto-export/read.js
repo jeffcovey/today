@@ -56,12 +56,16 @@ function listExportFiles() {
     const { name } = dirent;
     if (!/HealthAutoExport/i.test(name)) continue;
     if (!dirent.isDirectory() && /^HealthAutoExport.*\.(json|zip)$/i.test(name)) {
-      exports.push({ name, path: path.join(logsDir, name), madeAt: exportedAt(name) });
+      const file = path.join(logsDir, name);
+      const modifiedAt = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      exports.push({ name, path: file, madeAt: exportedAt(name), modifiedAt });
     } else {
       skipped.push(name);
     }
   }
-  exports.sort((a, b) => b.madeAt.localeCompare(a.madeAt) || b.name.localeCompare(a.name));
+  // A copy or restore changes the modification time, so it only breaks ties.
+  exports.sort((a, b) =>
+    b.madeAt.localeCompare(a.madeAt) || b.modifiedAt - a.modifiedAt || b.name.localeCompare(a.name));
   return { exports, skipped };
 }
 
@@ -175,13 +179,14 @@ function main() {
   const cutoff = cutoffDate.replaceAll('-', '');
   const isExpired = file => file.madeAt !== '' && file.madeAt.slice(0, 8) < cutoff;
   const expired = exports.filter(isExpired);
+  const recent = exports.filter(file => !isExpired(file));
 
   // Newest first, and the first reading for a day stays: the last day in an
   // export is only part of a day.
   const byId = new Map();
   const loaded = [];
   let unreadable = false;
-  for (const file of exports.filter(file => !isExpired(file))) {
+  for (const file of recent) {
     try {
       const metrics = readMetrics(file);
       if (!metrics) {
@@ -204,7 +209,7 @@ function main() {
 
   // A top-level error fails the sync and keeps the stored rows.
   if (loaded.length === 0) {
-    const lastExpired = expired.length > 0 ? `the newest older one is ${expired[0].name}` : null;
+    const lastExpired = recent.length === 0 && expired.length > 0 ? `the newest one is ${expired[0].name}` : null;
     const error = [
       `No Health Auto Export file from the last ${retentionDays} days could be loaded from ${logsDirectory}`,
       ...warnings,

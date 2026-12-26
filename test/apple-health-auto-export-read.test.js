@@ -113,6 +113,15 @@ describe('apple-health-auto-export read', () => {
     ]);
   });
 
+  test('of two exports with the same last day in their names, the one saved later wins', () => {
+    writeJson(jsonName(-3, -1), { step_count: { '-1': 500 } });
+    writeJson(jsonName(-9, -1), { step_count: { '-1': 9000 } });
+    const morning = new Date(Date.now() - 12 * 60 * 60 * 1000);
+    fs.utimesSync(path.join(logs, jsonName(-3, -1)), morning, morning);
+
+    expect(steps(read())).toEqual({ [day(-1)]: 9000 });
+  });
+
   test('deletes only .json exports that end before the retention period, unopened', () => {
     fs.writeFileSync(path.join(logs, jsonName(-50, -40)), 'cut off');
     fs.writeFileSync(path.join(logs, zipName(-40)), 'cut off');
@@ -145,8 +154,12 @@ describe('apple-health-auto-export read', () => {
     writeZip(zipName(-2), { step_count: { '-2': 200 } });
     fs.writeFileSync(path.join(logs, zipName(-1)), 'cut off');
 
-    expect(read().error).toContain(`${zipName(-1)} could not be read`);
-    expect(files()).toHaveLength(2);
+    writeZip(zipName(-40), { step_count: { '-40': 400 } });
+
+    const { error } = read();
+    expect(error).toContain(`${zipName(-1)} could not be read`);
+    expect(error).not.toContain(zipName(-40));
+    expect(files()).toHaveLength(3);
   });
 
   test('fails the sync when there is no recent export', () => {
@@ -155,7 +168,7 @@ describe('apple-health-auto-export read', () => {
 
     writeJson(jsonName(-60, -45), { step_count: { '-45': 100 } });
     writeZip(zipName(-40), { step_count: { '-40': 100 } });
-    expect(read().error).toBe(`${none} | the newest older one is ${zipName(-40)}`);
+    expect(read().error).toBe(`${none} | the newest one is ${zipName(-40)}`);
     expect(files()).toHaveLength(2);
   });
 
