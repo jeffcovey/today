@@ -99,12 +99,12 @@ const yearlyStart = `${todayUTC.slice(0, 4)}-${yearlyDay}` < todayUTC
   ? `${todayUTC.slice(0, 4)}-${yearlyDay}`
   : `${Number(todayUTC.slice(0, 4)) - 1}-${yearlyDay}`;
 
-function routine({ recurrence = yearly, history = '', flag = true, box = 'x', scheduled = `2020-${yearlyDay}` } = {}) {
+function routine({ recurrence = yearly, history = '', box = 'x', scheduled = `2020-${yearlyDay}` } = {}) {
   return `---
 name: Review
 recurrence: ${recurrence}
 history:
-${history}${flag ? 'history_dates: due\n' : ''}---
+${history}---
 
 - [${box}] Step one ⏳ ${scheduled}
 - [${box}] Step two ⏳ ${scheduled}
@@ -116,6 +116,16 @@ describe('markdown-routines: history dates', () => {
     const { entries, after } = runFile(routine());
     expect(after).toMatch(new RegExp(`history:\\n  - date: 2020-${yearlyDay}\\n    completed: 2\\n    total: 2`));
     expect(entries.filter(e => e.date.startsWith('2020')).map(e => e.date)).toEqual([`2020-${yearlyDay}`]);
+  });
+
+  test('a routine due on two weekdays files each run under its own day', () => {
+    // 2020-01-07 is a Tuesday, 2020-01-09 the Thursday after it
+    const { after } = runFile(routine({
+      recurrence: 'weekly on Tuesday and Thursday',
+      history: '  - date: 2020-01-07\n    completed: 1\n    total: 2\n',
+      scheduled: '2020-01-09'
+    }));
+    expect(after).toContain('history:\n  - date: 2020-01-09\n    completed: 2\n    total: 2\n  - date: 2020-01-07\n    completed: 1\n');
   });
 
   test('one entry per period: no copies on the Mondays of a month', () => {
@@ -139,181 +149,28 @@ describe('markdown-routines: history dates', () => {
     expect(entries.find(e => e.date === yearlyStart).status).toBe('completed');
   });
 
-  test('old history dates move forward one period, once', () => {
-    const old = routine({
+  // An earlier version moved old history dates once and marked the file with a
+  // `history_dates: due` line. Files may still carry it; it means nothing now.
+  const marker = [['without', ''], ['with', 'history_dates: due\n']];
+
+  test.each(marker)('no reset due, %s a leftover history_dates line: the file is untouched', (_, line) => {
+    const content = routine({
       recurrence: 'monthly on the first day',
-      history: '  - date: 2020-01-01\n    completed: 2\n    total: 2\n',
-      flag: false,
+      history: `  - date: 2020-01-01\n    completed: 2\n    total: 2\n${line}`,
       box: ' ',
       scheduled: '2099-01-01'
     });
-    const first = runFile(old);
-    expect(first.after).toContain('  - date: 2020-02-01\n');
-    expect(first.after).toContain('history_dates: due');
-    const second = runFile(first.after);
-    expect(second.after).toContain('  - date: 2020-02-01\n');
+    const { entries, after } = runFile(content);
+    expect(after).toBe(content);
+    expect(entries.filter(e => e.date.startsWith('2020')).map(e => e.date)).toEqual(['2020-01-01']);
   });
 
-  test('read-only: old dates are read as moved, the file is untouched', () => {
-    const old = routine({
-      recurrence: 'monthly on the first day',
-      history: '  - date: 2020-01-01\n    completed: 2\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-01'
-    });
-    const { entries, after } = runFile(old, { readOnly: true });
-    expect(after).toBe(old);
-    expect(entries.map(e => e.date)).toContain('2020-02-01');
-  });
-
-  test('an entry whose next period has not come is left alone', () => {
+  test.each(marker)('a reset %s a leftover history_dates line keeps the older dates', (_, line) => {
     const { after } = runFile(routine({
-      history: `  - date: ${yearlyStart}\n    completed: 2\n    total: 2\n`,
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-01'
+      history: `  - date: 2019-${yearlyDay}\n    completed: 1\n    total: 2\n${line}`
     }));
-    expect(after).toContain(`  - date: ${yearlyStart}\n`);
-  });
-
-  test('a routine due on consecutive days keeps its dates', () => {
-    const { after } = runFile(routine({
-      recurrence: 'on weekdays',
-      history: '  - date: 2020-01-06\n    completed: 2\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-01'
-    }));
-    expect(after).toContain('  - date: 2020-01-06\n');
-    expect(after).toContain('history_dates: due');
-  });
-
-  test('monthly on the last day keeps its dates', () => {
-    const { after } = runFile(routine({
-      recurrence: 'monthly on the last day',
-      history: '  - date: 2020-03-31\n    completed: 2\n    total: 2\n  - date: 2020-02-29\n    completed: 1\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-31'
-    }));
-    expect(after).toContain('  - date: 2020-03-31\n    completed: 2');
-    expect(after).toContain('  - date: 2020-02-29\n    completed: 1');
-  });
-
-  test('an entry does not move onto a date a newer entry took', () => {
-    // 2020-01-07 is a Tuesday: the newer entry was Thursday's run, filed
-    // under Tuesday; the older one was Tuesday's, filed right on its day
-    const { after } = runFile(routine({
-      recurrence: 'weekly on Tuesday and Thursday',
-      history: '  - date: 2020-01-07\n    completed: 2\n    total: 2\n  - date: 2020-01-07\n    completed: 1\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-01'
-    }));
-    expect(after).toContain('  - date: 2020-01-09\n    completed: 2\n    total: 2\n  - date: 2020-01-07\n    completed: 1');
-  });
-
-  test('moving dates without a reset keeps the rest of the front matter', () => {
-    const old = `---
-name: Review
-recurrence: monthly on the first day
-review-notes: keep me
-# a comment
-history:
-  - date: 2020-01-01
-    completed: 2
-    total: 2
----
-
-- [ ] Step one ⏳ 2099-01-01
-`;
-    const { after } = runFile(old);
-    expect(after).toBe(old.replace('2020-01-01', '2020-02-01').replace('    total: 2\n---', '    total: 2\nhistory_dates: due\n---'));
-  });
-
-  test('the newest entry stays when it was filed on its due date', () => {
-    // Tuesday 2020-01-07's run was filed right, by a reset on a due day:
-    // its next period is the steps' scheduled date, Thursday the 9th. That
-    // day's reset now adds the 9th, with no duplicate.
-    const { after } = runFile(routine({
-      recurrence: 'weekly on Tuesday and Thursday',
-      history: '  - date: 2020-01-07\n    completed: 2\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2020-01-09'
-    }));
-    expect(after).toContain('history:\n  - date: 2020-01-09\n    completed: 0\n    total: 2\n  - date: 2020-01-07\n    completed: 2\n');
-  });
-
-  test('a date on a continuation line moves too, and the flag is not doubled', () => {
-    const old = `---
-name: Review
-recurrence: monthly on the first day
-history_dates: old
-history:
-  - completed: 2
-    date: 2020-01-01
-    total: 2
----
-
-- [ ] Step one ⏳ 2099-01-01
-`;
-    const { after } = runFile(old);
-    expect(after).toContain('    date: 2020-02-01\n');
-    expect(after.match(/^history_dates:/gm)).toEqual(['history_dates:']);
-    expect(after).toContain('history_dates: due');
-  });
-
-  test('a history date that is not YYYY-MM-DD is left alone, and rows still come', () => {
-    const { entries, after } = runFile(routine({
-      recurrence: 'monthly on the first day',
-      history: '  - date: 2020-1-5\n    completed: 2\n    total: 2\n  - date: 2020-01-01\n    completed: 2\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-01'
-    }));
-    expect(after).toContain('  - date: 2020-1-5\n');
-    expect(after).toContain('  - date: 2020-02-01\n');
-    expect(entries.map(e => e.date)).toContain('2020-02-01');
-  });
-
-  test('a trailing comment is kept with the moved date', () => {
-    const { entries, after } = runFile(routine({
-      recurrence: 'monthly on the first day',
-      history: '  - date: 2020-03-01 # late\n    completed: 2\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-01'
-    }));
-    expect(after).toContain('  - date: 2020-04-01 # late\n');
-    expect(entries.map(e => e.date)).toContain('2020-04-01');
-  });
-
-  test('an impossible date is left alone', () => {
-    const { after } = runFile(routine({
-      recurrence: 'monthly on the first day',
-      history: '  - date: 2020-02-30\n    completed: 2\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2099-01-01'
-    }));
-    expect(after).toContain('  - date: 2020-02-30\n');
-  });
-
-  test('an entry that stays with a comment still holds its date', () => {
-    // The commented entry stays (its next period is the steps' date); the
-    // older one would move onto that commented date, so it stays too
-    const { entries } = runFile(routine({
-      recurrence: 'monthly on the first day',
-      history: '  - date: 2020-03-01 # x\n    completed: 2\n    total: 2\n  - date: 2020-02-01\n    completed: 1\n    total: 2\n',
-      flag: false,
-      box: ' ',
-      scheduled: '2020-04-01'
-    }), { readOnly: true });
-    const feb = entries.find(e => e.date === '2020-02-01');
-    expect(feb && feb.status).toBe('partial');
-    expect(entries.filter(e => e.date === '2020-03-01')).toEqual([]);
+    expect(after).toContain(
+      `history:\n  - date: 2020-${yearlyDay}\n    completed: 2\n    total: 2\n` +
+      `  - date: 2019-${yearlyDay}\n    completed: 1\n    total: 2\n${line}---`);
   });
 });
-
