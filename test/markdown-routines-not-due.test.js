@@ -118,6 +118,16 @@ describe('markdown-routines: history dates', () => {
     expect(entries.filter(e => e.date.startsWith('2020')).map(e => e.date)).toEqual([`2020-${yearlyDay}`]);
   });
 
+  test('a routine due on two weekdays files each run under its own day', () => {
+    // 2020-01-07 is a Tuesday, 2020-01-09 the Thursday after it
+    const { after } = runFile(routine({
+      recurrence: 'weekly on Tuesday and Thursday',
+      history: '  - date: 2020-01-07\n    completed: 1\n    total: 2\n',
+      scheduled: '2020-01-09'
+    }));
+    expect(after).toContain('history:\n  - date: 2020-01-09\n    completed: 2\n    total: 2\n  - date: 2020-01-07\n    completed: 1\n');
+  });
+
   test('one entry per period: no copies on the Mondays of a month', () => {
     const { entries } = runFile(routine({
       recurrence: 'monthly on the first day',
