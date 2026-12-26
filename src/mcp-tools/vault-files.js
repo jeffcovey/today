@@ -24,6 +24,7 @@ import { jsonResult, errorResult, DEFAULT_WRITE_LOG_DIR } from '../mcp-safeguard
 import { writeFileAtomicCAS } from '../fs-atomic.js';
 import { withFileLocks } from '../file-lock.js';
 import { addedRisk } from '../vault-text-risks.js';
+import { cutToBytes } from '../cut-text.js';
 import { clampInt, formatInstant } from './_shared.js';
 import { mediaKind, readPdf, readPicture } from './_vault-file-media.js';
 
@@ -36,11 +37,16 @@ export const WRITE_MAX_LENGTH = 100 * 1000;
 const NEW_NAME_RE = /^[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\u200d _.’&+()=@~–—-]+$/u;
 const MAX_NAME_BYTES = 200;
 const MAX_PATH_BYTES = 500;
+const MAX_READ_PATH_BYTES = 4096;
 const HEAD_BYTES = 8192;
 const MAX_OPEN_BYTES = 200 * 1024 * 1024;
+// Lower, as text is read in this process.
+const MAX_TEXT_BYTES = 50 * 1024 * 1024;
 const LIST_DEFAULT_LIMIT = 200;
 const LIST_MAX_LIMIT = 1000;
-const PRIVATE_KEY_RE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
+const UTF16_RE = /^(fffe|feff)/;
+// PEM and OpenPGP, SSH2, and PuTTY keys.
+const PRIVATE_KEY_RE = /---- ?BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)? ?----|^PuTTY-User-Key-File-\d/m;
 
 const isInside = (child, parent) => {
   const rel = path.relative(parent, child);
@@ -58,8 +64,9 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   const refuse = error => ({ ok: false, error });
   if (typeof given !== 'string' || !given.trim()) return refuse('path is required, relative to the vault, such as "tasks/complex/plan-the-trip.md"');
   let rel = exactName ? given : given.trim();
-  if (/[\p{Cc}\\]/u.test(rel)) return refuse('path may not contain backslashes or control characters');
-  if (Buffer.byteLength(rel) > MAX_PATH_BYTES) return refuse('path is too long');
+  // A file that is already there can have any name. Nothing new gets an odd one.
+  if (anyType ? rel.includes('\0') : /[\p{Cc}\\]/u.test(rel)) return refuse('path may not contain backslashes or control characters');
+  if (Buffer.byteLength(rel) > (anyType ? MAX_READ_PATH_BYTES : MAX_PATH_BYTES)) return refuse('path is too long');
   if (path.isAbsolute(rel)) return refuse('path must be relative to the vault');
   // Other tools show files from the project root ("vault/tasks/..."); take that form too.
   const vaultPrefix = `${path.relative(projectRoot, vaultPath)}/`;
@@ -199,31 +206,30 @@ function locked(abs, write) {
 const NOTHING = 'Nothing was changed.';
 const LATER = 'Lists such as tasks and projects show the change after the next sync.';
 
+// Few text files have any; a stray one, as from a log cut off by a crash, is no reason to refuse.
+function hasManyControls(bytes) {
+  let count = 0;
+  for (const byte of bytes) if (byte < 32 && (byte < 7 || byte > 13) && byte !== 27) count++;
+  return count > Math.max(2, bytes.length / 100);
+}
+
 /**
- * A text file's text, or null for bytes that aren't text. Old files may not be
- * UTF-8; `encoding` says so when that is a guess.
+ * A text file's text. `note` says what may be wrong with it, as old files may
+ * not be UTF-8, and nothing in them says what they are.
  */
 function decodeText(buffer) {
-  const bom = buffer.subarray(0, 2).toString('hex');
-  if (bom === 'fffe' || bom === 'feff') {
-    return { text: new TextDecoder(bom === 'fffe' ? 'utf-16le' : 'utf-16be').decode(buffer) };
-  }
-  if (buffer.includes(0)) return null;
+  const bom = buffer.toString('hex', 0, 2);
+  if (UTF16_RE.test(bom)) return { text: new TextDecoder(bom === 'fffe' ? 'utf-16le' : 'utf-16be').decode(buffer) };
   const text = buffer.toString('utf8');
   if (!text.includes('\uFFFD') || Buffer.from(text, 'utf8').equals(buffer)) return { text };
-  const controls = buffer.reduce((count, byte) => count + (byte < 32 && ![8, 9, 10, 12, 13, 27].includes(byte) ? 1 : 0), 0);
-  if (controls > buffer.length / 1000) return null;
-  return { text: new TextDecoder('windows-1252').decode(buffer), encoding: 'windows-1252' };
+  // Letters that are right in UTF-8 are no accident, so a wrong byte among them is.
+  const wrong = text.match(/\uFFFD/g).length;
+  const right = text.match(/[^\0-\x7f\uFFFD]/gu)?.length ?? 0;
+  if (right >= wrong) return { text, note: `It has ${wrong} byte(s) that aren't UTF-8, shown as \uFFFD.` };
+  return { text: new TextDecoder('windows-1252').decode(buffer), note: 'It isn\'t UTF-8 and was read as windows-1252, so some characters may be wrong.' };
 }
 
-/** The start of `text`, up to so many bytes, without half a character at its end. */
-function cutToBytes(text, maxBytes) {
-  // More characters than bytes never fit, and the rest can be very long.
-  const bytes = Buffer.from(text.slice(0, maxBytes)).subarray(0, maxBytes);
-  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes, { stream: true });
-}
-
-function readTextPart(rel, { text, encoding }, args) {
+function readTextPart(rel, { text, note }, args) {
   const lines = text.split('\n');
   const from = clampInt(args.from_line, 1, 1, Number.MAX_SAFE_INTEGER);
   if (from > lines.length) return errorResult(`${rel} has ${lines.length} lines, so there is no line ${from}`);
@@ -241,7 +247,7 @@ function readTextPart(rel, { text, encoding }, args) {
   }
   let part = lines.slice(from - 1, end).join('\n');
   const notes = [];
-  if (encoding) notes.push(`It isn't UTF-8 and was read as ${encoding}, so some characters may be wrong.`);
+  if (note) notes.push(note);
   if (fromCharacter > 1) notes.push(`Line ${from} starts at character ${fromCharacter}.`);
   if (Buffer.byteLength(part) > READ_MAX_BYTES) {
     part = cutToBytes(part, READ_MAX_BYTES);
@@ -258,7 +264,10 @@ const sizeText = bytes => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `
 /** Today's own settings hold the profile, which [mcp] profile_fields can keep from callers. */
 function isWithheldConfig(abs) {
   if (!Array.isArray(getConfig('mcp')?.profile_fields)) return false;
-  return realOr(getConfigPath()) === abs;
+  // Not by name, as some disks take TODAY.toml and today.toml for one file.
+  const config = fs.statSync(getConfigPath(), { throwIfNoEntry: false });
+  const file = fs.statSync(abs);
+  return config !== undefined && config.dev === file.dev && config.ino === file.ino;
 }
 
 async function readVaultFile(args = {}, ctx = {}) {
@@ -272,10 +281,12 @@ async function readVaultFile(args = {}, ctx = {}) {
     const { size } = await handle.stat();
     const head = Buffer.alloc(Math.min(size, HEAD_BYTES));
     await handle.read(head, 0, head.length, 0);
-    const media = mediaKind(head);
-    const utf16 = /^(fffe|feff)/.test(head.toString('hex', 0, 2));
-    if (!media && !utf16 && head.includes(0)) return unreadable(file.rel, size);
-    if (size > MAX_OPEN_BYTES) return errorResult(`${file.rel} is ${sizeText(size)}; files over ${sizeText(MAX_OPEN_BYTES)} can't be opened here`);
+    const isMarkdown = file.abs.endsWith('.md');
+    const media = isMarkdown ? null : mediaKind(head);
+    const isText = isMarkdown || UTF16_RE.test(head.toString('hex', 0, 2)) || !hasManyControls(head);
+    if (!media && !isText) return unreadable(file.rel, size);
+    const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
+    if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);
     if (media?.kind === 'pdf') return await readPdf(file.rel, args, handle.fd, READ_MAX_BYTES);
     if (media) return await readPicture(file.rel, media.format, handle.fd);
 
@@ -286,9 +297,10 @@ async function readVaultFile(args = {}, ctx = {}) {
       if (bytesRead === 0) break;
       filled += bytesRead;
     }
-    const decoded = decodeText(buffer.subarray(0, filled));
-    if (!decoded) return unreadable(file.rel, size);
-    if (!file.abs.endsWith('.md') && PRIVATE_KEY_RE.test(decoded.text)) return errorResult(`${file.rel} holds a private key, so it isn't read out here`);
+    const bytes = buffer.subarray(0, filled);
+    if (!isMarkdown && !UTF16_RE.test(bytes.toString('hex', 0, 2)) && hasManyControls(bytes)) return unreadable(file.rel, size);
+    const decoded = decodeText(bytes);
+    if (!isMarkdown && PRIVATE_KEY_RE.test(decoded.text)) return errorResult(`${file.rel} holds a private key, so it isn't read out here`);
     return readTextPart(file.rel, decoded, args);
   } finally {
     await handle.close();
@@ -305,7 +317,7 @@ function unreadable(rel, size) {
  */
 async function walk(start, { recursive, matches }, ctx) {
   const entries = [];
-  const left = { hidden: 0, links: 0, closed: 0 };
+  const left = { hidden: 0, links: 0, closed: 0, linkedFolders: [] };
   const folders = [start];
   while (folders.length > 0) {
     const folder = folders.shift();
@@ -334,6 +346,10 @@ async function walk(start, { recursive, matches }, ctx) {
           continue;
         }
         abs = target[isFolder ? 1 : 0].abs;
+        if (isFolder && recursive) {
+          left.linkedFolders.push(rel);
+          continue;
+        }
       } else if (isFolder) {
         if (recursive) {
           folders.push({ rel, abs });
@@ -390,6 +406,10 @@ async function listVaultFiles(args = {}, ctx = {}) {
   if (shown.length > 0 && offset + shown.length < entries.length) notes.push(`There is more: go on with offset ${offset + shown.length}.`);
   if (left.hidden > 0) notes.push(`Not listed: ${left.hidden} hidden (the name starts with a dot).`);
   if (left.links > 0) notes.push(`Not listed: ${left.links} link(s) that are broken or lead outside the vault or to something hidden.`);
+  if (left.linkedFolders.length > 0) {
+    const some = left.linkedFolders.slice(0, 5).join(', ');
+    notes.push(`Not looked into, as they are links: ${left.linkedFolders.length} folder(s) (${some}${left.linkedFolders.length > 5 ? ', …' : ''}). List them by themselves.`);
+  }
   if (left.closed > 0) notes.push(`${left.closed} folder(s) couldn't be opened.`);
   const tz = getConfiguredTimezone();
   return jsonResult(shown.map(({ rel, isFolder, stat }) => ({
@@ -520,7 +540,7 @@ export const tools = [
       properties: {
         path: { type: 'string', description: 'The file\'s path from the top of the vault, as list_vault_files gives it, e.g. "inbox/water-bill.pdf"' },
         from_line: { type: 'integer', description: 'Text: start at this line (default: 1)' },
-        from_character: { type: 'integer', description: 'Text: start at this character of that line, for a line too long for one part (default: 1)' },
+        from_character: { type: 'integer', description: 'Start at this character of that line, or of a PDF\'s from_page, for one too long for one part (default: 1)' },
         from_page: { type: 'integer', description: 'PDF: start at this page (default: 1)' },
         as_images: { type: 'boolean', description: 'PDF: show every page as a picture, for tables, charts, handwriting, or text that comes out garbled (default: false)' },
       },

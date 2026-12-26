@@ -48,11 +48,18 @@ test('the registry lists two read and two write tools, always on', async () => {
 
 describe('paths', () => {
   test.each([
+    ['tasks\\x.md', /backslashes/],
+    ['tasks/x\n.md', /control/],
+  ])('%j is refused by the tools that write', async (given, message) => {
+    expect(textOf(await create({ path: given, content: 'x' }))).toMatch(message);
+    expect(textOf(await edit({ path: given, old_text: 'a', new_text: 'b' }))).toMatch(message);
+  });
+
+  test.each([
     ['../outside.md', /"\.\."/],
     ['tasks/../../outside.md', /"\.\."/],
     ['tasks//x.md', /empty/],
-    ['tasks\\x.md', /backslashes/],
-    ['tasks/x\n.md', /control/],
+    ['tasks/x\0.md', /control/],
     ['.obsidian/x.md', /Hidden/],
     ['tasks/.x.md', /Hidden/],
     ['', /required/],

@@ -29,17 +29,23 @@ const PICTURES = [
   ['BMP', head => head.startsWith('BM') && head.slice(6, 10) === '\0\0\0\0'],
 ];
 
+// Some PDFs have a few lines of something else first. Text about PDFs may name
+// the marker too, but hardly on a line of its own.
+const PDF_RE = /^\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
+
 /** What a file is, by its first bytes, whatever its name says. */
 export function mediaKind(headBytes) {
   const head = headBytes.toString('latin1');
-  if (head.slice(0, 1024).includes('%PDF-')) return { kind: 'pdf' };
+  if (PDF_RE.test(head.slice(0, 1024))) return { kind: 'pdf' };
   const picture = PICTURES.find(([, matches]) => matches(head));
   return picture ? { kind: 'image', format: picture[0] } : null;
 }
 
 /**
  * Read an open file in a child process.
- * @returns {Promise<object>} What vault-file-worker.js writes, or { error }.
+ * @returns {Promise<object>} What vault-file-worker.js writes, as one object
+ *   with a PDF's pages in `parts`. If it was stopped or crashed, `error` says
+ *   so, beside what it had read by then.
  */
 export function readMedia(fd, options, { workerPath = WORKER, hardMs = HARD_MS } = {}) {
   return new Promise(resolve => {
@@ -63,15 +69,21 @@ export function readMedia(fd, options, { workerPath = WORKER, hardMs = HARD_MS }
     });
     child.on('close', () => {
       clearTimeout(timer);
-      if (late) return resolve({ error: `took longer than ${Math.round(hardMs / 1000)} seconds to read, so reading was stopped` });
-      if (/ERR_MODULE_NOT_FOUND|Cannot find native binding/.test(errors)) {
-        return resolve({ error: 'can\'t be read until Today\'s packages are installed (npm install)' });
-      }
+      const result = {};
       try {
-        resolve(JSON.parse(Buffer.concat(out).toString('utf8')));
+        for (const line of Buffer.concat(out).toString('utf8').split('\n')) {
+          const { part, ...rest } = JSON.parse(line);
+          Object.assign(result, rest);
+          if (part) (result.parts ??= []).push(part);
+        }
       } catch {
-        resolve({ error: 'can\'t be read; it may be damaged, or too large for the memory there is' });
+        // The last line: empty, or never finished.
       }
+      if (result.done) return resolve(result);
+      if (late) result.error = `took longer than ${Math.round(hardMs / 1000)} seconds to read, so reading was stopped`;
+      else if (/ERR_MODULE_NOT_FOUND|Cannot find native binding/.test(errors)) result.error = 'can\'t be read until Today\'s packages are installed (npm install)';
+      else result.error = 'can\'t be read; it may be damaged, or too large for the memory there is';
+      resolve(result);
     });
   });
 }
@@ -81,10 +93,11 @@ const imageBlock = image => ({ type: 'image', data: image.data, mimeType: image.
 export async function readPicture(rel, format, fd, run = readMedia) {
   const picture = await run(fd, { kind: 'image', maxImageChars: MAX_IMAGE_CHARS });
   if (picture.error || !picture.image) return errorResult(`${rel} ${picture.error || 'can\'t be made small enough to show'}`);
-  const { width, height, frames, image } = picture;
+  const { width, height, animated, dark, image } = picture;
   const notes = [`${rel}, a ${format} picture of ${width} × ${height} pixels.`];
   if (image.width !== width) notes.push(`It is shown at ${image.width} × ${image.height}, so fine detail may be lost.`);
-  if (frames > 1) notes.push('It is animated; only the first frame is shown.');
+  if (animated) notes.push('It is animated; only one frame is shown.');
+  if (dark) notes.push('It is see-through and light, so it is shown on a dark background that isn\'t part of it.');
   return { content: [{ type: 'text', text: notes.join(' ') }, imageBlock(image)] };
 }
 
@@ -93,28 +106,43 @@ const listOf = numbers => (numbers.length === 1 ? `Page ${numbers[0]}` : `Pages 
 export async function readPdf(rel, args, fd, maxTextBytes, run = readMedia) {
   const asImages = args.as_images === true;
   const fromPage = clampInt(args.from_page, 1, 1, Number.MAX_SAFE_INTEGER);
-  const pdf = await run(fd, { kind: 'pdf', fromPage, asImages, maxTextBytes, maxImageChars: MAX_IMAGE_CHARS, softMs: SOFT_MS });
-  if (pdf.error) {
-    const more = /^took longer/.test(pdf.error) ? '. Another from_page may work' : '';
-    return errorResult(`${rel} ${pdf.error}${more}`);
+  const fromCharacter = clampInt(args.from_character, 1, 1, Number.MAX_SAFE_INTEGER);
+  const pdf = await run(fd, { kind: 'pdf', fromPage, fromCharacter, asImages, maxTextBytes, maxImageChars: MAX_IMAGE_CHARS, softMs: SOFT_MS });
+  const parts = pdf.parts ?? [];
+  if (parts.length === 0) {
+    const next = !pdf.done && fromPage < pdf.pages ? `. That was page ${fromPage} of ${pdf.pages}; from_page ${fromPage + 1} starts after it` : '';
+    return errorResult(`${rel} ${pdf.error}${next}`);
   }
-  const pagesWhere = test => pdf.parts.filter(test).map(part => part.page);
-  const notes = [`${rel}, a PDF: pages ${pdf.from} to ${pdf.to} of ${pdf.pages}.`];
-  if (pdf.to < pdf.pages) notes.push(`There is more: read on with from_page ${pdf.to + 1}.`);
+  if (fromCharacter > 1 && parts[0].text === '') return errorResult(`Page ${fromPage} of ${rel} has no character ${fromCharacter}`);
+  const to = fromPage + parts.length - 1;
+  const pagesWhere = test => parts.filter(test).map(part => part.page);
+  const notes = [`${rel}, a PDF: pages ${fromPage} to ${to} of ${pdf.pages}.`];
+  if (fromCharacter > 1) notes.push(`Page ${fromPage} starts at character ${fromCharacter}.`);
+  if (pdf.error) {
+    notes.push(`Page ${to + 1} is missing: it ${pdf.error}.`);
+    if (to + 1 < pdf.pages) notes.push(`There is more after it: read on with from_page ${to + 2}.`);
+  } else if (to < pdf.pages) {
+    notes.push(`There is more: read on with from_page ${to + 1}.`);
+  }
   const pictured = pagesWhere(part => part.image);
   if (pictured.length > 0 && !asImages) notes.push(`${listOf(pictured)}: little or no text in the file, as in a scan, so shown as a picture.`);
-  if (pictured.length < pdf.parts.length) {
+  if (pictured.length < parts.length) {
     notes.push('The rest is the text alone: pictures, handwriting and layout are left out, and a table\'s cells may be out of order. Pass as_images true to see the pages.');
   }
   const failed = pagesWhere(part => part.failed);
   if (failed.length > 0) notes.push(`${listOf(failed)} couldn't be read in full.`);
-  const cut = pagesWhere(part => part.cut);
-  if (cut.length > 0) notes.push(`${listOf(cut)}: the text is longer than ${maxTextBytes / 1024} KB and is cut.`);
-  if (pdf.problems.length > 0) notes.push(`Something on these pages may be missing; the PDF reader said: ${pdf.problems.slice(0, 3).join('; ')}.`);
+  for (const { page, cut } of parts.filter(part => part.cut)) {
+    const next = (page === fromPage ? fromCharacter : 1) + cut;
+    notes.push(`The text of page ${page} is longer than ${maxTextBytes / 1024} KB and is cut: read on with from_page ${page} and from_character ${next}.`);
+  }
+  const problems = [...new Set(parts.flatMap(part => part.problems ?? []))];
+  if (problems.length > 0) {
+    notes.push(`${listOf(pagesWhere(part => part.problems?.length))}: something may be missing; the PDF reader said: ${problems.slice(0, 3).join('; ')}.`);
+  }
   if (pdf.attachments > 0) notes.push(`The PDF has ${pdf.attachments} file(s) attached inside it, which can't be read here.`);
 
   const content = [{ type: 'text', text: notes.join(' ') }];
-  for (const part of pdf.parts) {
+  for (const part of parts) {
     content.push({ type: 'text', text: `--- Page ${part.page} ---\n${part.text}` });
     if (part.image) content.push(imageBlock(part.image));
   }

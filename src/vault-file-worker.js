@@ -5,20 +5,25 @@
  *
  * Usage: node src/vault-file-worker.js '<options as JSON>' < file
  * Started by readMedia in mcp-tools/_vault-file-media.js, with the file as
- * its standard input and none of the server's environment. Writes one JSON
- * object to standard output:
+ * its standard input and none of the server's environment. Writes a JSON
+ * object to each line of standard output, a PDF's pages as they are read, so
+ * that a page that never ends doesn't take the ones before it along:
  *
- *   PDF:     { pages, from, to, attachments, problems, parts: [{ page, text, cut, failed, image }] }
- *   picture: { width, height, frames, image }
- *   either:  { error }, a sentence without a subject ("needs a password")
+ *   PDF:     { pages }, then { part: { page, text, cut, failed, problems, image } }
+ *            for each page, then { attachments, done }
+ *   picture: { width, height, animated, dark, image, done }
+ *   either:  { error, done }, a sentence without a subject ("needs a password")
  *
- * where `image` is { data, mimeType, width, height }, data in base64.
+ * where `image` is { data, mimeType, width, height }, data in base64; `cut` is
+ * how much of the page's text is given when that isn't all of it; and `dark`
+ * says that a dark background was put behind a light, see-through picture.
  */
 
 import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { cutToBytes } from './cut-text.js';
 
 // Long edge, in pixels. A letter page is still easy to read at this size, and
 // clients refuse larger pictures in a long conversation.
@@ -31,6 +36,7 @@ const ALMOST_NO_TEXT = 20;
 
 const options = JSON.parse(process.argv[2]);
 const startedAt = Date.now();
+const send = message => new Promise(resolve => { process.stdout.write(`${JSON.stringify(message)}\n`, resolve); });
 
 // pdf.js reports what it can't draw with console.log. Standard output is ours.
 const problems = new Set();
@@ -61,22 +67,46 @@ function encode(canvas, maxChars, { lossless = false } = {}) {
   return encode(drawn(canvas, 0.7), maxChars);
 }
 
-function drawn(source, scale) {
+function drawn(source, scale, background = 'white') {
   const canvas = createCanvas(Math.max(1, Math.round(source.width * scale)), Math.max(1, Math.round(source.height * scale)));
   const context = canvas.getContext('2d');
-  context.fillStyle = 'white';
-  context.fillRect(0, 0, canvas.width, canvas.height);
+  if (background) {
+    context.fillStyle = background;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
   context.drawImage(source, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
 
-function countFrames(data) {
-  if (data.subarray(0, 4).toString('latin1') === 'GIF8') {
-    let frames = 0;
-    for (let at = data.indexOf('21f904', 0, 'hex'); at !== -1; at = data.indexOf('21f904', at + 3, 'hex')) frames++;
-    return Math.max(1, frames);
+/** Whether a picture is see-through, with light parts that white would hide. */
+function needsDarkBackground(image) {
+  const small = drawn(image, Math.min(1, 100 / Math.max(image.width, image.height)), null);
+  const { data } = small.getContext('2d').getImageData(0, 0, small.width, small.height);
+  let seeThrough = false;
+  let weight = 0;
+  let light = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3];
+    if (alpha < 250) seeThrough = true;
+    weight += alpha;
+    light += alpha * (data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11);
   }
-  return data.subarray(0, 100).includes('ANIM') ? 2 : 1;
+  return seeThrough && weight > 0 && light / weight > 200;
+}
+
+function isAnimated(data) {
+  const at = (from, to) => data.subarray(from, to).toString('latin1');
+  if (at(0, 4) === 'GIF8') {
+    const first = data.indexOf('21f904', 0, 'hex');
+    return first !== -1 && data.indexOf('21f904', first + 3, 'hex') !== -1;
+  }
+  if (at(0, 4) === 'RIFF') return at(12, 16) === 'VP8X' && (data[20] & 2) !== 0;
+  if (at(1, 4) === 'PNG') {
+    // An animation says so before the picture's own data.
+    const control = data.indexOf('acTL');
+    return control !== -1 && control < data.indexOf('IDAT');
+  }
+  return at(4, 12) === 'ftypavis';
 }
 
 async function readPicture(data) {
@@ -88,9 +118,10 @@ async function readPicture(data) {
   }
   const { width, height } = image;
   if (!width || !height) return { error: 'can\'t be opened as a picture; it may be damaged' };
-  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)));
   const isJpeg = data[0] === 0xff && data[1] === 0xd8;
-  return { width, height, frames: countFrames(data), image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
+  const dark = !isJpeg && needsDarkBackground(image);
+  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), dark ? '#333333' : 'white');
+  return { width, height, animated: isAnimated(data), dark, image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
 }
 
 /** What was typed into a page's form and written on it as notes, which its text leaves out. */
@@ -115,7 +146,13 @@ function annotationText(annotations) {
 }
 
 async function readPdf(data) {
-  const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  let reader;
+  try {
+    reader = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  } catch {
+    return { error: 'can\'t be read until Today\'s packages are installed (npm install)' };
+  }
+  const { getDocument, OPS } = reader;
   const assets = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
   let pdf;
   try {
@@ -136,12 +173,13 @@ async function readPdf(data) {
   const pages = pdf.numPages;
   const from = options.fromPage;
   if (from > pages) return { error: `has ${pages} page${pages === 1 ? '' : 's'}, so there is no page ${from}` };
-  const parts = [];
+  await send({ pages });
+  let sent = 0;
   let textBytes = 0;
   let imageChars = 0;
 
   for (let number = from; number <= pages; number++) {
-    if (parts.length > 0 && Date.now() - startedAt > options.softMs) break;
+    if (sent > 0 && Date.now() - startedAt > options.softMs) break;
     let part;
     try {
       part = await readPage(pdf, number, OPS);
@@ -151,13 +189,16 @@ async function readPdf(data) {
     const bytes = Buffer.byteLength(part.text);
     const chars = part.image?.data.length ?? 0;
     // The first page always goes out, and is made to fit by itself.
-    if (parts.length > 0 && (textBytes + bytes > options.maxTextBytes || imageChars + chars > options.maxImageChars)) break;
-    parts.push(part);
+    if (sent > 0 && (textBytes + bytes > options.maxTextBytes || imageChars + chars > options.maxImageChars)) break;
+    part.problems = [...problems];
+    problems.clear();
+    await send({ part });
+    sent++;
     textBytes += bytes;
     imageChars += chars;
   }
   const attachments = (await pdf.getAttachments().catch(() => null))?.size ?? 0;
-  return { pages, from, to: from + parts.length - 1, attachments, problems: [...problems], parts };
+  return { attachments };
 }
 
 async function readPage(pdf, number, OPS) {
@@ -167,11 +208,10 @@ async function readPage(pdf, number, OPS) {
   const letters = plain.replace(/\s/g, '').length;
   const text = [plain, annotationText(await page.getAnnotations())].filter(Boolean).join('\n\n');
 
-  const part = { page: number, text };
-  if (Buffer.byteLength(text) > options.maxTextBytes) {
-    part.text = Buffer.from(text).subarray(0, options.maxTextBytes).toString('utf8').replace(/\uFFFD$/, '');
-    part.cut = true;
-  }
+  // Reading on in the page a call starts with, which was too long for one part.
+  const skip = number === options.fromPage ? options.fromCharacter - 1 : 0;
+  const part = { page: number, text: cutToBytes(text.slice(skip), options.maxTextBytes) };
+  if (skip + part.text.length < text.length) part.cut = part.text.length;
   if (options.asImages || letters < ALMOST_NO_TEXT || (letters < LITTLE_TEXT && await hasPicture(page, OPS))) {
     part.image = await renderPage(pdf, page);
     part.failed = !part.image;
@@ -201,4 +241,5 @@ try {
 } catch {
   result = { error: 'can\'t be read; it may be damaged' };
 }
-process.stdout.write(JSON.stringify(result), () => process.exit(0));
+await send({ ...result, done: true });
+process.exit(0);
