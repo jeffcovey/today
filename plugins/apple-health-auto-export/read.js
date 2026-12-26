@@ -3,8 +3,8 @@
 /**
  * Apple Health Auto Export Plugin - Read Command
  *
- * Reads health data exported from the iOS "Health Auto Export" app.
- * Expects JSON files in vault/logs/HealthAutoExport-*.json format.
+ * Reads health data exported from the iOS "Health Auto Export" app: the
+ * HealthAutoExport*.json and HealthAutoExport*.zip files in the logs directory.
  *
  * Output: JSON with entries array matching the health schema:
  *   { id, date, metric_name, value, units, metadata }
@@ -12,6 +12,9 @@
 
 import fs from 'fs';
 import path from 'path';
+import { TZDate } from '@date-fns/tz';
+import AdmZip from 'adm-zip';
+import { getConfiguredTimezone } from '../../src/date-utils.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -19,8 +22,8 @@ const projectRoot = process.env.PROJECT_ROOT || process.cwd();
 const logsDirectory = config.logs_directory || `${process.env.VAULT_PATH}/logs`;
 const retentionDays = config.retention_days || 30;
 const cleanupOldFiles = config.cleanup_old_files !== false;
-// READ_ONLY=true (an MCP server's pre-read sync): read the latest export and
-// leave the older ones in place for the next full sync to clean up.
+// READ_ONLY=true (an MCP server's pre-read sync): read the exports and leave
+// the older ones in place for the next full sync to clean up.
 const readOnly = process.env.READ_ONLY === 'true';
 
 // Metrics to include (if specified, otherwise include all)
@@ -29,55 +32,71 @@ const metricsFilter = config.metrics_filter
   : null;
 
 /**
- * Find the most recent HealthAutoExport file
+ * The app's exports in the logs directory: a .json file, or a .zip holding that
+ * .json with workout routes. Anything else that carries the app's name is
+ * returned as skipped, so a format this reader doesn't know is reported.
  */
-function findLatestExportFile() {
+function listExportFiles() {
   const logsDir = path.join(projectRoot, logsDirectory);
+  const exports = [];
+  const skipped = [];
+  if (!fs.existsSync(logsDir)) return { exports, skipped };
 
-  if (!fs.existsSync(logsDir)) {
-    return null;
+  for (const dirent of fs.readdirSync(logsDir, { withFileTypes: true })) {
+    if (!/HealthAutoExport/i.test(dirent.name)) continue;
+    const readable = !dirent.isDirectory() && /^HealthAutoExport.*\.(json|zip)$/i.test(dirent.name);
+    (readable ? exports : skipped).push(dirent.name);
   }
-
-  const files = fs.readdirSync(logsDir)
-    .filter(f => f.startsWith('HealthAutoExport-') && f.endsWith('.json'))
-    .map(f => {
-      // Parse end date from filename: HealthAutoExport-YYYY-MM-DD-YYYY-MM-DD.json
-      const match = f.match(/HealthAutoExport-\d{4}-\d{2}-\d{2}-(\d{4}-\d{2}-\d{2})\.json$/);
-      return {
-        name: f,
-        path: path.join(logsDir, f),
-        endDate: match ? match[1] : '0000-00-00'
-      };
-    })
-    .sort((a, b) => b.endDate.localeCompare(a.endDate));
-
-  return files[0]?.path || null;
+  return { exports: exports.map(name => ({ name, path: path.join(logsDir, name) })), skipped };
 }
 
 /**
- * Delete all HealthAutoExport files except the latest one
+ * When an export was made, in epoch ms: the time in its name
+ * (HealthAutoExport_YYYYMMDDHHMMSS.zip, the phone's local time), or else the
+ * file's modification time.
  */
-function cleanupOldExportFiles(latestFile) {
-  const logsDir = path.join(projectRoot, logsDirectory);
-
-  if (!fs.existsSync(logsDir)) return [];
-
-  const deleted = [];
-  const files = fs.readdirSync(logsDir)
-    .filter(f => f.startsWith('HealthAutoExport-') && f.endsWith('.json'))
-    .map(f => path.join(logsDir, f))
-    .filter(f => f !== latestFile);
-
-  for (const file of files) {
-    try {
-      fs.unlinkSync(file);
-      deleted.push(path.basename(file));
-    } catch (error) {
-      // Ignore deletion errors
-    }
+function exportedAt(file) {
+  const stamp = file.name.match(/_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/);
+  if (stamp) {
+    const [year, month, day, hour, minute, second] = stamp.slice(1).map(Number);
+    return new TZDate(year, month - 1, day, hour, minute, second, getConfiguredTimezone()).getTime();
   }
+  return fs.statSync(file.path).mtimeMs;
+}
 
-  return deleted;
+/**
+ * The metrics in one export. Throws when it can't be read.
+ */
+function readMetrics(file) {
+  const documents = /\.zip$/i.test(file.name)
+    ? new AdmZip(file.path).getEntries()
+      .filter(entry => !entry.isDirectory && /\.json$/i.test(entry.entryName) && !entry.entryName.startsWith('__MACOSX/'))
+      .map(entry => entry.getData().toString('utf8'))
+    : [fs.readFileSync(file.path, 'utf8')];
+  if (documents.length === 0) throw new Error('no .json file in the zip');
+
+  return documents.flatMap(text => {
+    const metrics = JSON.parse(text)?.data?.metrics;
+    return Array.isArray(metrics) ? metrics : [];
+  });
+}
+
+/**
+ * Read one export: its entries inside the retention period, by ID, and the
+ * last day it has any reading for. Throws when it can't be read or has none.
+ */
+function readExport(file, cutoffDate) {
+  const entries = new Map();
+  let through = '';
+  for (const metric of readMetrics(file)) {
+    for (const reading of Array.isArray(metric.data) ? metric.data : []) {
+      const date = parseDate(reading.date);
+      if (date > through) through = date;
+    }
+    for (const entry of processMetric(metric, cutoffDate)) entries.set(entry.id, entry);
+  }
+  if (!through) throw new Error('no health readings in it');
+  return { ...file, entries, through, exportedAt: exportedAt(file) };
 }
 
 /**
@@ -168,75 +187,74 @@ function processMetric(metric, cutoffDate) {
  * Main function
  */
 function main() {
-  const exportFile = findLatestExportFile();
-
-  if (!exportFile) {
-    console.log(JSON.stringify({
-      entries: [],
-      metadata: {
-        error: 'No HealthAutoExport files found',
-        logs_directory: logsDirectory
-      }
-    }));
-    return;
-  }
-
-  let data;
-  try {
-    const content = fs.readFileSync(exportFile, 'utf8');
-    data = JSON.parse(content);
-  } catch (error) {
-    console.log(JSON.stringify({
-      entries: [],
-      metadata: {
-        error: `Failed to parse ${path.basename(exportFile)}: ${error.message}`
-      }
-    }));
-    return;
-  }
-
-  const metrics = data?.data?.metrics;
-  if (!metrics || !Array.isArray(metrics)) {
-    console.log(JSON.stringify({
-      entries: [],
-      metadata: {
-        error: 'No metrics found in export file',
-        source_file: path.basename(exportFile)
-      }
-    }));
-    return;
-  }
+  const { exports, skipped } = listExportFiles();
+  const warnings = skipped.map(name => `${name} was not loaded: only .json and .zip exports can be read`);
 
   const cutoffDate = getCutoffDate();
-  const allEntries = [];
-  const metricCounts = {};
-
-  for (const metric of metrics) {
-    const entries = processMetric(metric, cutoffDate);
-    allEntries.push(...entries);
-
-    if (entries.length > 0) {
-      metricCounts[metric.name] = entries.length;
+  const loaded = [];
+  for (const file of exports) {
+    try {
+      loaded.push(readExport(file, cutoffDate));
+    } catch (error) {
+      warnings.push(`${file.name} was not loaded: ${error.message}`);
     }
   }
 
-  // Sort by date descending, then by metric name
-  allEntries.sort((a, b) => {
-    const dateCompare = b.date.localeCompare(a.date);
-    if (dateCompare !== 0) return dateCompare;
-    return a.metric_name.localeCompare(b.metric_name);
-  });
+  // A top-level error fails the sync and keeps the rows already loaded.
+  if (loaded.length === 0) {
+    const error = [`No Health Auto Export file could be loaded from ${logsDirectory}`, ...warnings].join(' | ');
+    console.log(JSON.stringify({ error, entries: [] }));
+    return;
+  }
 
-  // Cleanup old files if enabled
-  let deletedFiles = [];
+  // Newest first: the last day of an export is only part of a day, so the
+  // export that runs furthest has the fullest readings.
+  loaded.sort((a, b) =>
+    b.through.localeCompare(a.through) || b.exportedAt - a.exportedAt || b.name.localeCompare(a.name));
+
+  // Load every export, the newest one's reading winning. A sync replaces all of
+  // the source's rows, so an older export that still holds a reading no newer
+  // one has must stay; the rest have nothing left to load.
+  const merged = new Map();
+  const superseded = [];
+  for (const file of loaded) {
+    const sizeBefore = merged.size;
+    for (const [id, entry] of file.entries) {
+      if (!merged.has(id)) merged.set(id, entry);
+    }
+    if (merged.size === sizeBefore && file !== loaded[0]) superseded.push(file);
+  }
+
+  // Sort by date descending, then by metric name
+  const allEntries = [...merged.values()].sort((a, b) =>
+    b.date.localeCompare(a.date) || a.metric_name.localeCompare(b.metric_name));
+
+  const metricCounts = {};
+  for (const { metric_name: name } of allEntries) metricCounts[name] = (metricCounts[name] || 0) + 1;
+
+  const deletedFiles = [];
   if (cleanupOldFiles && !readOnly) {
-    deletedFiles = cleanupOldExportFiles(exportFile);
+    for (const file of superseded) {
+      try {
+        fs.unlinkSync(file.path);
+        deletedFiles.push(file.name);
+      } catch (error) {
+        warnings.push(`${file.name} could not be deleted: ${error.message}`);
+      }
+    }
+  }
+
+  const newest = loaded[0];
+  if (allEntries.length === 0) {
+    warnings.push(`No readings from the last ${retentionDays} days: the newest export, ${newest.name}, ends ${newest.through}`);
   }
 
   console.log(JSON.stringify({
     entries: allEntries,
     metadata: {
-      source_file: path.basename(exportFile),
+      message: `Newest export: ${newest.name}, readings through ${newest.through}`,
+      warnings: warnings.length > 0 ? warnings : undefined,
+      source_files: loaded.map(file => file.name),
       entries_count: allEntries.length,
       metrics_count: Object.keys(metricCounts).length,
       retention_days: retentionDays,

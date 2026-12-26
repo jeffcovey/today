@@ -15,7 +15,14 @@ Setup:
 1. Install "Health Auto Export" on your iOS device from the App Store
 2. Configure it to export to a synced folder (iCloud, Dropbox, etc.)
 3. Set the export destination to `vault/logs/` in your Today vault
-4. The app will create files like `HealthAutoExport-YYYY-MM-DD-YYYY-MM-DD.json`
+4. The app will create files like `HealthAutoExport-YYYY-MM-DD-YYYY-MM-DD.json`,
+   or `HealthAutoExport_YYYYMMDDHHMMSS.zip` when the export includes workout
+   routes. Both are read; the routes are not.
+
+Every export in the folder is loaded, and where two have the same reading the
+newer one is used. Once a newer export has all of an older one's readings from
+the last `retention_days`, the older file is deleted (see `cleanup_old_files`).
+Each sync names the newest export and any that couldn't be loaded.
 
 The export file contains metrics including:
 - Step counts and distance walked
@@ -55,7 +62,7 @@ Example queries:
 read = "./read.js"
 
 [settings]
-logs_directory = { type = "string", default = "vault/logs", description = "Directory containing HealthAutoExport JSON files" }
+logs_directory = { type = "string", default = "vault/logs", description = "Directory containing HealthAutoExport .json or .zip files" }
 retention_days = { type = "number", default = 30, description = "Days of health data to retain in database" }
 metrics_filter = { type = "string", default = "", description = "Comma-separated list of metrics to include (empty = all)" }
-cleanup_old_files = { type = "boolean", default = true, description = "Delete all HealthAutoExport files except the latest one after reading" }
+cleanup_old_files = { type = "boolean", default = true, description = "After reading, delete HealthAutoExport files whose readings are all in newer ones" }
