@@ -104,6 +104,52 @@ function swapped(data, from, to) {
   return changed;
 }
 
+/**
+ * A zip without compression, byte by byte: [name, data, extra field] for each
+ * file, and the sizes at the end where a zip64 has them, if asked for.
+ */
+function rawZipOf(files, { zip64 = false } = {}) {
+  const parts = [];
+  const list = [];
+  let at = 0;
+  for (const [given, data, extra = Buffer.alloc(0)] of files) {
+    const name = Buffer.from(given, 'latin1');
+    const facts = Buffer.alloc(26);
+    facts.writeUInt16LE(20, 0);
+    facts.writeUInt16LE(0x21, 8);
+    facts.writeUInt32LE(zlib.crc32(data), 10);
+    facts.writeUInt32LE(data.length, 14);
+    facts.writeUInt32LE(data.length, 18);
+    facts.writeUInt16LE(name.length, 22);
+    facts.writeUInt16LE(extra.length, 24);
+    parts.push(Buffer.from('PK\x03\x04'), facts, name, extra, Buffer.from(data));
+    const where = Buffer.alloc(14);
+    where.writeUInt32LE(at, 10);
+    list.push(Buffer.from('PK\x01\x02\x14\0'), facts, where, name, extra);
+    at += 30 + name.length + extra.length + data.length;
+  }
+  const names = Buffer.concat(list);
+  const end = Buffer.alloc(22);
+  end.write('PK\x05\x06');
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(names.length, 12);
+  end.writeUInt32LE(at, 16);
+  if (!zip64) return Buffer.concat([...parts, names, end]);
+  end.fill(0xff, 8, 20);
+  const large = Buffer.alloc(56);
+  large.write('PK\x06\x06');
+  large.writeUInt32LE(44, 4);
+  large.writeUInt16LE(45, 12);
+  large.writeUInt16LE(45, 14);
+  for (const [value, place] of [[files.length, 24], [files.length, 32], [names.length, 40], [at, 48]]) large.writeUInt32LE(value, place);
+  const pointer = Buffer.alloc(20);
+  pointer.write('PK\x06\x07');
+  pointer.writeUInt32LE(at + names.length, 8);
+  pointer.writeUInt32LE(1, 16);
+  return Buffer.concat([...parts, names, large, pointer, end]);
+}
+
 /** A TIFF without compression, of three bytes a pixel. */
 function tiffOf(width, height, pixels, more = {}) {
   const tags = { 256: width, 257: height, 258: 8, 259: 1, 262: 2, 273: 8, 277: 3, 278: height, 279: pixels.length, ...more };
@@ -323,6 +369,8 @@ describe('text files', () => {
     expect(textOf(result)).not.toContain('abc');
     put('keys.zip', await archiveOf('zip', { 'server.txt': key }));
     expect(textOf(await read({ path: 'keys.zip/server.txt' }))).toMatch(/keys\.zip\/server\.txt holds a private key/);
+    put('keys.pdf', pdfOf([{ text: `${LETTER}\n${key}` }]));
+    expect(textOf(await read({ path: 'keys.pdf' }))).toMatch(/holds a private key/);
   });
 
   test('today\'s own settings stay closed while profile_fields limits what is shared', async () => {
@@ -709,6 +757,18 @@ describe('Office files and e-books', () => {
       .toBe('One\ttwo\na\tb\n\n--- Headers and footers ---\nTop\n\n--- Footnotes ---\nSmall print\n\n--- Comments ---\nSam: Really?');
   });
 
+  test('what a Word file has beside its text is kept out of it', async () => {
+    const run = words => `<w:r><w:t>${words}</w:t></w:r>`;
+    const box = `<w:txbxContent><w:p>${run('In a box')}</w:p></w:txbxContent>`;
+    const stops = '<w:pPr><w:tabs><w:tab w:val="left"/><w:tab w:val="right"/></w:tabs></w:pPr>';
+    put('a.docx', await docxOf([], {
+      'word/document.xml': `<w:document><w:body><w:p>${run('First')}</w:p><w:p>${stops}${run('Chapter 1')}<w:r><w:tab/><w:t>5</w:t></w:r></w:p>`
+        + `<w:p>${run('B')}<w:del><w:r><w:tab/><w:br/><w:delText>gone</w:delText></w:r></w:del>${run('C')}</w:p>`
+        + `<w:p>${run('before ')}<w:r><mc:AlternateContent><mc:Choice>${box}</mc:Choice><mc:Fallback>${box}</mc:Fallback></mc:AlternateContent></w:r>${run('after')}</w:p></w:body></w:document>`,
+    }));
+    expect((await read({ path: 'a.docx' })).content[1].text).toBe('First\nChapter 1\t5\nBC\nbefore after\n\n--- Text boxes ---\nIn a box');
+  });
+
   test('what a spreadsheet leaves out is said', async () => {
     put('sum.xlsx', await sheetOf('<row r="1"><c r="A1"><v>7</v></c><c r="B1"><f>1+1</f></c></row>'));
     expect((await read({ path: 'sum.xlsx' })).content[0].text).toMatch(/1 cell\(s\) hold a formula whose value isn't in the file/);
@@ -810,6 +870,19 @@ describe('Office files and e-books', () => {
     }));
     expect((await read({ path: 'note.odt' })).content[1].text)
       .toBe('The total is  [Comment by Sam: was 90 & up] 100 [Note: plus tax] , due.\n\n--- Headers and footers ---\nGarden club\nPage one');
+  });
+
+  test('two comments on some words don\'t swallow what is between them, and empty notes aren\'t named', async () => {
+    const comment = (id, words) => `<office:annotation office:name="${id}"><text:p>${words}</text:p></office:annotation>`;
+    put('lease.odt', await archiveOf('zip', {
+      mimetype: 'application/vnd.oasis.opendocument.text',
+      'content.xml': `<office:body><text:p>Rent is ${comment(1, 'check')}900<office:annotation-end office:name="1"/> a month. Deposit ${comment(2, 'paid?')}500<office:annotation-end office:name="2"/> due.</text:p>`
+        + '<table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></office:body>',
+    }));
+    expect((await read({ path: 'lease.odt' })).content[1].text).toBe('Rent is  [Comment: check] 900 a month. Deposit  [Comment: paid?] 500 due.\na\tb');
+    const slide = (words, notes) => `<draw:page><text:p>${words}</text:p><presentation:notes><draw:frame><text:p>${notes}</text:p></draw:frame></presentation:notes></draw:page>`;
+    put('talk.odp', await archiveOf('zip', { mimetype: 'application/vnd.oasis.opendocument.presentation', 'content.xml': `<office:body>${slide('One', '')}${slide('Two', 'slowly')}</office:body>` }));
+    expect((await read({ path: 'talk.odp' })).content[1].text).toBe('One\nTwo\n[Speaker notes] slowly');
   });
 
   test('a locked one is called that, not given as gibberish', async () => {
@@ -928,6 +1001,38 @@ describe('archives', () => {
     put('old.tar', old);
     const [name] = (await paths({ folder: 'old.tar' })).filter(each => !each.endsWith('plain.txt'));
     expect((await read({ path: name })).content[1].text).toBe('cv');
+  });
+
+  test('names that are right already, and files beside others of a like name', async () => {
+    const real = Buffer.from('Привет.txt');
+    const field = Buffer.concat([Buffer.from([0x75, 0x70, real.length + 5, 0, 1]), Buffer.alloc(4), real]);
+    const stored = '\x8f\xe0\xa8\xa2\xa5\xe2.txt';
+    field.writeUInt32LE(zlib.crc32(Buffer.from(stored, 'latin1')), 5);
+    put('field.zip', rawZipOf([[stored, 'hello', field]]));
+    expect(await paths({ folder: 'field.zip' })).toEqual(['field.zip/Привет.txt']);
+    expect((await read({ path: 'field.zip/Привет.txt' })).content[1].text).toBe('hello');
+    put('large.zip', rawZipOf([['a_b.txt', 'one'], ['R\x82sum\x82.txt', 'cv']], { zip64: true }));
+    expect((await read({ path: 'large.zip/a_b.txt' })).content[1].text).toBe('one');
+    expect((await read({ path: 'large.zip/Résumé.txt' })).content[1].text).toBe('cv');
+
+    const utf8 = name => Buffer.from(name).toString('latin1');
+    put('like.zip', swapped(rawZipOf([[utf8('日本.txt'), 'sound'], [utf8('中国.txt'), 'broken'], ['a_1.txt', 'x'], ['a-1.txt', 'y']]), 'broken', 'Broken'));
+    expect((await read({ path: 'like.zip/日本.txt' })).content.map(c => c.text)).toEqual(['like.zip/日本.txt, lines 1 to 1 of 1.', 'sound']);
+    expect(textOf(await read({ path: 'like.zip/中国.txt' }))).toMatch(/archive is damaged/);
+    expect((await read({ path: 'like.zip/a_1.txt' })).content[1].text).toBe('x');
+  });
+
+  test('a list of what is in a damaged one says so', async () => {
+    const tar = await archiveOf('tar', { 'a.txt': 'x'.repeat(600), 'b.txt': 'x'.repeat(5000) });
+    put('cut.tar', tar.subarray(0, 4000));
+    expect((await list({ folder: 'cut.tar' })).lead).toMatch(/The archive is damaged/);
+    expect((await read({ path: 'cut.tar' })).content[0].text).toMatch(/The archive is damaged/);
+    put('cut.tgz', zlib.gzipSync(Buffer.concat([tar, Buffer.from(Array.from({ length: 5000 }, (_, i) => (i * i) % 251))])).subarray(0, 150));
+    expect((await list({ folder: 'cut.tgz' })).lead).toMatch(/The archive is damaged/);
+    put('cut.zip', rawZipOf([['a.txt', 'x'.repeat(600)]]).subarray(0, 400));
+    expect(textOf(await read({ path: 'cut.zip' }))).toMatch(/may be damaged, or cut short/);
+    put('sound.tar', tar);
+    expect((await list({ folder: 'sound.tar' })).lead).not.toMatch(/damaged/);
   });
 
   test('a damaged one says so with what it gives', async () => {

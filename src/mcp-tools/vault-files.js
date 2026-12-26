@@ -28,7 +28,7 @@ import { addedRisk } from '../vault-text-risks.js';
 import { fileKind, HEAD_BYTES } from '../vault-files/kind.js';
 import { fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText } from '../vault-files/text.js';
 import { clampInt, formatInstant } from './_shared.js';
-import { readerReply, runReader } from './_vault-file-reader.js';
+import { DAMAGED, readerReply, runReader } from './_vault-file-reader.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const WRITE_MAX_LENGTH = 100 * 1000;
@@ -330,11 +330,12 @@ async function lookInside(file, recursive) {
   if (closed) return { error: `${file.rel} ${closed}` };
   const handle = await fs.promises.open(file.abs, 'r');
   try {
-    const { name = file.rel, listing, error } = await runReader(handle.fd, { names: [file.rel, file.abs], inner: file.inner, list: true, recursive });
+    const { name = file.rel, listing, error, damaged } = await runReader(handle.fd, { names: [file.rel, file.abs], inner: file.inner, list: true, recursive });
     if (error) return { error: `${name} ${error}` };
     return {
       where: listing.inner ? `${name}/${listing.inner}` : name,
       type: listing.type,
+      damaged,
       hidden: listing.hidden,
       entries: listing.entries.map(entry => ({ ...entry, rel: `${name}/${entry.path}` })),
     };
@@ -359,6 +360,7 @@ async function listVaultFiles(args = {}, ctx = {}) {
   let left = { hidden: 0, links: 0, closed: 0, linkedFolders: [] };
   let where = folder.rel ? `in ${folder.rel}` : 'at the top of the vault';
   let isArchive = false;
+  const archiveNotes = [];
   if (folder.ok && folder.exists) {
     ({ entries, left } = await walk(folder, { recursive, matches }, ctx));
   } else {
@@ -370,6 +372,7 @@ async function listVaultFiles(args = {}, ctx = {}) {
     left.hidden = inside.hidden;
     where = `in ${inside.where}, an archive (${inside.type})`;
     isArchive = true;
+    if (inside.damaged) archiveNotes.push(DAMAGED);
   }
 
   const limit = clampInt(args.limit, LIST_DEFAULT_LIMIT, 1, LIST_MAX_LIMIT);
@@ -399,6 +402,7 @@ async function listVaultFiles(args = {}, ctx = {}) {
     notes.push(`Not looked into, as they are links: ${left.linkedFolders.length} folder(s) (${some}${left.linkedFolders.length > 5 ? ', …' : ''}). List them by themselves.`);
   }
   if (left.closed > 0) notes.push(`${left.closed} folder(s) couldn't be opened.`);
+  notes.push(...archiveNotes);
   if (isArchive && shown.some(entry => entry.modified)) notes.push('Times are as the archive has them, with no time zone.');
   return jsonResult(shown.map(({ rel, isFolder, size, modified }) => ({
     path: rel,

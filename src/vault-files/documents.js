@@ -58,7 +58,7 @@ export function markupText(markup, { line, tab = null, only = null, skip = null 
       if (skip?.test(name) && !single) skipping = Math.max(0, skipping + (closes ? -1 : 1));
       if (closes) open.pop();
       else if (!single) open.push(name);
-      if (closes || single) {
+      if ((closes || single) && !skipping) {
         if (line.test(name)) out += '\n';
         else if (tab?.test(name)) out += '\t';
       }
@@ -67,6 +67,28 @@ export function markupText(markup, { line, tab = null, only = null, skip = null 
     }
   }
   return out;
+}
+
+/**
+ * Markup without its elements of one name, which `instead` is given the inside
+ * and the attributes of, to say what goes in their place.
+ */
+function without(markup, name, instead = () => '') {
+  let out = '';
+  let at = 0;
+  let depth = 0;
+  let opened = null;
+  for (const tag of markup.matchAll(new RegExp(`<(/?)${name}(?=[\\s/>])([^>]*)>`, 'gi'))) {
+    const [all, closes, attributes] = tag;
+    if (attributes.endsWith('/')) continue;
+    if (!closes) {
+      if (depth++ === 0) opened = { from: tag.index, inside: tag.index + all.length, attributes };
+    } else if (depth > 0 && --depth === 0) {
+      out += markup.slice(at, opened.from) + instead(markup.slice(opened.inside, tag.index), opened.attributes);
+      at = tag.index + all.length;
+    }
+  }
+  return out + markup.slice(at);
 }
 
 const neat = text => text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
@@ -98,17 +120,27 @@ export async function readWord(source, name, paths) {
   const wanted = paths.filter(each => /^word\/(document|header|footer|footnotes|endnotes|comments)\d*\.xml$/.test(each));
   const files = await unpackSome(source, name, wanted);
   if (!files) return null;
+  const boxes = [];
+  const plain = markup => neat(markupText(markup
+    // The last line of a table's cell ends with the cell.
+    .replace(/<\/w:p>\s*<\/w:tc>/g, '</w:tc>')
+    .replace(/<w:noBreakHyphen\/>/g, '<w:t>-</w:t>')
+    .replace(/<w:comment\s[^>]*?w:author="([^"]*)"[^>]*>/g, '$&<w:t>$1: </w:t>'),
+  // What was moved or deleted is still in there.
+  { line: /^w:(p|br|cr|tr)$/, tab: /^w:(tab|tc)$/, only: /:t$/, skip: /^w:(moveFrom|del|tabs)$/ }));
   const textOf = kind => {
-    const texts = wanted.filter(each => new RegExp(`^word/(${kind})\\d*\\.xml$`).test(each)).sort((a, b) => number(a) - number(b)).map(each => neat(markupText((files.get(each)?.toString('utf8') ?? '')
-      // The last line of a table's cell ends with the cell.
-      .replace(/<\/w:p>\s*<\/w:tc>/g, '</w:tc>')
-      .replace(/<w:noBreakHyphen\/>/g, '<w:t>-</w:t>')
-      .replace(/<w:comment\s[^>]*?w:author="([^"]*)"[^>]*>/g, '$&<w:t>$1: </w:t>'),
-    // What was moved or deleted is still in there, and a text box is twice.
-    { line: /^w:(p|br|cr|tr)$/, tab: /^w:(tab|tc)$/, only: /:t$/, skip: /^(mc:Fallback|w:(moveFrom|del|tabs))$/ })));
+    const texts = wanted.filter(each => new RegExp(`^word/(${kind})\\d*\\.xml$`).test(each)).sort((a, b) => number(a) - number(b)).map(each => {
+      // A text box is in there twice, for old versions of Word and new ones, in the middle of what is around it.
+      const once = without(files.get(each)?.toString('utf8') ?? '', 'mc:Fallback');
+      return plain(without(once, 'w:txbxContent', box => {
+        boxes.push(plain(box));
+        return '';
+      }));
+    });
     return [...new Set(texts)].filter(Boolean).join('\n');
   };
-  const text = sectioned([['', textOf('document')], ['Headers and footers', textOf('header|footer')], ['Footnotes', textOf('footnotes')], ['Endnotes', textOf('endnotes')], ['Comments', textOf('comments')]]);
+  const [body, edges, footnotes, endnotes, comments] = ['document', 'header|footer', 'footnotes', 'endnotes', 'comments'].map(textOf);
+  const text = sectioned([['', body], ['Text boxes', boxes.filter(Boolean).join('\n')], ['Headers and footers', edges], ['Footnotes', footnotes], ['Endnotes', endnotes], ['Comments', comments]]);
   return { text, what: 'a Word document', notes: [ONLY_TEXT] };
 }
 
@@ -195,7 +227,8 @@ export async function readSlides(source, name, paths) {
     .map(([tag]) => links.get(attribute(tag, 'r:id'))).filter(path => files.has(path));
   if (slides.length === 0) slides = wanted.filter(path => /^ppt\/slides\/[^/]+\.xml$/.test(path)).sort((a, b) => number(a) - number(b));
 
-  const said = path => neat(markupText(read(path), { line: /^a:(p|br)$/, tab: /^a:tc$/, only: /^a:t$/ }));
+  // A paragraph at the end of a table's cell ends with the cell.
+  const said = path => neat(markupText(read(path).replace(/<\/a:p>(\s*<\/a:txBody>)/g, '$1'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
   const text = slides.map((path, i) => {
     const others = [...targets(path).values()];
     const hidden = /<p:sld\s[^>]*show="0"/.test(read(path)) ? ' (hidden)' : '';
@@ -214,14 +247,20 @@ const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 /** The text of a piece of OpenDocument, with its comments and footnotes marked as such. */
 function openDocumentText(markup) {
   const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' '));
-  return neat(markupText(markup
-    .replace(/<text:s\b[^>]*\/>/g, ' ')
-    .replace(/<office:annotation\b[^>]*>([^]*?)<\/office:annotation>/g, (_all, comment) => {
-      const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
-      return ` [Comment${who ? ` by ${who}` : ''}: ${inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''))}] `;
-    })
-    .replace(/<text:note\b[^>]*>([^]*?)<\/text:note>/g, (_all, note) => ` [Note: ${inside(note.replace(/<text:note-citation\b[^]*?<\/text:note-citation>/, ''))}] `)
-    .replace(/<presentation:notes\b[^>]*>/g, '$&<text:p>[Speaker notes]</text:p>'), ODF_TEXT));
+  let marked = markup.replace(/<text:s(\s[^>]*)?\/>/g, ' ')
+    // The last line of a table's cell ends with the cell.
+    .replace(/<\/text:(p|h)>\s*<\/table:table-cell>/g, '</table:table-cell>');
+  marked = without(marked, 'office:annotation', comment => {
+    const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
+    const said = inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''));
+    return ` [Comment${who ? ` by ${who}` : ''}: ${said}] `;
+  });
+  marked = without(marked, 'text:note', note => ` [Note: ${inside(without(note, 'text:note-citation'))}] `);
+  marked = without(marked, 'presentation:notes', notes => {
+    const said = inside(notes);
+    return said && `<text:p>[Speaker notes] ${said}</text:p>`;
+  });
+  return neat(markupText(marked, ODF_TEXT));
 }
 
 /** An OpenDocument text or presentation. */
@@ -235,7 +274,9 @@ export async function readOpenDocument(source, name) {
   return { text, what: 'an OpenDocument file', notes: [ONLY_TEXT] };
 }
 
-const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i, skip: /^(script|style)$/i };
+const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i };
+// What a script holds can look like tags.
+const pageText = markup => neat(markupText(without(without(markup, 'script'), 'style'), HTML_TEXT));
 
 export async function readEpub(source, name, paths) {
   const files = await unpackSome(source, name, paths.filter(path => path === 'META-INF/container.xml' || /\.(opf|x?html?|xml)$/i.test(path)));
@@ -259,7 +300,7 @@ export async function readEpub(source, name, paths) {
   const locked = new Set([...read('META-INF/encryption.xml').matchAll(/<(?:\w+:)?CipherReference\s[^>]*>/g)].map(([tag]) => addressed('', attribute(tag, 'URI') ?? '')));
   if (chapters.some(each => locked.has(each))) return PROTECTED;
   const missing = chapters.filter(path => !files.has(path)).length;
-  const text = chapters.map(path => neat(markupText(read(path), HTML_TEXT))).filter(Boolean).join('\n\n');
+  const text = chapters.map(path => pageText(read(path))).filter(Boolean).join('\n\n');
   const notes = [ONLY_TEXT];
   if (missing > 0) notes.push(`${missing} of its ${chapters.length} parts couldn't be read.`);
   return { text, what: 'an e-book', notes };
@@ -284,7 +325,7 @@ export function readMobi(source) {
     parts.push(packing === 2 ? unpackPalm(packed) : packed);
   }
   const text = new TextDecoder(encoding).decode(Buffer.concat(parts));
-  return { text: /<(html|p|div|br)\b/i.test(text) ? neat(markupText(text, HTML_TEXT)) : neat(text), what: 'an e-book', notes: [ONLY_TEXT] };
+  return { text: /<(html|p|div|br)\b/i.test(text) ? pageText(text) : neat(text), what: 'an e-book', notes: [ONLY_TEXT] };
 }
 
 function withoutTrailers(record, flags) {
@@ -327,7 +368,8 @@ export async function readOldOffice(source) {
   } catch {
     return null;
   }
-  const stream = name => XLSX.CFB.find(files, name)?.content;
+  // At the top, and not of a file put into this one.
+  const stream = name => XLSX.CFB.find(files, `/${name}`)?.content;
   if (stream('EncryptedPackage')) return LOCKED;
   if (stream('WordDocument')) return readOldWord(source);
   if (stream('Workbook') || stream('Book')) return readSheets(source);

@@ -27,13 +27,13 @@
 
 import fs from 'fs';
 import zlib from 'zlib';
-import { checkArchive, listArchive, MAX_UNPACKED, tooLargeText, unpack, wasDamaged } from './archive.js';
+import { checkArchive, listArchive, MAX_UNPACKED, setDamaged, tooLargeText, unpack, wasDamaged } from './archive.js';
 import { oldSlidePictures, readEpub, readMobi, readOldOffice, readOpenDocument, readSheets, readSlides, readWord, zippedKind } from './documents.js';
 import { fileKind, HEAD_BYTES } from './kind.js';
 import { MissingPackageError } from './packages.js';
 import { openPdf } from './pdf.js';
 import { openTiff, readPicture } from './pictures.js';
-import { bufferSource, fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText, wholeOf, wordsIn } from './text.js';
+import { bufferSource, fileSource, holdsKey, plainName, READ_MAX_BYTES, readTextPart, sizeText, wholeOf, wordsIn } from './text.js';
 
 const options = JSON.parse(process.argv[2]);
 const startedAt = Date.now();
@@ -97,7 +97,8 @@ const partsOf = path => path.split('/');
  * goes on inside it, or a folder.
  */
 function findEntry(entries, inner) {
-  const files = entries.filter(entry => !entry.isFolder);
+  // The last first: a tar can hold a file again after it changed.
+  const files = entries.filter(entry => !entry.isFolder).reverse();
   const folders = new Set(entries.flatMap(({ path, isFolder }) => partsOf(path).map((_, i, all) => all.slice(0, i + 1).join('/')).slice(0, isFolder ? undefined : -1)));
   for (const plain of [path => path, plainPath]) {
     const asked = plain(inner);
@@ -130,7 +131,7 @@ async function follow(file, inner, forListing) {
       if (folder && forListing) return { ...file, archive, inner: folder };
       return { ...file, error: folder ? `has a folder ${inner}, not a file; list_vault_files shows what is in it` : `has no ${inner} in it. list_vault_files shows what is` };
     }
-    const result = entry.data ? { source: bufferSource(entry.data) } : await unpack(file.source, file.names[0], entry);
+    const result = entry.data ? { source: bufferSource(entry.data) } : await unpack(file.source, file.names[0], entry, { entries: archive.entries });
     const name = `${file.name}/${entry.path}`;
     if (result.error) return { name, error: result.error };
     file = { source: result.source, name, names: [name] };
@@ -140,6 +141,7 @@ async function follow(file, inner, forListing) {
 }
 
 function listing({ name, archive, inner }) {
+  if (archive.damaged) setDamaged();
   const files = archive.entries.filter(({ path }) => !inner || path.startsWith(`${inner}/`));
   const visible = files.filter(({ path }) => !isHidden(path));
   const strip = inner ? inner.length + 1 : 0;
@@ -178,6 +180,7 @@ async function readZip(file) {
   const archive = await listArchive(source, names[0]);
   if (!archive) return null;
   if (archive.locked) return { error: 'needs a password, so it can\'t be opened here' };
+  if (archive.damaged) setDamaged();
   const paths = archive.entries.filter(entry => !entry.isFolder).map(entry => entry.given);
   const kind = zippedKind(paths, names[0]);
   if (paths.includes('encrypted-package')) return { error: 'needs a password, so it can\'t be opened here' };
@@ -201,6 +204,7 @@ async function readZip(file) {
 
 /** An archive read as a file: what is in it, a line for each. */
 function describeArchive(file, archive) {
+  if (archive.damaged) setDamaged();
   const { name } = file;
   const files = archive.entries.filter(entry => !entry.isFolder);
   const visible = files.filter(({ path }) => !isHidden(path));
@@ -228,6 +232,7 @@ async function readPages(file, opened) {
     } catch {
       part = { page: number, text: '', failed: true };
     }
+    if (holdsKey(part.text)) return { error: 'holds a private key, so it isn\'t read out here' };
     const bytes = Buffer.byteLength(part.text);
     const chars = part.image?.data.length ?? 0;
     // The first page always goes out, and is made to fit by itself.
@@ -267,7 +272,7 @@ async function read(file) {
   }
   if (kind === 'zip') {
     const zip = await readZip(file);
-    if (zip) return zip;
+    return zip ?? { error: 'can\'t be opened as an archive; it may be damaged, or cut short' };
   }
   if (kind === 'mobi') {
     const book = readMobi(source);

@@ -15,6 +15,8 @@ const UTF16_RE = /^(fffe|feff)/;
 // PEM and OpenPGP, SSH2, and PuTTY keys.
 const PRIVATE_KEY_RE = /---- ?BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)? ?----|(?:^|\n)PuTTY-User-Key-File-\d/;
 
+export const holdsKey = text => PRIVATE_KEY_RE.test(text);
+
 export function fileSource(fd) {
   const { size } = fs.fstatSync(fd);
   return {
@@ -149,7 +151,7 @@ export function readTextPart(source, { name, what = '', notes = [], isMarkdown =
   };
 
   for (const text of decoded(source, how.encoding)) {
-    if (!keepKeys && PRIVATE_KEY_RE.test(tail + text)) return { error: 'holds a private key, so it isn\'t read out here' };
+    if (!keepKeys && holdsKey(tail + text)) return { error: 'holds a private key, so it isn\'t read out here' };
     tail = (tail + text).slice(-100);
     let at = 0;
     for (let next = text.indexOf('\n'); next !== -1; next = text.indexOf('\n', at)) {

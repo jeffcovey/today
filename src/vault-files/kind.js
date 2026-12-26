@@ -21,7 +21,7 @@ const SOUND_OR_VIDEO = [
   /^(ID3|OggS|fLaC|MThd|FLV\x01|\.RMF|\x1aE\xdf\xa3|0&\xb2u\x8ef\xcf\x11|FORM[^]{4}AIF|\0\0\x01[\xb3\xba]|#!AMR)/,
   /^RIFF[^]{4}(WAVE|AVI |RMID)/,
   // Not a Canon camera's raw photo, which starts like a film.
-  /^[^]{4}(ftyp(?!crx )|moov|mdat|wide|free)/,
+  /^[\0-\x1f][^]{3}(ftyp(?!crx )|moov|mdat|wide|free)/,
   // An MPEG audio frame: twelve set bits, then a layer, bit rate and sample rate that exist.
   /^\xff[\xe2-\xe7\xf2-\xf7\xfa-\xff][\x10-\xeb]/,
 ];
