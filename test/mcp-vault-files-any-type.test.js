@@ -1,14 +1,20 @@
 /**
  * list_vault_files, and read_vault_file on files that aren't Markdown, called
- * directly on a temporary vault. PDFs and pictures go through the real worker.
+ * directly on a temporary vault. All but small text files go through the real worker.
  */
 
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
+import SevenZip from '7z-wasm';
+import UTIF from 'utif2';
+import XLSX from '@e965/xlsx';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { tools, READ_MAX_BYTES } from '../src/mcp-tools/vault-files.js';
-import { readMedia, readPdf, readPicture, MAX_IMAGE_CHARS } from '../src/mcp-tools/_vault-file-media.js';
+import { tools } from '../src/mcp-tools/vault-files.js';
+import { readerReply, runReader } from '../src/mcp-tools/_vault-file-reader.js';
+import { unpack } from '../src/vault-files/archive.js';
+import { bufferSource, READ_MAX_BYTES } from '../src/vault-files/text.js';
 import { clearConfigCache } from '../src/config.js';
 
 const byName = Object.fromEntries(tools.map(t => [t.name, t]));
@@ -65,6 +71,48 @@ function pdfOf(pages, { trailer = '', tall = false } = {}) {
   out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R ${trailer} >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(out, 'latin1');
 }
+
+const replyTo = (result, asked) => readerReply(result, { rel: 'a.pdf', fromPage: 1, fromCharacter: 1, ...asked });
+
+/** What the reader says of a file, before it is put into words. */
+async function run(rel, options, setup) {
+  const fd = fs.openSync(path.join(vault, rel), 'r');
+  try {
+    return await runReader(fd, { names: [rel], ...options }, setup);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function archiveOf(type, files, switches = []) {
+  const seven = await SevenZip({ print: () => {}, printErr: () => {} });
+  seven.FS.mkdir('/box');
+  seven.FS.chdir('/box');
+  for (const [name, data] of Object.entries(files)) {
+    seven.FS.mkdirTree(path.posix.dirname(`/box/${name}`));
+    seven.FS.writeFile(`/box/${name}`, data);
+  }
+  seven.callMain(['a', `-t${type}`, ...switches, '/made', '.']);
+  const made = seven.FS.readdir('/').find(name => name.startsWith('made'));
+  return Buffer.from(seven.FS.readFile(`/${made}`));
+}
+
+const docxOf = (paragraphs, more = {}) => archiveOf('zip', {
+  '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+  'word/document.xml': `<w:document xmlns:w="w"><w:body>${paragraphs.map(text => `<w:p><w:r><w:t>${text.replace('&', '&amp;')}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`,
+  ...more,
+});
+
+/** An Office file up to 2003: a little file system of streams. */
+function oldOfficeOf(streams) {
+  const files = XLSX.CFB.utils.cfb_new();
+  for (const [name, data] of Object.entries(streams)) XLSX.CFB.utils.cfb_add(files, name, data);
+  return Buffer.from(XLSX.CFB.write(files, { type: 'buffer' }));
+}
+
+const smallJpeg = () => createCanvas(8, 8).toBuffer('image/jpeg');
+
+const HEIC = 'AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAX1tZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAABoQABAAAAAAAAACUAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAA5waXRtAAAAAAABAAAA/WlwcnAAAADdaXBjbwAAAHZodmNDAQNwAAAAkAAAAAAAHvAA/P34+AAADwNgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAHroCQGEAAQAqQgEBA3AAAAMAkAAAAwAAAwAeoCCBBZbq5Ka5uAhoMCAAAAMDIAAAAwAhYgABAAZEAcFzwIkAAAATY29scm5jbHgAAQANAAaAAAAAFGlzcGUAAAAAAAAAQAAAAEAAAAAoY2xhcAAAAEAAAAABAAAAMAAAAAEAAAAAAAAAAv////AAAAACAAAAEHBpeGkAAAAAAwgICAAAABhpcG1hAAAAAAAAAAEAAQWBAgMFhAAAAC1tZGF0AAAAISgBrxmA70mlv//ihh/5rWv+v7IXhfxCZn/D5h/v+mNtbw==';
 
 const LETTER = `Dear reader,\n${'This page has quite a few words on it. '.repeat(2)}\n${'And it goes on for a while longer.\n'.repeat(8)}`;
 
@@ -137,7 +185,7 @@ describe('list_vault_files', () => {
     put('.obsidian/x.json', '{}');
     put('a.txt', 'x');
     fs.symlinkSync(root, path.join(vault, 'up'));
-    for (const [folder, message] of [['..', /"\.\."/], ['a/../..', /"\.\."/], ['up', /outside the vault/], ['.obsidian', /Hidden/], ['a.txt', /not a folder/], ['none', /no folder none/], [root, /relative/]]) {
+    for (const [folder, message] of [['..', /"\.\."/], ['a/../..', /"\.\."/], ['up', /outside the vault/], ['.obsidian', /Hidden/], ['a.txt', /a\.txt is not a folder/], ['a.txt/b', /a\.txt is not a folder/], ['none', /no folder none/], [root, /relative/]]) {
       expect((await list({ folder })).error).toMatch(message);
     }
   });
@@ -185,26 +233,41 @@ describe('text files', () => {
     expect((await read({ path: 'pdf.md' })).content[1].text).toBe(`%PDF-1.7 ${note}`);
   });
 
-  test('a text file too large to read here says so', async () => {
-    put('huge.csv', 'a,b\n');
-    fs.truncateSync(path.join(vault, 'huge.csv'), 0);
-    const fd = fs.openSync(path.join(vault, 'huge.csv'), 'w');
-    fs.writeSync(fd, 'a,b\n'.repeat(3000));
-    fs.writeSync(fd, 'x', 51 * 1024 * 1024);
-    fs.closeSync(fd);
-    expect(textOf(await read({ path: 'huge.csv' }))).toMatch(/is 51\.0 MB; text files over 50\.0 MB/);
+  test('one of any size is read, in parts', async () => {
+    const line = `${'x'.repeat(99)}\n`;
+    put('long.csv', `first\n${line.repeat(20000)}last`);
+    const start = await read({ path: 'long.csv' });
+    expect(start.content[0].text).toMatch(/lines 1 to \d+ of 20002\. There is more: read on with from_line \d+\./);
+    expect(Buffer.byteLength(start.content[1].text)).toBeLessThanOrEqual(READ_MAX_BYTES);
+    expect((await read({ path: 'long.csv', from_line: 20001 })).content[1].text).toBe(`${line}last`);
+    expect(textOf(await read({ path: 'long.csv', from_line: 20003 }))).toMatch(/has 20002 lines, so there is no line 20003/);
   });
 
-  test('a file it can\'t read says so, and gives none of it', async () => {
+  test('text that starts as an archive does is text', async () => {
+    for (const text of ['PK, the initials\n', 'BZh9 is how bzip2 files start\n']) {
+      put('note.txt', text);
+      expect((await read({ path: 'note.txt' })).content[1].text).toBe(text);
+    }
+  });
+
+  test('of an unknown kind of file, the words in it are given, and called that', async () => {
+    const wide = Buffer.from('And a second one in wide letters', 'utf16le');
+    put('old.xyz', Buffer.concat([Buffer.from([1, 2, 0, 0, 3]), Buffer.from('A letter to the garden club about roses'), Buffer.alloc(9), wide, Buffer.alloc(9), Buffer.from('zq#$%!~^')]));
+    const result = await read({ path: 'old.xyz' });
+    expect(result.content[0].text).toMatch(/of a kind that can't be opened here.*readable text found in it.*may be missing/);
+    expect(result.content[1].text).toBe('A letter to the garden club about roses\nAnd a second one in wide letters');
+  });
+
+  test('a file with nothing to show says so', async () => {
     put('song.mp3', Buffer.concat([Buffer.from('ID3 lyrics'), Buffer.alloc(100)]));
-    put('late.bin', Buffer.concat([Buffer.alloc(20000, 'lyrics '), Buffer.alloc(5000)]));
-    put('noise.bin', Buffer.from(Array.from({ length: 5000 }, (_, i) => 1 + (i * 7919) % 255)));
-    for (const given of ['song.mp3', 'late.bin', 'noise.bin']) {
+    put('film.mp4', Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(100)]));
+    for (const given of ['song.mp3', 'film.mp4']) {
       const result = await read({ path: given });
       expect(result.isError).toBe(true);
-      expect(textOf(result)).toMatch(/can't be read here\. Nothing of it was read/);
-      expect(textOf(result)).not.toContain('lyrics');
+      expect(textOf(result)).toMatch(/is sound or video, and a tool can hand over only text and pictures/);
     }
+    put('noise.bin', Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 9)));
+    expect(textOf(await read({ path: 'noise.bin' }))).toMatch(/no readable text was found/);
     fs.mkdirSync(path.join(vault, 'folder'));
     expect(textOf(await read({ path: 'folder' }))).toMatch(/is a folder/);
   });
@@ -221,6 +284,8 @@ describe('text files', () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/private key/);
     expect(textOf(result)).not.toContain('abc');
+    put('keys.zip', await archiveOf('zip', { 'server.txt': key }));
+    expect(textOf(await read({ path: 'keys.zip/server.txt' }))).toMatch(/keys\.zip\/server\.txt holds a private key/);
   });
 
   test('today\'s own settings stay closed while profile_fields limits what is shared', async () => {
@@ -316,19 +381,12 @@ describe('PDFs', () => {
     }
   });
 
-  test('in an archive don\'t pass for the whole of it', async () => {
+  test('in a damaged archive don\'t pass for the whole of it', async () => {
     const pdf = pdfOf([{ text: LETTER }]);
-    const tar = Buffer.concat([Buffer.alloc(512), pdf, Buffer.alloc(1024)]);
-    tar.write('a.pdf', 0);
-    tar.write('ustar', 257);
-    put('two.tar', tar);
     put('two.zip', Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(26), Buffer.from('a.pdf'), pdf, Buffer.alloc(500)]));
-    put('two.a', Buffer.concat([Buffer.from(`!<arch>\n${'a.pdf/'.padEnd(58)}\`\n`), pdf, Buffer.alloc(500)]));
     put('two.rar', Buffer.concat([Buffer.from('Rar!\x1a\x07\0'), Buffer.alloc(45), Buffer.from('a.pdf'), pdf, Buffer.alloc(500)]));
-    put('v7.tar', Buffer.concat([Buffer.from('a.pdf'), Buffer.alloc(507), pdf, Buffer.alloc(500)]));
     put('two.cpio', Buffer.concat([Buffer.from([0xc7, 0x71]), Buffer.alloc(24), Buffer.from('a.pdf\0'), pdf, Buffer.alloc(500)]));
-    put('long.zip', Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(26), Buffer.from('a'.repeat(98)), pdf, Buffer.alloc(500)]));
-    for (const name of ['two.tar', 'two.zip', 'long.zip', 'two.a', 'two.rar', 'v7.tar', 'two.cpio']) expect(textOf(await read({ path: name }))).toMatch(/can't be read here/);
+    for (const name of ['two.zip', 'two.rar', 'two.cpio']) expect(textOf(await read({ path: name }))).not.toMatch(/a PDF: pages/);
   });
 
   test('a page without text comes as a picture', async () => {
@@ -353,8 +411,8 @@ describe('PDFs', () => {
     expect(picturesOf(result)).toHaveLength(1);
     expect(textOf(result)).toContain('Dear reader');
     expect(result.content[0].text).not.toMatch(/text alone|little or no text/);
-    const undrawn = async () => ({ pages: 1, done: true, parts: [{ page: 1, text: 'x', failed: true, image: null }] });
-    expect((await readPdf('a.pdf', { as_images: true }, 0, 1024, undrawn)).content[0].text).not.toMatch(/as_images/);
+    const undrawn = { format: 'PDF', pages: 1, done: true, parts: [{ page: 1, text: 'x', failed: true, image: null }] };
+    expect(replyTo(undrawn, { asImages: true }).content[0].text).not.toMatch(/as_images/);
   });
 
   test('what was typed into a form is there', async () => {
@@ -386,21 +444,12 @@ describe('PDFs', () => {
     expect(textOf(await read({ path: 'long.pdf', from_page: 41 }))).toMatch(/has 40 pages, so there is no page 41/);
 
     put('scans.pdf', pdfOf([{ picture: true }, { picture: true }, { picture: true }]));
-    const fd = fs.openSync(path.join(vault, 'scans.pdf'), 'r');
-    try {
-      const whole = await readMedia(fd, { kind: 'pdf', fromPage: 1, fromCharacter: 1, maxTextBytes: 1000, maxImageChars: MAX_IMAGE_CHARS, softMs: 60000 });
-      const one = whole.parts[0].image.data.length;
-      const again = fs.openSync(path.join(vault, 'scans.pdf'), 'r');
-      const small = await readMedia(again, { kind: 'pdf', fromPage: 1, fromCharacter: 1, maxTextBytes: 1000, maxImageChars: Math.round(one * 2.5), softMs: 60000 });
-      fs.closeSync(again);
-      expect([whole.parts.length, small.parts.length]).toEqual([3, 2]);
-      const tiny = fs.openSync(path.join(vault, 'scans.pdf'), 'r');
-      const squeezed = await readMedia(tiny, { kind: 'pdf', fromPage: 1, fromCharacter: 1, maxTextBytes: 1000, maxImageChars: Math.round(one / 4), softMs: 60000 });
-      fs.closeSync(tiny);
-      expect(squeezed.parts[0].image.data.length).toBeLessThanOrEqual(Math.round(one / 4));
-    } finally {
-      fs.closeSync(fd);
-    }
+    const whole = await run('scans.pdf');
+    const one = whole.parts[0].image.data.length;
+    const small = await run('scans.pdf', { maxImageChars: Math.round(one * 2.5) });
+    expect([whole.parts.length, small.parts.length]).toEqual([3, 2]);
+    const squeezed = await run('scans.pdf', { maxImageChars: Math.round(one / 4) });
+    expect(squeezed.parts[0].image.data.length).toBeLessThanOrEqual(Math.round(one / 4));
   });
 
   test('one that can\'t be opened says why', async () => {
@@ -431,30 +480,28 @@ describe('PDFs', () => {
   });
 
   test('gaps in what was read are named, for the pages that are there', async () => {
-    const run = async () => ({
-      pages: 9, attachments: 1, done: true,
+    const lead = replyTo({
+      format: 'PDF', pages: 9, attachments: 1, done: true,
       parts: [{ page: 1, text: 'x', cut: 1000 }, { page: 2, text: '', failed: true, problems: ['Unable to decode image'] }],
-    });
-    const lead = (await readPdf('a.pdf', {}, 0, 1024, run)).content[0].text;
-    for (const part of [/from_page 3/, /Page 2 couldn't be read/, /page 1 is longer than 1 KB and is cut: .*from_character 1001/, /Page 2: something may be missing.*Unable to decode image/, /1 file\(s\) attached/]) {
+    }).content[0].text;
+    for (const part of [/from_page 3/, /Page 2 couldn't be read/, /page 1 is longer than 100 KB and is cut: .*from_character 1001/, /Page 2: something may be missing.*Unable to decode image/, /1 file\(s\) attached/]) {
       expect(lead).toMatch(part);
     }
     put('half.pdf', pdfOf([{ text: LETTER }, { text: LETTER, badPicture: true }]));
-    const fd = fs.openSync(path.join(vault, 'half.pdf'), 'r');
-    const small = await readMedia(fd, { kind: 'pdf', fromPage: 1, fromCharacter: 1, asImages: true, maxTextBytes: LETTER.length * 1.5, maxImageChars: MAX_IMAGE_CHARS, softMs: 60000 });
-    fs.closeSync(fd);
+    const [{ image }] = (await run('half.pdf', { asImages: true })).parts;
+    const small = await run('half.pdf', { asImages: true, maxImageChars: Math.round(image.data.length * 1.2) });
     expect(small.parts.map(part => part.problems)).toEqual([[]]);
   });
 
   test('a page that stops the reader costs only itself', async () => {
-    const run = (parts, reading) => async () => ({ pages: 5, parts, reading, error: 'took longer than 90 seconds to read, so reading was stopped' });
-    const two = await readPdf('a.pdf', {}, 0, 1024, run([{ page: 1, text: 'one' }, { page: 2, text: 'two' }], 3));
+    const stopped = (parts, reading) => ({ format: 'PDF', pages: 5, parts, reading, error: 'took longer than 90 seconds to read, so reading was stopped' });
+    const two = replyTo(stopped([{ page: 1, text: 'one' }, { page: 2, text: 'two' }], 3));
     expect(textOf(two)).toMatch(/pages 1 to 2 of 5\. Page 3 is missing: it took longer.*read on with from_page 4[^]*one[^]*two/);
-    const none = await readPdf('a.pdf', { from_page: 3 }, 0, 1024, run(undefined, 3));
+    const none = replyTo(stopped(undefined, 3), { fromPage: 3 });
     expect(none.isError).toBe(true);
     expect(textOf(none)).toMatch(/took longer.*page 3 of 5; from_page 4 starts after it/);
     // Stopped after the last page it was to read, so none is missing.
-    const between = await readPdf('a.pdf', {}, 0, 1024, run([{ page: 1, text: 'one' }], null));
+    const between = replyTo(stopped([{ page: 1, text: 'one' }], null));
     expect(textOf(between)).not.toMatch(/missing/);
     expect(textOf(between)).toMatch(/read on with from_page 2.*before it could look for files attached/);
   });
@@ -501,8 +548,8 @@ describe('pictures', () => {
   });
 
   test('that are see-through say how small the smaller of the two is', async () => {
-    const run = async () => ({ width: 1600, height: 1600, images: [1600, 784].map(size => ({ data: '', mimeType: 'image/png', width: size, height: size })) });
-    expect((await readPicture('art.png', 'PNG', 0, run)).content[0].text).toMatch(/as little as 784 × 784/);
+    const images = [1600, 784].map(size => ({ data: '', mimeType: 'image/png', width: size, height: size }));
+    expect(replyTo({ format: 'PNG', width: 1600, height: 1600, images }).content[0].text).toMatch(/as little as 784 × 784/);
   });
 
   test('that move say that they do', async () => {
@@ -533,13 +580,215 @@ describe('pictures', () => {
   });
 });
 
+describe('iPhone photos and other pictures', () => {
+  test('a HEIC and an AVIF are shown', async () => {
+    // 64 × 48 pixels, the left half red and the right half yellow.
+    put('photo.heic', Buffer.from(HEIC, 'base64'));
+    const canvas = createCanvas(64, 48);
+    const context = canvas.getContext('2d');
+    context.fillStyle = 'yellow';
+    context.fillRect(0, 0, 64, 48);
+    context.fillStyle = 'red';
+    context.fillRect(0, 0, 32, 48);
+    put('photo.avif', canvas.toBuffer('image/avif'));
+    for (const [name, format] of [['photo.heic', 'HEIC'], ['photo.avif', 'AVIF']]) {
+      const result = await read({ path: name });
+      expect(result.content[0].text).toBe(`${name}, a ${format} picture of 64 × 48 pixels.`);
+      const shown = createCanvas(64, 48).getContext('2d');
+      shown.drawImage(await loadImage(Buffer.from(picturesOf(result)[0].data, 'base64')), 0, 0);
+      const [left, right] = [10, 54].map(x => [...shown.getImageData(x, 24, 1, 1).data.slice(0, 3)].map(v => (v > 128 ? 1 : 0)));
+      expect([left, right]).toEqual([[1, 0, 0], [1, 1, 0]]);
+    }
+  });
+
+  test('a TIFF comes page by page', async () => {
+    const pixels = Buffer.alloc(30 * 20 * 4, 255);
+    put('fax.tif', Buffer.from(UTIF.encodeImage(pixels, 30, 20)));
+    const result = await read({ path: 'fax.tif' });
+    expect(result.content[0].text).toBe('fax.tif, a TIFF: pages 1 to 1 of 1.');
+    expect(await sizeOf(picturesOf(result)[0])).toEqual([30, 20]);
+    expect(textOf(await read({ path: 'fax.tif', from_page: 2 }))).toMatch(/has 1 page, so there is no page 2/);
+  });
+});
+
+describe('Office files and e-books', () => {
+  test('Word, new and old', async () => {
+    put('letter.docx', await docxOf(['Dear Sam & co,', 'The roses are in.'], { 'word/media/image1.png': 'x' }));
+    const docx = await read({ path: 'letter.docx' });
+    expect(docx.content[0].text).toMatch(/^letter\.docx, a Word document, lines 1 to \d of \d\. This is the text alone.*1 picture\(s\).*"letter\.docx\/word\/media\/image1\.png"/);
+    expect(docx.content[1].text).toMatch(/Dear Sam & co,\n+The roses are in\./);
+
+    const body = 'Dear Sam,\rThe tulips are in.\r';
+    const text = Buffer.alloc(0x600);
+    text.writeUInt16LE(0xa5ec, 0);
+    text.writeUInt32LE(0x400, 0x18);
+    text.writeUInt32LE(body.length, 0x4c);
+    text.writeUInt32LE(21, 0x1a6);
+    text.write(body, 0x400, 'latin1');
+    // One piece of text, in one-byte letters at 0x400.
+    const table = Buffer.alloc(21);
+    table[0] = 2;
+    table.writeUInt32LE(16, 1);
+    table.writeUInt32LE(body.length, 9);
+    table.writeUInt32LE((0x400 * 2) | 0x40000000, 15);
+    put('letter.doc', oldOfficeOf({ WordDocument: text, '0Table': table }));
+    const doc = await read({ path: 'letter.doc' });
+    expect(doc.content[0].text).toMatch(/a Word document/);
+    expect(doc.content[1].text).toBe('Dear Sam,\nThe tulips are in.');
+  });
+
+  test('Excel, new and old, every sheet', async () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Plant', 'Price', 'Note'], ['Rose, red', 12.5], [], ['', '', 'A "new" one']]), 'Plants');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Shed']]), 'Tools');
+    for (const bookType of ['xlsx', 'xls']) {
+      put(`list.${bookType}`, XLSX.write(book, { type: 'buffer', bookType }));
+      const result = await read({ path: `list.${bookType}` });
+      expect(result.content[0].text).toMatch(/a spreadsheet/);
+      expect(result.content[1].text).toBe('--- Sheet: Plants ---\nPlant,Price,Note\n"Rose, red",12.5\n,,"A ""new"" one"\n\n--- Sheet: Tools ---\nShed');
+    }
+  });
+
+  test('a spreadsheet with one cell far off from the rest', async () => {
+    const XML = 'http://schemas.openxmlformats.org';
+    const link = (type, target) => `<Relationships xmlns="${XML}/package/2006/relationships"><Relationship Id="r1" Type="${XML}/officeDocument/2006/relationships/${type}" Target="${target}"/></Relationships>`;
+    put('far.xlsx', await archiveOf('zip', {
+      '[Content_Types].xml': `<Types xmlns="${XML}/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`,
+      '_rels/.rels': link('officeDocument', 'xl/workbook.xml'),
+      'xl/workbook.xml': `<workbook xmlns="${XML}/spreadsheetml/2006/main" xmlns:r="${XML}/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="r1"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': link('worksheet', 'worksheets/sheet1.xml'),
+      'xl/worksheets/sheet1.xml': `<worksheet xmlns="${XML}/spreadsheetml/2006/main"><dimension ref="A1:XFD1048576"/><sheetData><row r="1"><c r="A1"><v>7</v></c></row><row r="1048576"><c r="XFD1048576"><v>5</v></c></row></sheetData></worksheet>`,
+    }));
+    expect((await read({ path: 'far.xlsx' })).content[1].text).toBe(`--- Sheet: S ---\n7\n${','.repeat(16383)}5`);
+  });
+
+  test('PowerPoint, new and old, with the speaker\'s notes', async () => {
+    const slide = words => `<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>${words}</a:t></a:r></a:p></p:sld>`;
+    const link = (id, target) => `<Relationships><Relationship Id="${id}" Target="${target}"/></Relationships>`;
+    put('talk.pptx', await archiveOf('zip', {
+      'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId id="1" r:id="r2"/><p:sldId id="2" r:id="r1"/></p:sldIdLst></p:presentation>',
+      'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="r1" Target="slides/slide1.xml"/><Relationship Id="r2" Target="slides/slide2.xml"/></Relationships>',
+      'ppt/slides/slide1.xml': slide('Thanks &amp; goodbye'),
+      'ppt/slides/slide2.xml': slide('Growing roses'),
+      'ppt/slides/_rels/slide2.xml.rels': link('n', '../notesSlides/notesSlide1.xml'),
+      'ppt/notesSlides/notesSlide1.xml': slide('Speak slowly'),
+    }));
+    const result = await read({ path: 'talk.pptx' });
+    expect(result.content[0].text).toMatch(/a presentation of 2 slide\(s\)/);
+    expect(result.content[1].text).toBe('--- Slide 1 ---\nGrowing roses\n[Speaker notes] Speak slowly\n\n--- Slide 2 ---\nThanks & goodbye');
+
+    const record = (type, body, isFolder = false) => {
+      const head = Buffer.alloc(8);
+      head[0] = isFolder ? 0x0f : 0;
+      head.writeUInt16LE(type, 2);
+      head.writeUInt32LE(body.length, 4);
+      return Buffer.concat([head, body]);
+    };
+    const deck = words => ({ 'PowerPoint Document': record(1006, Buffer.concat(words.map(([type, body]) => record(type, body))), true), Pictures: record(0xf01d, Buffer.concat([Buffer.alloc(17), smallJpeg()])) });
+    put('talk.ppt', oldOfficeOf(deck([[4000, Buffer.from('Growing “tulips”', 'utf16le')], [4008, Buffer.from('In spring')]])));
+    const old = await read({ path: 'talk.ppt' });
+    expect(old.content[0].text).toMatch(/a presentation.*"talk\.ppt\/pictures\/1\.jpg"/);
+    expect(old.content[1].text).toBe('--- Slide ---\nGrowing “tulips”\nIn spring');
+    expect(picturesOf(await read({ path: 'talk.ppt/pictures/1.jpg' }))).toHaveLength(1);
+    put('album.ppt', oldOfficeOf(deck([])));
+    const album = await read({ path: 'album.ppt' });
+    expect(album.content[0].text).toMatch(/no text in it, so here are the files inside/);
+    expect(album.content[1].text).toBe('pictures/1.jpg');
+  });
+
+  test('OpenDocument files and e-books', async () => {
+    put('note.odt', await archiveOf('zip', {
+      mimetype: 'application/vnd.oasis.opendocument.text',
+      'content.xml': '<office:body><text:h>Title</text:h><text:p>One<text:tab/>two</text:p></office:body>',
+    }));
+    expect((await read({ path: 'note.odt' })).content[1].text).toBe('Title\nOne\ttwo');
+    put('book.epub', await archiveOf('zip', {
+      mimetype: 'application/epub+zip',
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book/content.opf"/></rootfiles></container>',
+      'book/content.opf': '<package><manifest><item id="a" href="one.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>',
+      'book/one.xhtml': '<html><head><style>p {}</style></head><body><p>The end.</p></body></html>',
+      'book/two.xhtml': '<html><body><h1>Chapter one</h1><p>It began.</p></body></html>',
+    }));
+    const book = await read({ path: 'book.epub' });
+    expect(book.content[0].text).toMatch(/an e-book/);
+    expect(book.content[1].text).toBe('Chapter one\nIt began.\n\nThe end.');
+  });
+});
+
+describe('archives', () => {
+  const files = { 'letters/june.txt': 'Dear June\n', 'letters/old/may.txt': 'Dear May\n', 'read me.md': '# Hello\n', '.secret': 'x' };
+
+  test.each(['zip', '7z', 'tar'])('what is in a %s is listed and read', async type => {
+    const name = `box.${type}`;
+    put(name, await archiveOf(type, files));
+    const top = await list({ folder: name });
+    expect(top.lead).toMatch(/^2 files and folders in box\.\w+, an archive \(\w+\)\. Not listed: 1 hidden/);
+    expect(top.entries.map(({ path: p, type: kind, size }) => [p, kind, size])).toEqual([[`${name}/letters`, 'folder', undefined], [`${name}/read me.md`, 'file', '8 B']]);
+    expect(await paths({ folder: `${name}/letters` })).toEqual([`${name}/letters/june.txt`, `${name}/letters/old`]);
+    expect(await paths({ folder: name, recursive: true, name: '.txt' })).toEqual([`${name}/letters/june.txt`, `${name}/letters/old/may.txt`]);
+    expect((await read({ path: `${name}/letters/old/may.txt` })).content.map(c => c.text)).toEqual([`${name}/letters/old/may.txt, lines 1 to 2 of 2.`, 'Dear May\n']);
+    // Read as a file, it gives the names of what is in it.
+    const whole = await read({ path: name });
+    expect(whole.content[0].text).toMatch(/names of the 3 file\(s\) in it.*Not listed: 1 hidden/);
+    expect(whole.content[1].text).toContain('letters/june.txt  (10 B)');
+  });
+
+  test('are followed into one another, and into any type of file', async () => {
+    const inner = await archiveOf('zip', { 'bill.pdf': pdfOf([{ text: LETTER }]), 'a/letter.docx': await docxOf(['Dear Sam']) });
+    put('outer.tar.gz', zlib.gzipSync(await archiveOf('tar', { 'mail/inner.zip': inner })));
+    expect(await paths({ folder: 'outer.tar.gz', recursive: true })).toEqual(['outer.tar.gz/mail/inner.zip']);
+    expect(await paths({ folder: 'outer.tar.gz/mail/inner.zip' })).toEqual(['outer.tar.gz/mail/inner.zip/a', 'outer.tar.gz/mail/inner.zip/bill.pdf']);
+    expect((await read({ path: 'outer.tar.gz/mail/inner.zip/bill.pdf' })).content[0].text).toMatch(/^outer\.tar\.gz\/mail\/inner\.zip\/bill\.pdf, a PDF: pages 1 to 1 of 1/);
+    expect(textOf(await read({ path: 'outer.tar.gz/mail/inner.zip/a/letter.docx' }))).toMatch(/a Word document[^]*Dear Sam/);
+  });
+
+  test('a single compressed file is read as what it is', async () => {
+    put('log.txt.gz', zlib.gzipSync('one\ntwo\n'));
+    put('log.br', zlib.brotliCompressSync('one\ntwo\n'));
+    put('scan.pdf.gz', zlib.gzipSync(pdfOf([{ text: LETTER }])));
+    for (const name of ['log.txt.gz', 'log.br']) expect((await read({ path: name })).content.map(c => c.text)).toEqual([`${name}, lines 1 to 3 of 3.`, 'one\ntwo\n']);
+    expect((await read({ path: 'scan.pdf.gz' })).content[0].text).toMatch(/^scan\.pdf\.gz, a PDF/);
+    expect((await list({ folder: 'log.txt.gz' })).error).toMatch(/one compressed file, not a folder/);
+  });
+
+  test('give nothing hidden, locked, or from outside', async () => {
+    put('box.zip', await archiveOf('zip', files));
+    fs.writeFileSync(path.join(root, 'outside.txt'), 'outside');
+    expect(textOf(await read({ path: 'box.zip/.secret' }))).toMatch(/hidden files/);
+    expect(textOf(await read({ path: 'box.zip/nothing.txt' }))).toMatch(/box\.zip has no nothing\.txt in it/);
+    expect(textOf(await read({ path: 'box.zip/letters' }))).toMatch(/has a folder letters, not a file/);
+    expect(textOf(await read({ path: 'box.zip/../../outside.txt' }))).not.toContain('outside\n');
+    expect((await read({ path: 'box.zip/../../outside.txt' })).isError).toBe(true);
+    put('locked.zip', await archiveOf('zip', files, ['-psesame']));
+    expect(textOf(await read({ path: 'locked.zip/read me.md' }))).toMatch(/needs a password/);
+    put('locked.7z', await archiveOf('7z', files, ['-psesame', '-mhe=on']));
+    expect(textOf(await read({ path: 'locked.7z' }))).toMatch(/needs a password/);
+    // A link out of an archive has nowhere to lead.
+    const tar = await archiveOf('tar', { link: '' });
+    tar.write('2', 156);
+    tar.write(path.join(root, 'outside.txt'), 157);
+    tar.write('        ', 148);
+    tar.write(`${tar.subarray(0, 512).reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0')}\0 `, 148);
+    put('link.tar', tar);
+    const link = await read({ path: 'link.tar/link' });
+    expect(link.isError).toBe(true);
+    expect(textOf(link)).toMatch(/is a link to another file/);
+  });
+
+  test('one that unpacks without end is stopped', async () => {
+    const source = bufferSource(zlib.gzipSync(Buffer.alloc(3 * 1024 * 1024)));
+    expect((await unpack(source, 'zeros.gz', null, { maxUnpacked: 1024 * 1024 })).error).toMatch(/takes up more than/);
+    expect((await unpack(source, 'zeros.gz')).source.size).toBe(3 * 1024 * 1024);
+  });
+});
+
 describe('the reader process', () => {
   const runScript = async (code, options) => {
     const workerPath = path.join(root, 'worker.mjs');
     fs.writeFileSync(workerPath, code);
     const fd = fs.openSync(workerPath, 'r');
     try {
-      return await readMedia(fd, {}, { workerPath, ...options });
+      return await runReader(fd, {}, { workerPath, ...options });
     } finally {
       fs.closeSync(fd);
     }
@@ -554,17 +803,15 @@ describe('the reader process', () => {
     expect(half.error).toMatch(/took longer than/);
   });
 
-  test('says when its PDF package isn\'t installed, rather than blame the file', async () => {
-    const src = new URL('../src/', import.meta.url);
-    const code = fs.readFileSync(new URL('vault-file-worker.js', src), 'utf8')
-      .replace('./cut-text.js', new URL('cut-text.js', src).href)
-      .replace(/import \{ createCanvas.*\n/, '')
-      .replace(/'pdfjs-dist\/legacy/, '\'no-such-package/legacy');
-    const workerPath = path.join(root, 'worker.mjs');
-    fs.writeFileSync(workerPath, code);
-    const fd = fs.openSync(workerPath, 'r');
-    expect((await readMedia(fd, { kind: 'pdf' }, { workerPath })).error).toMatch(/npm install/);
-    fs.closeSync(fd);
+  test('says when a package isn\'t installed, rather than blame the file', async () => {
+    // Out here there are no packages to be found.
+    fs.cpSync(new URL('../src/vault-files', import.meta.url), path.join(root, 'reader'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), '{ "type": "module" }');
+    put('a.pdf', pdfOf([{ text: LETTER }]));
+    put('a.zip', await archiveOf('zip', { 'a.txt': 'x' }));
+    for (const name of ['a.pdf', 'a.zip']) {
+      expect((await run(name, {}, { workerPath: path.join(root, 'reader/worker.js') })).error).toMatch(/npm install/);
+    }
   });
 
   test('gets none of the server\'s secrets', async () => {

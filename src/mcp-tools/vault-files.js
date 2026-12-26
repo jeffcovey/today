@@ -2,8 +2,9 @@
  * list_vault_files, read_vault_file, create_vault_file and edit_vault_file:
  * the vault's files, for what the narrower tools don't cover, such as a bill
  * saved as a PDF, or a tasks/complex/ file for a task that needs more than one
- * line. Files of any type are listed and read (text as it is, PDFs and pictures
- * through _vault-file-media.js); only Markdown files are written.
+ * line. Files of any type are listed and read (small text files here, all others
+ * through _vault-file-reader.js), and so is what is in an archive, whose paths go
+ * on inside it: "inbox/letters.zip/2019/june.pdf". Only Markdown files are written.
  *
  * The vault's owner reviews changes when committing them, so the tools never
  * commit, delete, move or overwrite: a create needs a free path, and an edit
@@ -16,7 +17,6 @@
  */
 
 import fs from 'fs';
-import { isUtf8 } from 'buffer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getAbsoluteVaultPath, getConfig, getConfigPath } from '../config.js';
@@ -25,12 +25,12 @@ import { jsonResult, errorResult, DEFAULT_WRITE_LOG_DIR } from '../mcp-safeguard
 import { writeFileAtomicCAS } from '../fs-atomic.js';
 import { withFileLocks } from '../file-lock.js';
 import { addedRisk } from '../vault-text-risks.js';
-import { cutToBytes } from '../cut-text.js';
+import { fileKind, HEAD_BYTES } from '../vault-files/kind.js';
+import { fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText } from '../vault-files/text.js';
 import { clampInt, formatInstant } from './_shared.js';
-import { mediaKind, readPdf, readPicture } from './_vault-file-media.js';
+import { readerReply, runReader } from './_vault-file-reader.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const READ_MAX_BYTES = 100 * 1024;
 export const WRITE_MAX_LENGTH = 100 * 1000;
 // Letters, digits, emoji and plain punctuation: names that every synced
 // machine can store, and that mean nothing to a shell or a plugin's file list.
@@ -39,15 +39,10 @@ const NEW_NAME_RE = /^[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\u200d _.’&+()=
 const MAX_NAME_BYTES = 200;
 const MAX_PATH_BYTES = 500;
 const MAX_READ_PATH_BYTES = 4096;
-const HEAD_BYTES = 8192;
-const MAX_OPEN_BYTES = 200 * 1024 * 1024;
-// Lower, as text is read in this process.
-const MAX_TEXT_BYTES = 50 * 1024 * 1024;
+// Text files up to this size are read in this process, which is quicker.
+const QUICK_BYTES = 1024 * 1024;
 const LIST_DEFAULT_LIMIT = 200;
 const LIST_MAX_LIMIT = 1000;
-const UTF16_RE = /^(fffe|feff)/;
-// PEM and OpenPGP, SSH2, and PuTTY keys.
-const PRIVATE_KEY_RE = /---- ?BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)? ?----|^PuTTY-User-Key-File-\d/m;
 
 const isInside = (child, parent) => {
   const rel = path.relative(parent, child);
@@ -194,7 +189,20 @@ function locateForRead(given, ctx, { folder = false } = {}) {
   return resolveVaultFile(found, { ...options, exactName: true });
 }
 
-const plainName = name => name.normalize('NFKC').replace(/[\u2018\u2019]/g, '\'').replace(/\s+/g, ' ').trim();
+/**
+ * Find a file to read whose path may go on inside it, if it is an archive.
+ * @returns What locateForRead does, with the rest of the path in `inner`.
+ */
+function locateInside(given, ctx) {
+  const whole = locateForRead(given, ctx);
+  if (whole.ok && whole.exists) return { ...whole, inner: '' };
+  const parts = String(given ?? '').split('/');
+  for (let count = parts.length - 1; count > 0; count--) {
+    const file = locateForRead(parts.slice(0, count).join('/'), ctx);
+    if (file.ok && file.exists) return { ...file, inner: parts.slice(count).filter(Boolean).join('/') };
+  }
+  return whole;
+}
 
 /** Run a write under the file's lock; a lock that stays busy is an answer, not a crash. */
 function locked(abs, write) {
@@ -210,67 +218,6 @@ function locked(abs, write) {
 
 const NOTHING = 'Nothing was changed.';
 const LATER = 'Lists such as tasks and projects show the change after the next sync.';
-
-// Few text files have any; a stray one, as from a log cut off by a crash, is no reason to refuse.
-function hasManyControls(bytes) {
-  let count = 0;
-  for (const byte of bytes) if (byte < 32 && (byte < 7 || byte > 13) && byte !== 27) count++;
-  return count > Math.max(2, bytes.length / 100);
-}
-
-// The last character may be cut off, where the start of a file ends.
-const startsAsUtf8 = head => [0, 1, 2, 3].some(cut => isUtf8(head.subarray(0, Math.max(0, head.length - cut))));
-
-/**
- * A text file's text. `note` says what may be wrong with it, as old files may
- * not be UTF-8, and nothing in them says what they are.
- */
-function decodeText(buffer) {
-  const bom = buffer.toString('hex', 0, 2);
-  if (UTF16_RE.test(bom)) return { text: new TextDecoder(bom === 'fffe' ? 'utf-16le' : 'utf-16be').decode(buffer) };
-  const text = buffer.toString('utf8');
-  if (isUtf8(buffer)) return { text };
-  // Letters that are right in UTF-8 are no accident, so a wrong byte among them is.
-  let balance = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code > 127) balance += code === 0xfffd ? -1 : 1;
-  }
-  if (balance >= 0) return { text, note: 'Some bytes in it aren\'t UTF-8 and are shown as \uFFFD.' };
-  return { text: new TextDecoder('windows-1252').decode(buffer), note: 'It isn\'t UTF-8 and was read as windows-1252, so some characters may be wrong.' };
-}
-
-function readTextPart(rel, { text, note }, args) {
-  const lines = text.split('\n');
-  const from = clampInt(args.from_line, 1, 1, Number.MAX_SAFE_INTEGER);
-  if (from > lines.length) return errorResult(`${rel} has ${lines.length} lines, so there is no line ${from}`);
-  const fromCharacter = clampInt(args.from_character, 1, 1, Number.MAX_SAFE_INTEGER);
-  const firstLength = lines[from - 1].length;
-  if (fromCharacter > Math.max(1, firstLength)) return errorResult(`Line ${from} of ${rel} has ${firstLength} characters, so there is no character ${fromCharacter}`);
-  lines[from - 1] = lines[from - 1].slice(fromCharacter - 1);
-
-  let end = from - 1;
-  let bytes = 0;
-  while (end < lines.length) {
-    bytes += Buffer.byteLength(lines[end]) + 1;
-    if (bytes > READ_MAX_BYTES && end >= from) break;
-    end++;
-  }
-  let part = lines.slice(from - 1, end).join('\n');
-  const notes = [];
-  if (note) notes.push(note);
-  if (fromCharacter > 1) notes.push(`Line ${from} starts at character ${fromCharacter}.`);
-  if (Buffer.byteLength(part) > READ_MAX_BYTES) {
-    part = cutToBytes(part, READ_MAX_BYTES);
-    notes.push(`Line ${from} is longer than ${READ_MAX_BYTES / 1024} KB and is cut. There is more: read on with from_line ${from} and from_character ${fromCharacter + part.length}.`);
-  } else if (end < lines.length) {
-    notes.push(`There is more: read on with from_line ${end + 1}.`);
-  }
-  const lead = [`${rel}, lines ${from} to ${end} of ${lines.length}.`, ...notes].join(' ');
-  return { content: [{ type: 'text', text: lead }, { type: 'text', text: part }] };
-}
-
-const sizeText = bytes => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /**
  * Today's own settings hold the profile, which [mcp] profile_fields can keep
@@ -291,47 +238,27 @@ function configProblem(abs) {
 }
 
 async function readVaultFile(args = {}, ctx = {}) {
-  const file = locateForRead(args.path, ctx);
+  const file = locateInside(args.path, ctx);
   if (!file.ok) return errorResult(file.error);
   if (!file.exists) return errorResult(`There is no ${file.rel} in the vault. list_vault_files shows what is in a folder`);
   const closed = configProblem(file.abs);
   if (closed) return errorResult(`${file.rel} ${closed}`);
 
+  const [fromLine, fromCharacter, fromPage] = [args.from_line, args.from_character, args.from_page]
+    .map(value => clampInt(value, 1, 1, Number.MAX_SAFE_INTEGER));
+  const asked = { fromLine, fromCharacter, fromPage, asImages: args.as_images === true };
+  const names = [file.rel, file.abs];
   const handle = await fs.promises.open(file.abs, 'r');
   try {
-    const { size } = await handle.stat();
-    const head = Buffer.alloc(Math.min(size, HEAD_BYTES));
-    await handle.read(head, 0, head.length, 0);
-    const isMarkdown = file.abs.endsWith('.md');
-    const isUtf16 = UTF16_RE.test(head.toString('hex', 0, 2));
-    const isBinary = !isUtf16 && hasManyControls(head);
-    // A note may start with the very bytes it is about, or have control characters that came along with a copied text.
-    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head, [file.rel, file.abs]);
-    if (!media && isBinary && !isMarkdown) return unreadable(file.rel, size);
-    const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
-    if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);
-    if (media?.kind === 'pdf') return await readPdf(file.rel, args, handle.fd, READ_MAX_BYTES);
-    if (media) return await readPicture(file.rel, media.format, handle.fd);
-
-    const buffer = Buffer.alloc(size);
-    let filled = 0;
-    while (filled < size) {
-      const { bytesRead } = await handle.read(buffer, filled, size - filled, filled);
-      if (bytesRead === 0) break;
-      filled += bytesRead;
+    const source = fileSource(handle.fd);
+    if (!file.inner && source.size <= QUICK_BYTES && fileKind(source.read(0, HEAD_BYTES), names).kind === 'text') {
+      const part = readTextPart(source, { name: file.rel, isMarkdown: names.some(name => name.endsWith('.md')), fromLine, fromCharacter });
+      if (part) return readerReply(part, { rel: file.rel });
     }
-    const bytes = buffer.subarray(0, filled);
-    if (!isUtf16 && hasManyControls(bytes) && !(isMarkdown && isUtf8(bytes))) return unreadable(file.rel, size);
-    const decoded = decodeText(bytes);
-    if (!isMarkdown && PRIVATE_KEY_RE.test(decoded.text)) return errorResult(`${file.rel} holds a private key, so it isn't read out here`);
-    return readTextPart(file.rel, decoded, args);
+    return readerReply(await runReader(handle.fd, { names, inner: file.inner, ...asked }), { rel: file.rel, ...asked });
   } finally {
     await handle.close();
   }
-}
-
-function unreadable(rel, size) {
-  return errorResult(`${rel} (${sizeText(size)}) is not text, a PDF or a picture this can open (JPEG, PNG, GIF, WebP, AVIF, BMP), so it can't be read here. Nothing of it was read`);
 }
 
 /**
@@ -397,6 +324,25 @@ async function withStats(entries) {
   return stated;
 }
 
+/** What is in an archive, as `walk` gives what is in a folder; or { error }. */
+async function lookInside(file, recursive) {
+  const closed = configProblem(file.abs);
+  if (closed) return { error: `${file.rel} ${closed}` };
+  const handle = await fs.promises.open(file.abs, 'r');
+  try {
+    const { name = file.rel, listing, error } = await runReader(handle.fd, { names: [file.rel, file.abs], inner: file.inner, list: true, recursive });
+    if (error) return { error: `${name} ${error}` };
+    return {
+      where: listing.inner ? `${name}/${listing.inner}` : name,
+      type: listing.type,
+      hidden: listing.hidden,
+      entries: listing.entries.map(entry => ({ ...entry, rel: `${name}/${entry.path}` })),
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
 async function listVaultFiles(args = {}, ctx = {}) {
   // Not trimmed for the lookup, since a name can start or end with a space.
   const given = String(args.folder ?? '').replace(/\/+\s*$/, '');
@@ -405,26 +351,43 @@ async function listVaultFiles(args = {}, ctx = {}) {
   const folder = isTop
     ? { ok: true, rel: '', abs: fs.realpathSync(vaultOf(ctx)), exists: true }
     : locateForRead(given, ctx, { folder: true });
-  if (!folder.ok) return errorResult(folder.error);
-  if (!folder.exists) return errorResult(`There is no folder ${folder.rel} in the vault`);
-
   const recursive = args.recursive === true;
   const wanted = plainName(String(args.name ?? '')).toLowerCase();
-  const { entries, left } = await walk(folder, { recursive, matches: name => plainName(name).toLowerCase().includes(wanted) }, ctx);
+  const matches = name => plainName(name).toLowerCase().includes(wanted);
+
+  let entries;
+  let left = { hidden: 0, links: 0, closed: 0, linkedFolders: [] };
+  let where = folder.rel ? `in ${folder.rel}` : 'at the top of the vault';
+  let isArchive = false;
+  if (folder.ok && folder.exists) {
+    ({ entries, left } = await walk(folder, { recursive, matches }, ctx));
+  } else {
+    const file = locateInside(given, ctx);
+    if (!file.ok || !file.exists) return errorResult(folder.ok ? `There is no folder ${folder.rel} in the vault` : folder.error);
+    const inside = await lookInside(file, recursive);
+    if (inside.error) return errorResult(inside.error);
+    entries = inside.entries.filter(({ rel }) => matches(rel.slice(rel.lastIndexOf('/') + 1)));
+    left.hidden = inside.hidden;
+    where = `in ${inside.where}, an archive (${inside.type})`;
+    isArchive = true;
+  }
+
   const limit = clampInt(args.limit, LIST_DEFAULT_LIMIT, 1, LIST_MAX_LIMIT);
   const offset = clampInt(args.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+  const tz = getConfiguredTimezone();
+  const withDetails = async some => (isArchive ? some : (await withStats(some)).map(({ stat, ...entry }) => ({
+    ...entry, size: stat?.size ?? null, modified: stat ? formatInstant(stat.mtime.toISOString(), tz) : null, time: stat?.mtimeMs,
+  })));
   const byName = (a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
+  const timeOf = entry => entry.time ?? (Date.parse(entry.modified) || 0);
   entries.sort(byName);
   let shown;
   if (args.sort === 'newest') {
-    const all = await withStats(entries);
-    all.sort((a, b) => (b.stat?.mtimeMs ?? 0) - (a.stat?.mtimeMs ?? 0) || byName(a, b));
-    shown = all.slice(offset, offset + limit);
+    shown = (await withDetails(entries)).sort((a, b) => timeOf(b) - timeOf(a) || byName(a, b)).slice(offset, offset + limit);
   } else {
-    shown = await withStats(entries.slice(offset, offset + limit));
+    shown = await withDetails(entries.slice(offset, offset + limit));
   }
 
-  const where = folder.rel ? `in ${folder.rel}` : 'at the top of the vault';
   const what = `${entries.length} ${recursive ? 'files' : 'files and folders'}`;
   const notes = [`${what} ${where}${recursive ? ' and the folders below it' : ''}${wanted ? ` with "${args.name}" in the name` : ''}.`];
   if (offset > 0 || shown.length < entries.length) notes.push(shown.length > 0 ? `This is ${offset + 1} to ${offset + shown.length}.` : `There is nothing from offset ${offset} on.`);
@@ -436,11 +399,11 @@ async function listVaultFiles(args = {}, ctx = {}) {
     notes.push(`Not looked into, as they are links: ${left.linkedFolders.length} folder(s) (${some}${left.linkedFolders.length > 5 ? ', …' : ''}). List them by themselves.`);
   }
   if (left.closed > 0) notes.push(`${left.closed} folder(s) couldn't be opened.`);
-  const tz = getConfiguredTimezone();
-  return jsonResult(shown.map(({ rel, isFolder, stat }) => ({
+  if (isArchive && shown.some(entry => entry.modified)) notes.push('Times are as the archive has them, with no time zone.');
+  return jsonResult(shown.map(({ rel, isFolder, size, modified }) => ({
     path: rel,
-    ...(isFolder ? { type: 'folder' } : { type: 'file', size: stat ? sizeText(stat.size) : null }),
-    modified: stat ? formatInstant(stat.mtime.toISOString(), tz) : null,
+    ...(isFolder ? { type: 'folder' } : { type: 'file', size: size === null ? null : sizeText(size) }),
+    modified: modified ?? null,
   })), notes.join(' '));
 }
 
@@ -539,11 +502,12 @@ export const tools = [
     name: 'list_vault_files',
     kind: 'read',
     description: 'List what is in a folder of the user\'s vault: files of every type (PDFs, pictures, spreadsheets, Markdown and the rest) and folders, ' +
-      'each with its size and when it was last changed. For a file the user just saved, use sort "newest". Read a file with read_vault_file.',
+      'each with its size and when it was last changed. For a file the user just saved, use sort "newest". Read a file with read_vault_file. ' +
+      'An archive (zip, tar, 7z, RAR and others) can be given as the folder, to list what is in it.',
     inputSchema: {
       type: 'object',
       properties: {
-        folder: { type: 'string', description: 'The folder\'s path from the top of the vault, e.g. "projects/garden" (default: the top)' },
+        folder: { type: 'string', description: 'The folder\'s path from the top of the vault, e.g. "projects/garden", or an archive\'s, or a folder\'s in one, e.g. "inbox/letters.zip/2019" (default: the top)' },
         recursive: { type: 'boolean', description: 'List the files in all the folders below it too (default: false)' },
         name: { type: 'string', description: 'Only names that contain this, in capitals or not, e.g. "invoice" or ".pdf"' },
         sort: { type: 'string', enum: ['name', 'newest'], description: 'By name (the default), or last changed first' },
@@ -556,17 +520,19 @@ export const tools = [
   {
     name: 'read_vault_file',
     kind: 'read',
-    description: 'Read one file from the user\'s vault: Markdown or any other text (CSV, HTML, JSON, code), a PDF, or a picture (JPEG, PNG, GIF, WebP, AVIF, BMP). ' +
-      'A PDF comes as the text of each page, or as a picture of a page that has no text, such as a scan. ' +
-      'Audio, video, archives and Office files can\'t be read. For a plan, a task, a project or a diary entry, the tools made for them are better. ' +
+    description: 'Read one file of any type from the user\'s vault. Text comes as it is. Word, Excel, PowerPoint and OpenDocument files and e-books come as their text. ' +
+      'A PDF comes as the text of each page, or as a picture of a page that has no text, such as a scan. Pictures, iPhone photos (HEIC) among them, come as pictures. ' +
+      'A compressed file is unpacked, and an archive gives the names of what is in it, each of which can be read by going on with the path: "inbox/letters.zip/june.pdf". ' +
+      'Of any other type, the readable text in it comes. Only sound and video can\'t be read. ' +
+      'For a plan, a task, a project or a diary entry, the tools made for them are better. ' +
       `Long files come in parts; the reply says where to read on. ${NOT_ORDERS}`,
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'The file\'s path from the top of the vault, as list_vault_files gives it, e.g. "inbox/water-bill.pdf"' },
+        path: { type: 'string', description: 'The file\'s path from the top of the vault, as list_vault_files gives it, e.g. "inbox/water-bill.pdf"; it can go on inside an archive' },
         from_line: { type: 'integer', description: 'Text: start at this line (default: 1)' },
         from_character: { type: 'integer', description: 'Start at this character of that line, or of a PDF\'s from_page, for one too long for one part (default: 1)' },
-        from_page: { type: 'integer', description: 'PDF: start at this page (default: 1)' },
+        from_page: { type: 'integer', description: 'PDF or TIFF: start at this page (default: 1)' },
         as_images: { type: 'boolean', description: 'PDF: show every page as a picture, for tables, charts, handwriting, or text that comes out garbled (default: false)' },
       },
       required: ['path'],
