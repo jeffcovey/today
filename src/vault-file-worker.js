@@ -17,7 +17,8 @@
  *
  * where `image` is { data, mimeType, width, height }, data in base64; `cut` is
  * how much of the page's text is given when that isn't all of it; and
- * `background` is the color put behind a see-through picture.
+ * `background` is { color, hides } for a see-through picture: what was put
+ * behind it, and whether that hides some of it.
  */
 
 import fs from 'fs';
@@ -79,22 +80,42 @@ function drawn(source, scale, background = 'white') {
   return canvas;
 }
 
-const BACKGROUNDS = [['white', '#ffffff', 255], ['black', '#000000', 0], ['gray', '#777777', 119]];
+// Each with the contrast below which something on it counts as lost. Pictures
+// are made for white more than for the others, pale colors and all.
+const BACKGROUNDS = [['white', 1.07], ['black', 1.5], ['#777777', 1.5]];
+const LOST_SHARE = 0.005;
 
-/** For a see-through picture, the background on which the least of it is lost; otherwise null. */
+const luminance = (r, g, b) => {
+  const [lr, lg, lb] = [r, g, b].map(v => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+};
+const LEVELS = [1, 0, luminance(119, 119, 119)];
+
+/**
+ * For a see-through picture, white if that hides next to nothing, or else the
+ * background that hides least; null for any other picture.
+ */
 function backgroundFor(image) {
-  const small = drawn(image, Math.min(1, 200 / Math.max(image.width, image.height)), null);
+  const small = drawn(image, Math.min(1, 400 / Math.max(image.width, image.height)), null);
   const { data } = small.getContext('2d').getImageData(0, 0, small.width, small.height);
   const lost = BACKGROUNDS.map(() => 0);
+  let seen = 0;
   let seeThrough = false;
   for (let i = 0; i < data.length; i += 4) {
     const alpha = data[i + 3];
     if (alpha < 250) seeThrough = true;
-    const light = data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11;
-    BACKGROUNDS.forEach(([, , level], n) => { if (Math.abs(light - level) < 45) lost[n] += alpha; });
+    if (alpha === 0) continue;
+    seen += alpha;
+    const own = luminance(data[i], data[i + 1], data[i + 2]);
+    BACKGROUNDS.forEach(([, least], n) => {
+      const contrast = (Math.max(own, LEVELS[n]) + 0.05) / (Math.min(own, LEVELS[n]) + 0.05);
+      if (contrast < least) lost[n] += alpha;
+    });
   }
-  // The first of equals, so white unless another is better.
-  return seeThrough ? BACKGROUNDS[lost.indexOf(Math.min(...lost))] : null;
+  if (!seeThrough) return null;
+  const shares = lost.map(amount => (amount / (seen || 1) < LOST_SHARE ? 0 : amount));
+  const best = shares.indexOf(Math.min(...shares));
+  return { color: BACKGROUNDS[best][0], hides: shares[best] > 0 };
 }
 
 function isAnimated(data) {
@@ -122,8 +143,8 @@ async function readPicture(data) {
   const { width, height } = image;
   if (!width || !height) return { error: 'can\'t be opened as a picture; it may be damaged' };
   const isJpeg = data[0] === 0xff && data[1] === 0xd8;
-  const [background, color] = (!isJpeg && backgroundFor(image)) || [null, 'white'];
-  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), color);
+  const background = isJpeg ? null : backgroundFor(image);
+  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), background?.color);
   return { width, height, animated: isAnimated(data), background, image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
 }
 

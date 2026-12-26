@@ -215,6 +215,9 @@ function hasManyControls(bytes) {
   return count > Math.max(2, bytes.length / 100);
 }
 
+// The last character may be cut off, where the start of a file ends.
+const startsAsUtf8 = head => [0, 1, 2, 3].some(cut => isUtf8(head.subarray(0, head.length - cut)));
+
 /**
  * A text file's text. `note` says what may be wrong with it, as old files may
  * not be UTF-8, and nothing in them says what they are.
@@ -266,21 +269,30 @@ function readTextPart(rel, { text, note }, args) {
 
 const sizeText = bytes => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
-/** Today's own settings hold the profile, which [mcp] profile_fields can keep from callers. */
-function isWithheldConfig(abs) {
+/**
+ * Today's own settings hold the profile, which [mcp] profile_fields can keep
+ * from callers.
+ * @returns {string|null} Why this file isn't read, if it is those settings.
+ */
+function configProblem(abs) {
   // Not by name, as some disks take TODAY.toml and today.toml for one file.
   const config = fs.statSync(getConfigPath(), { throwIfNoEntry: false });
   const file = fs.statSync(abs);
-  if (config === undefined || config.dev !== file.dev || config.ino !== file.ino) return false;
-  // By its text too: a mistake elsewhere in the file can keep the setting from being read.
-  return Array.isArray(getConfig('mcp')?.profile_fields) || /^[^#\n]*\bprofile_fields\b/m.test(fs.readFileSync(abs, 'utf8'));
+  if (config === undefined || config.dev !== file.dev || config.ino !== file.ino) return null;
+  if (Array.isArray(getConfig('mcp')?.profile_fields)) return 'is Today\'s configuration, and [mcp] profile_fields limits what of it is shared. get_context gives that part';
+  // A mistake in the file can keep the setting from being read, and so from working.
+  if (/^[^#\n]*\bprofile_fields\b/m.test(fs.readFileSync(abs, 'utf8'))) {
+    return 'is Today\'s configuration. It names profile_fields, but no such list could be read from its [mcp] section, so nothing limits what get_context shares. This file stays closed until that is put right';
+  }
+  return null;
 }
 
 async function readVaultFile(args = {}, ctx = {}) {
   const file = locateForRead(args.path, ctx);
   if (!file.ok) return errorResult(file.error);
   if (!file.exists) return errorResult(`There is no ${file.rel} in the vault. list_vault_files shows what is in a folder`);
-  if (isWithheldConfig(file.abs)) return errorResult(`${file.rel} is Today's configuration, and [mcp] profile_fields limits what of it is shared. get_context gives that part`);
+  const closed = configProblem(file.abs);
+  if (closed) return errorResult(`${file.rel} ${closed}`);
 
   const handle = await fs.promises.open(file.abs, 'r');
   try {
@@ -291,7 +303,7 @@ async function readVaultFile(args = {}, ctx = {}) {
     const isUtf16 = UTF16_RE.test(head.toString('hex', 0, 2));
     const isBinary = !isUtf16 && hasManyControls(head);
     // A note may start with the very bytes it is about, or have control characters that came along with a copied text.
-    const media = isMarkdown && !isBinary ? null : mediaKind(head, isBinary);
+    const media = isMarkdown && (!isBinary || startsAsUtf8(head)) ? null : mediaKind(head, isBinary);
     if (!media && isBinary && !isMarkdown) return unreadable(file.rel, size);
     const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
     if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);
@@ -384,7 +396,7 @@ async function withStats(entries) {
 
 async function listVaultFiles(args = {}, ctx = {}) {
   const given = String(args.folder ?? '').trim().replace(/\/+$/, '');
-  const isTop = given === '' || given === '.' || given === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx));
+  const isTop = given === '' || given === '.' || (given === path.relative(ctx.projectRoot || PROJECT_ROOT, vaultOf(ctx)) && !fs.existsSync(path.join(vaultOf(ctx), given)));
   const folder = isTop
     ? { ok: true, rel: '', abs: fs.realpathSync(vaultOf(ctx)), exists: true }
     : locateForRead(given, ctx, { folder: true });

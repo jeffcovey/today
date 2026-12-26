@@ -94,6 +94,8 @@ describe('list_vault_files', () => {
   test('takes the top of the vault in any form', async () => {
     put('a.txt', 'x');
     for (const folder of [undefined, '', '.', '/', 'vault', 'vault/']) expect(await paths({ folder })).toEqual(['a.txt']);
+    put('vault/inner.txt', 'x');
+    expect(await paths({ folder: 'vault' })).toEqual(['vault/inner.txt']);
   });
 
   test('goes through the folders below when asked, without following links round', async () => {
@@ -162,7 +164,7 @@ describe('text files', () => {
     const result = await read({ path: 'tasks.txt' });
     expect(result.content[0].text).toMatch(/Some bytes in it aren't UTF-8/);
     expect(result.content[1].text).toBe('- [ ] café 📅 2026-12-26 “x”\n\uFFFD\n');
-    put('copied.md', 'hy\u0002phen\u0002ated te\u0002xt\n- [ ] Dig\n');
+    put('copied.md', '%PDF-1.7 hy\u0002phen\u0002ated te\u0002xt\n- [ ] Dig\n');
     expect((await read({ path: 'copied.md' })).content[1].text).toContain('- [ ] Dig');
     for (const name of ['crash.log', 'crash.md']) {
       put(name, 'before\0after\n');
@@ -234,7 +236,9 @@ describe('text files', () => {
       }
       fs.writeFileSync(path.join(vault, 'today.toml'), '[mcp]\nprofile_fields = ["location"\n[profile]\nname = "Sam"\n');
       clearConfigCache();
-      expect(textOf(await read({ path: 'today.toml' }))).toMatch(/profile_fields limits/);
+      const broken = textOf(await read({ path: 'today.toml' }));
+      expect(broken).toMatch(/nothing limits what get_context shares/);
+      expect(broken).not.toContain('Sam');
     } finally {
       process.env.TODAY_CONFIG = before;
       clearConfigCache();
@@ -288,7 +292,8 @@ describe('PDFs', () => {
     const pdf = pdfOf([{ text: LETTER }]);
     put('bom.pdf', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), pdf]));
     put('junk.pdf', Buffer.concat([Buffer.from('application/pdf'), pdf, Buffer.alloc(500)]));
-    for (const name of ['bom.pdf', 'junk.pdf']) {
+    put('header.pdf', Buffer.concat([Buffer.alloc(128), pdf]));
+    for (const name of ['bom.pdf', 'junk.pdf', 'header.pdf']) {
       const result = await read({ path: name });
       expect(result.content[0].text).toMatch(/a PDF: pages 1 to 1 of 1/);
       expect(textOf(result)).toContain('--- Page 1 ---\nDear reader');
@@ -302,7 +307,9 @@ describe('PDFs', () => {
     tar.write('ustar', 257);
     put('two.tar', tar);
     put('two.zip', Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(26), Buffer.from('a.pdf'), pdf, Buffer.alloc(500)]));
-    for (const name of ['two.tar', 'two.zip']) expect(textOf(await read({ path: name }))).toMatch(/can't be read here/);
+    put('two.a', Buffer.concat([Buffer.from(`!<arch>\n${'a.pdf/'.padEnd(58)}\`\n`), pdf, Buffer.alloc(500)]));
+    put('two.rar', Buffer.concat([Buffer.from('Rar!\x1a\x07\0'), Buffer.alloc(45), Buffer.from('a.pdf'), pdf, Buffer.alloc(500)]));
+    for (const name of ['two.tar', 'two.zip', 'two.a', 'two.rar']) expect(textOf(await read({ path: name }))).toMatch(/can't be read here/);
   });
 
   test('a page without text comes as a picture', async () => {
@@ -448,7 +455,6 @@ describe('pictures', () => {
     ['white', ['white'], 'black'],
     ['black', ['black'], 'white'],
     ['white and black', ['white', 'black'], 'gray'],
-    ['pastel with gray writing', ['#ffd0d0', '#d0ffd0', '#666666'], 'black'],
   ])('that are see-through get a background that shows them: %s', async (_what, colors, background) => {
     const canvas = createCanvas(60, 20);
     const context = canvas.getContext('2d');
@@ -458,11 +464,36 @@ describe('pictures', () => {
     });
     put('logo.png', canvas.toBuffer('image/png'));
     const result = await read({ path: 'logo.png' });
-    expect(result.content[0].text).toContain(`shown on ${background}, which isn't part of it`);
+    if (background === 'white') expect(result.content[0].text).not.toMatch(/see-through/);
+    else expect(result.content[0].text).toMatch(new RegExp(`shown on ${background}, which isn't part of it\\.$`));
     const shown = createCanvas(60, 20).getContext('2d');
     shown.drawImage(await loadImage(Buffer.from(result.content[1].data, 'base64')), 0, 0);
     const lightAt = x => shown.getImageData(x, 10, 1, 1).data[1];
     colors.forEach((_color, i) => expect(Math.abs(lightAt(20 * i + 10) - lightAt(20 * i + 1))).toBeGreaterThan(45));
+  });
+
+  test('that are see-through stay on white when that hides nothing, and say when something is hidden', async () => {
+    const chart = (...colors) => {
+      const canvas = createCanvas(400, 200);
+      const context = canvas.getContext('2d');
+      colors.forEach((color, i) => {
+        context.fillStyle = color;
+        context.fillRect(90 * i + 10, 20, 60, 100);
+      });
+      for (const [color, y] of [['#222222', 140], ['#666666', 160]]) {
+        context.fillStyle = color;
+        context.fillRect(10, y, 100, 5);
+      }
+      return canvas.toBuffer('image/png');
+    };
+    put('chart.png', chart('#ffd0d0', '#d0ffd0', '#d0d0ff', '#ffe8b0'));
+    const { content } = await read({ path: 'chart.png' });
+    expect(content[0].text).toBe('chart.png, a PNG picture of 400 × 200 pixels.');
+    const shown = createCanvas(400, 200).getContext('2d');
+    shown.drawImage(await loadImage(Buffer.from(content[1].data, 'base64')), 0, 0);
+    expect([...shown.getImageData(1, 1, 1, 1).data]).toEqual([255, 255, 255, 255]);
+    put('all.png', chart('white', 'black', '#777777'));
+    expect((await read({ path: 'all.png' })).content[0].text).toMatch(/see-through and shown on .*parts of about that color can't be seen/);
   });
 
   test('that move say that they do', async () => {

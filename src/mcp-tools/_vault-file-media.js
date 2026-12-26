@@ -37,9 +37,9 @@ const PDF_RE = /^(?:\xef\xbb\xbf)?\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
 export function mediaKind(headBytes, isBinary = false) {
   const head = headBytes.toString('latin1');
   const start = head.slice(0, 1024);
-  // An archive can hold a PDF as it is, but not this near its start, a zip aside.
-  const isArchive = head.startsWith('PK') || head.slice(257, 262) === 'ustar';
-  if (!isArchive && (PDF_RE.test(start) || (isBinary && head.slice(0, 64).includes('%PDF-')))) return { kind: 'pdf' };
+  // Archives can hold a PDF as it is, and are not that PDF: zip, RAR, ar, cpio and tar.
+  const isArchive = /^(PK|Rar!|!<arch>|0707)/.test(head) || head.slice(257, 262) === 'ustar';
+  if (!isArchive && (PDF_RE.test(start) || (isBinary && start.includes('%PDF-')))) return { kind: 'pdf' };
   const picture = PICTURES.find(([, matches]) => matches(head));
   return picture ? { kind: 'image', format: picture[0] } : null;
 }
@@ -100,7 +100,10 @@ export async function readPicture(rel, format, fd, run = readMedia) {
   const notes = [`${rel}, a ${format} picture of ${width} × ${height} pixels.`];
   if (image.width !== width) notes.push(`It is shown at ${image.width} × ${image.height}, so fine detail may be lost.`);
   if (animated) notes.push('It is animated; only one frame is shown.');
-  if (background) notes.push(`It is see-through and shown on ${background}, which isn't part of it; parts of about that color can't be seen.`);
+  if (background && (background.color !== 'white' || background.hides)) {
+    const color = background.color.startsWith('#') ? 'gray' : background.color;
+    notes.push(`It is see-through and shown on ${color}, which isn't part of it${background.hides ? '; parts of about that color can\'t be seen' : ''}.`);
+  }
   return { content: [{ type: 'text', text: notes.join(' ') }, imageBlock(image)] };
 }
 
