@@ -9,6 +9,7 @@
 import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { getConfiguredTimezone } from '../date-utils.js';
 import { errorResult } from '../mcp-safeguards.js';
 import { READ_MAX_BYTES } from '../vault-files/text.js';
 
@@ -36,8 +37,9 @@ export function runReader(fd, options, { workerPath = WORKER, hardMs = HARD_MS }
   const asked = { fromLine: 1, fromCharacter: 1, fromPage: 1, maxImageChars: MAX_IMAGE_CHARS, softMs: SOFT_MS, ...options };
   return new Promise(resolve => {
     const child = spawn(process.execPath, [workerPath, JSON.stringify(asked)], {
-      // None of this process's secrets: the file may come from anyone.
-      env: { PATH: process.env.PATH ?? '' },
+      // None of this process's secrets: the file may come from anyone. Some
+      // archives have times that are shown in the zone that is set.
+      env: { PATH: process.env.PATH ?? '', TZ: getConfiguredTimezone() },
       stdio: [fd, 'pipe', 'pipe'],
     });
     const out = [];

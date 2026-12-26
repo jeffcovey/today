@@ -24,6 +24,9 @@ const SOUND_OR_VIDEO = [
   /^(?![^]{257}ustar)[^]{4}(ftyp(?!crx )|moov|mdat|wide|free)/,
   // An MPEG audio frame: twelve set bits, then a layer, bit rate and sample rate that exist.
   /^\xff[\xe2-\xe7\xf2-\xf7\xfa-\xff][\x10-\xeb]/,
+  // An AAC one, and the packets of a broadcast.
+  /^\xff[\xf0\xf1\xf8\xf9]/,
+  /^G[^]{187}G[^]{187}G/,
 ];
 
 // Some PDFs have something else first: a byte order mark, a content type, or

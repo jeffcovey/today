@@ -164,7 +164,7 @@ export async function openTiff(source, maxImageChars) {
       const { width, height } = page;
       const plain = await canvasOf({ data: UTIF.toRGBA8(page), width, height });
       const canvas = turned(await squared(plain, page.t282?.[0], page.t283?.[0]), page.t274?.[0], await canvasPackage());
-      const image = await encode(await drawn(canvas, Math.min(1, MAX_EDGE / Math.max(width, height))), maxImageChars);
+      const image = await encode(await drawn(canvas, Math.min(1, MAX_EDGE / Math.max(canvas.width, canvas.height))), maxImageChars);
       delete page.data;
       return { page: number, text: '', image, failed: !image };
     },

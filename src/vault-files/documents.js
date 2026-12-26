@@ -60,7 +60,7 @@ export function markupText(markup, { line, tab = null, only = null, skip = null,
       if (closes) open.pop();
       else if (!single) open.push(name);
       // One that comes before the last was closed, as old pages have them.
-      if (startsLine && !closes && !single && !skipping && line.test(name) && out && !out.endsWith('\n')) out += '\n';
+      if (startsLine && !closes && !single && !skipping && line.test(name) && /[^\n\t]$/.test(out)) out += '\n';
       if ((closes || single) && !skipping) {
         if (line.test(name)) out += '\n';
         else if (tab?.test(name)) out += '\t';
@@ -191,7 +191,7 @@ export async function readSheets(source) {
     for (const [address, cell] of Object.entries(sheet ?? {})) {
       if (address.startsWith('!')) continue;
       // A plain number in full, where a cell on the screen would round it: it may be an account's.
-      const isPlain = cell.t === 'n' && (!cell.z || cell.z === 'General');
+      const isPlain = cell.t === 'n' && (cell.z === 'General' || cell.w === undefined);
       const shown = isPlain ? String(Number(cell.v.toPrecision(15))) : XLSX.utils.format_cell(cell);
       if (shown !== '') {
         const { r, c } = XLSX.utils.decode_cell(address);
@@ -207,7 +207,7 @@ export async function readSheets(source) {
     const lines = [...rows.keys()].sort((a, b) => a - b).map(row => rows.get(row).slice(first).join(','));
     return [`--- Sheet: ${name}${hidden} ---`, lines.join('\n'), ...notes].filter(Boolean).join('\n');
   }).join('\n\n');
-  const notes = ['Each sheet is given as CSV, with the values its cells show, not their formulas; charts and pictures are left out.'];
+  const notes = ['Each sheet is given as CSV, with the values its cells show, not their formulas. Empty rows and first columns, charts and pictures are left out.'];
   if (hasEmpty) {
     // A sheet it can't take, such as one over 512 MB, comes out empty, unless it is told to say so.
     try {
@@ -283,7 +283,10 @@ export async function readOpenDocument(source, name) {
 
 const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i, startsLine: true };
 // What a script holds can look like tags.
-const pageText = markup => neat(markupText(markup.replace(/<!--[^]*?-->/g, '').replace(/<(script|style)(?:\s(?:[^>]*[^>/])?)?>[^]*?<\/\1\s*>/gi, ''), HTML_TEXT));
+const pageText = markup => neat(markupText(markup
+  .replace(/<!--[^]*?-->|<(script|style)(?:\s(?:[^>]*[^>/])?)?>[^]*?<\/\1\s*>/gi, '')
+  // The last line of a table's cell ends with the cell.
+  .replace(/<\/(?:p|div)>\s*(<\/t[dh]>)/gi, '$1'), HTML_TEXT));
 
 export async function readEpub(source, name, paths) {
   const files = await unpackSome(source, name, paths.filter(path => path === 'META-INF/container.xml' || /\.(opf|x?html?|xml)$/i.test(path)));

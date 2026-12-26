@@ -183,7 +183,7 @@ async function readZip(file) {
   if (archive.damaged) setDamaged();
   const paths = archive.entries.filter(entry => !entry.isFolder).map(entry => entry.given);
   const kind = zippedKind(paths, names[0]);
-  if (paths.includes('encrypted-package')) return { error: 'needs a password, so it can\'t be opened here' };
+  if (paths.includes('encrypted-package') || (kind && archive.entries.some(entry => entry.encrypted))) return { error: 'needs a password, so it can\'t be opened here' };
   if (kind === 'sheet') {
     // What reads these unpacks them by itself, and looks at neither.
     if (archive.entries.reduce((sum, entry) => sum + (entry.size ?? 0), 0) > MAX_UNPACKED) return { error: tooLargeText };

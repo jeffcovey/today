@@ -718,6 +718,10 @@ describe('iPhone photos and other pictures', () => {
     for (const place of [9, 10]) fax.writeUInt16LE(5, 8 + pixels.length + 2 + 12 * place + 2);
     put('fax2.tif', Buffer.concat([fax, fractions]));
     expect(await sizeOf(picturesOf(await read({ path: 'fax2.tif' }))[0])).toEqual([40, 21]);
+    const long = tiffOf(1728, 1100, Buffer.alloc(1728 * 1100 * 3, 200), { 282: 8 + 1728 * 1100 * 3 + 138, 283: 8 + 1728 * 1100 * 3 + 146 });
+    for (const place of [9, 10]) long.writeUInt16LE(5, 8 + 1728 * 1100 * 3 + 2 + 12 * place + 2);
+    put('long.tif', Buffer.concat([long, fractions]));
+    expect((await sizeOf(picturesOf(await read({ path: 'long.tif' }))[0]))[1]).toBe(2000);
   });
 
   test('a camera\'s raw photo isn\'t called a film', async () => {
@@ -908,10 +912,10 @@ describe('Office files and e-books', () => {
       'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
       'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
       'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
-      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p></body></html>',
+      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td></tr></table></body></html>',
     });
     put('open.epub', await book('OPS/fonts/a.otf'));
-    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree');
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb');
     put('lent.epub', await book('OPS/package/two.xhtml'));
     expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
   });
@@ -978,6 +982,8 @@ describe('archives', () => {
     expect((await read({ path: 'box.zip/../../outside.txt' })).isError).toBe(true);
     put('locked.zip', await archiveOf('zip', files, ['-psesame']));
     expect(textOf(await read({ path: 'locked.zip/read me.md' }))).toMatch(/needs a password/);
+    put('locked.docx', await archiveOf('zip', { 'word/document.xml': '<w:p><w:t>x</w:t></w:p>' }, ['-psesame']));
+    expect(textOf(await read({ path: 'locked.docx' }))).toMatch(/needs a password/);
     put('locked.7z', await archiveOf('7z', files, ['-psesame', '-mhe=on']));
     expect(textOf(await read({ path: 'locked.7z' }))).toMatch(/needs a password/);
     // A link out of an archive has nowhere to lead.
