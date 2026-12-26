@@ -23,20 +23,21 @@ export const HARD_MS = 90 * 1000;
 const PICTURES = [
   ['JPEG', head => head.startsWith('\xff\xd8\xff')],
   ['PNG', head => head.startsWith('\x89PNG\r\n')],
-  ['GIF', head => head.startsWith('GIF8')],
+  ['GIF', head => /^GIF8[79]a/.test(head)],
   ['WebP', head => head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP'],
   ['AVIF', head => head.slice(4, 8) === 'ftyp' && /^avi[fs]/.test(head.slice(8, 12))],
   ['BMP', head => head.startsWith('BM') && head.slice(6, 10) === '\0\0\0\0'],
 ];
 
-// Some PDFs have a few lines of something else first. Text about PDFs may name
-// the marker too, but hardly on a line of its own.
-const PDF_RE = /^\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
+// Some PDFs have something else first. Text about PDFs may name the marker too,
+// but hardly at the start or on a line of its own.
+const PDF_RE = /^(?:\xef\xbb\xbf)?\s*%PDF-|[\r\n]%PDF-\d\.\d\s*[\r\n]/;
 
-/** What a file is, by its first bytes, whatever its name says. */
-export function mediaKind(headBytes) {
+/** What a file is, by its first bytes, whatever its name says; isBinary if they can't be text. */
+export function mediaKind(headBytes, isBinary = false) {
   const head = headBytes.toString('latin1');
-  if (PDF_RE.test(head.slice(0, 1024))) return { kind: 'pdf' };
+  const start = head.slice(0, 1024);
+  if (PDF_RE.test(start) || (isBinary && start.includes('%PDF-'))) return { kind: 'pdf' };
   const picture = PICTURES.find(([, matches]) => matches(head));
   return picture ? { kind: 'image', format: picture[0] } : null;
 }
@@ -93,11 +94,11 @@ const imageBlock = image => ({ type: 'image', data: image.data, mimeType: image.
 export async function readPicture(rel, format, fd, run = readMedia) {
   const picture = await run(fd, { kind: 'image', maxImageChars: MAX_IMAGE_CHARS });
   if (picture.error || !picture.image) return errorResult(`${rel} ${picture.error || 'can\'t be made small enough to show'}`);
-  const { width, height, animated, dark, image } = picture;
+  const { width, height, animated, gray, image } = picture;
   const notes = [`${rel}, a ${format} picture of ${width} × ${height} pixels.`];
   if (image.width !== width) notes.push(`It is shown at ${image.width} × ${image.height}, so fine detail may be lost.`);
   if (animated) notes.push('It is animated; only one frame is shown.');
-  if (dark) notes.push('It is see-through and light, so it is shown on a dark background that isn\'t part of it.');
+  if (gray) notes.push('It is see-through and light, so it is shown on a gray background that isn\'t part of it.');
   return { content: [{ type: 'text', text: notes.join(' ') }, imageBlock(image)] };
 }
 
@@ -110,15 +111,15 @@ export async function readPdf(rel, args, fd, maxTextBytes, run = readMedia) {
   const pdf = await run(fd, { kind: 'pdf', fromPage, fromCharacter, asImages, maxTextBytes, maxImageChars: MAX_IMAGE_CHARS, softMs: SOFT_MS });
   const parts = pdf.parts ?? [];
   if (parts.length === 0) {
-    const next = !pdf.done && fromPage < pdf.pages ? `. That was page ${fromPage} of ${pdf.pages}; from_page ${fromPage + 1} starts after it` : '';
+    const next = pdf.reading && fromPage < pdf.pages ? `. That was page ${fromPage} of ${pdf.pages}; from_page ${fromPage + 1} starts after it` : '';
     return errorResult(`${rel} ${pdf.error}${next}`);
   }
-  if (fromCharacter > 1 && parts[0].text === '') return errorResult(`Page ${fromPage} of ${rel} has no character ${fromCharacter}`);
+  if (fromCharacter > 1 && parts[0].text === '' && !parts[0].failed) return errorResult(`Page ${fromPage} of ${rel} has no character ${fromCharacter}`);
   const to = fromPage + parts.length - 1;
   const pagesWhere = test => parts.filter(test).map(part => part.page);
   const notes = [`${rel}, a PDF: pages ${fromPage} to ${to} of ${pdf.pages}.`];
   if (fromCharacter > 1) notes.push(`Page ${fromPage} starts at character ${fromCharacter}.`);
-  if (pdf.error) {
+  if (pdf.error && pdf.reading) {
     notes.push(`Page ${to + 1} is missing: it ${pdf.error}.`);
     if (to + 1 < pdf.pages) notes.push(`There is more after it: read on with from_page ${to + 2}.`);
   } else if (to < pdf.pages) {

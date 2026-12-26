@@ -16,6 +16,7 @@
  */
 
 import fs from 'fs';
+import { isUtf8 } from 'buffer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getAbsoluteVaultPath, getConfig, getConfigPath } from '../config.js';
@@ -65,7 +66,8 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   if (typeof given !== 'string' || !given.trim()) return refuse('path is required, relative to the vault, such as "tasks/complex/plan-the-trip.md"');
   let rel = exactName ? given : given.trim();
   // A file that is already there can have any name. Nothing new gets an odd one.
-  if (anyType ? rel.includes('\0') : /[\p{Cc}\\]/u.test(rel)) return refuse('path may not contain backslashes or control characters');
+  if (rel.includes('\0')) return refuse('path may not contain a zero byte');
+  if (!anyType && /[\p{Cc}\\]/u.test(rel)) return refuse('path may not contain backslashes or control characters');
   if (Buffer.byteLength(rel) > (anyType ? MAX_READ_PATH_BYTES : MAX_PATH_BYTES)) return refuse('path is too long');
   if (path.isAbsolute(rel)) return refuse('path must be relative to the vault');
   // Other tools show files from the project root ("vault/tasks/..."); take that form too.
@@ -221,11 +223,14 @@ function decodeText(buffer) {
   const bom = buffer.toString('hex', 0, 2);
   if (UTF16_RE.test(bom)) return { text: new TextDecoder(bom === 'fffe' ? 'utf-16le' : 'utf-16be').decode(buffer) };
   const text = buffer.toString('utf8');
-  if (!text.includes('\uFFFD') || Buffer.from(text, 'utf8').equals(buffer)) return { text };
+  if (isUtf8(buffer)) return { text };
   // Letters that are right in UTF-8 are no accident, so a wrong byte among them is.
-  const wrong = text.match(/\uFFFD/g).length;
-  const right = text.match(/[^\0-\x7f\uFFFD]/gu)?.length ?? 0;
-  if (right >= wrong) return { text, note: `It has ${wrong} byte(s) that aren't UTF-8, shown as \uFFFD.` };
+  let balance = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > 127) balance += code === 0xfffd ? -1 : 1;
+  }
+  if (balance >= 0) return { text, note: 'Some bytes in it aren\'t UTF-8 and are shown as \uFFFD.' };
   return { text: new TextDecoder('windows-1252').decode(buffer), note: 'It isn\'t UTF-8 and was read as windows-1252, so some characters may be wrong.' };
 }
 
@@ -282,9 +287,11 @@ async function readVaultFile(args = {}, ctx = {}) {
     const head = Buffer.alloc(Math.min(size, HEAD_BYTES));
     await handle.read(head, 0, head.length, 0);
     const isMarkdown = file.abs.endsWith('.md');
-    const media = isMarkdown ? null : mediaKind(head);
-    const isText = isMarkdown || UTF16_RE.test(head.toString('hex', 0, 2)) || !hasManyControls(head);
-    if (!media && !isText) return unreadable(file.rel, size);
+    const isUtf16 = UTF16_RE.test(head.toString('hex', 0, 2));
+    const isBinary = !isUtf16 && hasManyControls(head);
+    // A note may start with the very bytes it is about.
+    const media = isMarkdown && !isBinary ? null : mediaKind(head, isBinary);
+    if (!media && isBinary) return unreadable(file.rel, size);
     const most = media ? MAX_OPEN_BYTES : MAX_TEXT_BYTES;
     if (size > most) return errorResult(`${file.rel} is ${sizeText(size)}; ${media ? 'PDFs and pictures' : 'text files'} over ${sizeText(most)} can't be opened here`);
     if (media?.kind === 'pdf') return await readPdf(file.rel, args, handle.fd, READ_MAX_BYTES);
@@ -298,7 +305,7 @@ async function readVaultFile(args = {}, ctx = {}) {
       filled += bytesRead;
     }
     const bytes = buffer.subarray(0, filled);
-    if (!isMarkdown && !UTF16_RE.test(bytes.toString('hex', 0, 2)) && hasManyControls(bytes)) return unreadable(file.rel, size);
+    if (!isUtf16 && hasManyControls(bytes)) return unreadable(file.rel, size);
     const decoded = decodeText(bytes);
     if (!isMarkdown && PRIVATE_KEY_RE.test(decoded.text)) return errorResult(`${file.rel} holds a private key, so it isn't read out here`);
     return readTextPart(file.rel, decoded, args);

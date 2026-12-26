@@ -59,7 +59,7 @@ describe('paths', () => {
     ['../outside.md', /"\.\."/],
     ['tasks/../../outside.md', /"\.\."/],
     ['tasks//x.md', /empty/],
-    ['tasks/x\0.md', /control/],
+    ['tasks/x\0.md', /zero byte/],
     ['.obsidian/x.md', /Hidden/],
     ['tasks/.x.md', /Hidden/],
     ['', /required/],

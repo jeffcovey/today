@@ -160,7 +160,7 @@ describe('text files', () => {
   test('a few wrong bytes don\'t spoil the rest', async () => {
     put('tasks.txt', Buffer.concat([Buffer.from('- [ ] café 📅 2026-12-26 “x”\n'), Buffer.from([0xe9, 0x0a])]));
     const result = await read({ path: 'tasks.txt' });
-    expect(result.content[0].text).toMatch(/1 byte\(s\) that aren't UTF-8/);
+    expect(result.content[0].text).toMatch(/Some bytes in it aren't UTF-8/);
     expect(result.content[1].text).toBe('- [ ] café 📅 2026-12-26 “x”\n\uFFFD\n');
     for (const name of ['crash.log', 'crash.md']) {
       put(name, 'before\0after\n');
@@ -174,6 +174,13 @@ describe('text files', () => {
     put('pdf.md', `%PDF-1.7 ${note}`);
     expect((await read({ path: 'pdf.txt' })).content[1].text).toBe(note);
     expect((await read({ path: 'pdf.md' })).content[1].text).toBe(`%PDF-1.7 ${note}`);
+  });
+
+  test('a large file in an old encoding is read without holding things up for long', async () => {
+    put('old.txt', Buffer.alloc(8 * 1024 * 1024, Buffer.from([0xef, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2, 0x0a])));
+    const started = Date.now();
+    expect((await read({ path: 'old.txt' })).content[0].text).toMatch(/windows-1252/);
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 
   test('a text file too large to read here says so', async () => {
@@ -277,6 +284,17 @@ describe('PDFs', () => {
     expect(lead).toMatch(/^inbox\/bill\.pdf, a PDF: pages 1 to 2 of 2\. The rest is the text alone.*as_images/);
     expect(first).toMatch(/^--- Page 1 ---\nAmount due: 84\.10\nDear reader,\n/);
     expect(second).toContain('Second page');
+  });
+
+  test('are known with something else before their header', async () => {
+    const pdf = pdfOf([{ text: LETTER }]);
+    put('bom.pdf', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), pdf]));
+    put('junk.pdf', Buffer.concat([Buffer.from('JUNK'), Buffer.alloc(60), pdf]));
+    for (const name of ['bom.pdf', 'junk.pdf']) {
+      const result = await read({ path: name });
+      expect(result.content[0].text).toMatch(/a PDF: pages 1 to 1 of 1/);
+      expect(textOf(result)).toContain('--- Page 1 ---\nDear reader');
+    }
   });
 
   test('a page without text comes as a picture', async () => {
@@ -383,12 +401,16 @@ describe('PDFs', () => {
   });
 
   test('a page that stops the reader costs only itself', async () => {
-    const run = parts => async () => ({ pages: 5, parts, error: 'took longer than 90 seconds to read, so reading was stopped' });
-    const two = await readPdf('a.pdf', {}, 0, 1024, run([{ page: 1, text: 'one' }, { page: 2, text: 'two' }]));
+    const run = (parts, reading) => async () => ({ pages: 5, parts, reading, error: 'took longer than 90 seconds to read, so reading was stopped' });
+    const two = await readPdf('a.pdf', {}, 0, 1024, run([{ page: 1, text: 'one' }, { page: 2, text: 'two' }], 3));
     expect(textOf(two)).toMatch(/pages 1 to 2 of 5\. Page 3 is missing: it took longer.*read on with from_page 4[^]*one[^]*two/);
-    const none = await readPdf('a.pdf', { from_page: 3 }, 0, 1024, run(undefined));
+    const none = await readPdf('a.pdf', { from_page: 3 }, 0, 1024, run(undefined, 3));
     expect(none.isError).toBe(true);
     expect(textOf(none)).toMatch(/took longer.*page 3 of 5; from_page 4 starts after it/);
+    // Stopped after the last page it was to read, so none is missing.
+    const between = await readPdf('a.pdf', {}, 0, 1024, run([{ page: 1, text: 'one' }], null));
+    expect(textOf(between)).not.toMatch(/missing/);
+    expect(textOf(between)).toMatch(/read on with from_page 2/);
   });
 });
 
@@ -412,18 +434,18 @@ describe('pictures', () => {
     expect(await sizeOf(photo.content[1])).toEqual([2000, 1500]);
   });
 
-  test('light ones that are see-through get a dark background', async () => {
+  test('light ones that are see-through get a gray background, on which dark parts show too', async () => {
     const canvas = createCanvas(40, 40);
     const context = canvas.getContext('2d');
     context.fillStyle = 'white';
     context.fillRect(10, 10, 20, 20);
     put('logo.png', canvas.toBuffer('image/png'));
     const result = await read({ path: 'logo.png' });
-    expect(result.content[0].text).toMatch(/dark background/);
+    expect(result.content[0].text).toMatch(/gray background/);
     const shown = createCanvas(40, 40).getContext('2d');
     shown.drawImage(await loadImage(Buffer.from(result.content[1].data, 'base64')), 0, 0);
     expect(shown.getImageData(20, 20, 1, 1).data[0]).toBe(255);
-    expect(shown.getImageData(2, 2, 1, 1).data[0]).toBeLessThan(100);
+    expect(shown.getImageData(2, 2, 1, 1).data[0]).toBe(0x77);
   });
 
   test('that move say that they do', async () => {
@@ -438,6 +460,8 @@ describe('pictures', () => {
 
   test('go by what the file is, not by its name', async () => {
     put('odd.txt', picture(10, 10, 'image/png'));
+    put('odd.md', picture(10, 10, 'image/png'));
+    expect(picturesOf(await read({ path: 'odd.md' }))).toHaveLength(1);
     put('fake.png', 'just words');
     expect(picturesOf(await read({ path: 'odd.txt' }))).toHaveLength(1);
     expect(textOf(await read({ path: 'fake.png' }))).toContain('just words');

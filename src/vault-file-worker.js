@@ -9,14 +9,15 @@
  * object to each line of standard output, a PDF's pages as they are read, so
  * that a page that never ends doesn't take the ones before it along:
  *
- *   PDF:     { pages }, then { part: { page, text, cut, failed, problems, image } }
- *            for each page, then { attachments, done }
- *   picture: { width, height, animated, dark, image, done }
+ *   PDF:     { pages }, then for each page { reading }, its number, and
+ *            { part: { page, text, cut, failed, problems, image } }, then
+ *            { reading: null } and { attachments, done }
+ *   picture: { width, height, animated, gray, image, done }
  *   either:  { error, done }, a sentence without a subject ("needs a password")
  *
  * where `image` is { data, mimeType, width, height }, data in base64; `cut` is
- * how much of the page's text is given when that isn't all of it; and `dark`
- * says that a dark background was put behind a light, see-through picture.
+ * how much of the page's text is given when that isn't all of it; and `gray`
+ * says that a gray background was put behind a light, see-through picture.
  */
 
 import fs from 'fs';
@@ -79,7 +80,7 @@ function drawn(source, scale, background = 'white') {
 }
 
 /** Whether a picture is see-through, with light parts that white would hide. */
-function needsDarkBackground(image) {
+function needsGray(image) {
   const small = drawn(image, Math.min(1, 100 / Math.max(image.width, image.height)), null);
   const { data } = small.getContext('2d').getImageData(0, 0, small.width, small.height);
   let seeThrough = false;
@@ -119,9 +120,10 @@ async function readPicture(data) {
   const { width, height } = image;
   if (!width || !height) return { error: 'can\'t be opened as a picture; it may be damaged' };
   const isJpeg = data[0] === 0xff && data[1] === 0xd8;
-  const dark = !isJpeg && needsDarkBackground(image);
-  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), dark ? '#333333' : 'white');
-  return { width, height, animated: isAnimated(data), dark, image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
+  const gray = !isJpeg && needsGray(image);
+  // White and black both stand out against this one.
+  const canvas = drawn(image, Math.min(1, MAX_EDGE / Math.max(width, height)), gray ? '#777777' : 'white');
+  return { width, height, animated: isAnimated(data), gray, image: encode(canvas, options.maxImageChars, { lossless: !isJpeg }) };
 }
 
 /** What was typed into a page's form and written on it as notes, which its text leaves out. */
@@ -180,6 +182,7 @@ async function readPdf(data) {
 
   for (let number = from; number <= pages; number++) {
     if (sent > 0 && Date.now() - startedAt > options.softMs) break;
+    await send({ reading: number });
     let part;
     try {
       part = await readPage(pdf, number, OPS);
@@ -197,6 +200,7 @@ async function readPdf(data) {
     textBytes += bytes;
     imageChars += chars;
   }
+  await send({ reading: null });
   const attachments = (await pdf.getAttachments().catch(() => null))?.size ?? 0;
   return { attachments };
 }
