@@ -90,20 +90,22 @@ async function fetchConversations() {
     endpoints = inboxIds.map(id => `/inboxes/${id}/conversations`);
   }
 
-  // By id, since a conversation can be in more than one inbox
+  const lists = [];
+  for (const endpoint of endpoints) lists.push(await fetchPages(endpoint));
+
+  // Front lists the last active first. Take from each inbox in turn, so a busy
+  // one doesn't use up the limit. By id, as one can be in several inboxes.
   const found = new Map();
-  let more = false;
-  for (const endpoint of endpoints) {
-    const page = await fetchPages(endpoint);
-    for (const conv of page.conversations) found.set(conv.id, conv);
-    more = more || page.more;
+  const longest = Math.max(...lists.map(list => list.conversations.length));
+  for (let i = 0; i < longest; i++) {
+    for (const { conversations } of lists) {
+      if (conversations[i]) found.set(conversations[i].id, conversations[i]);
+    }
   }
 
-  // Latest activity first across inboxes, so a busy one doesn't use up the limit
-  const lastActive = conv => conv.last_message?.created_at || conv.created_at || 0;
   return {
-    conversations: [...found.values()].sort((a, b) => lastActive(b) - lastActive(a)).slice(0, limit),
-    truncated: more || found.size > limit
+    conversations: [...found.values()].slice(0, limit),
+    truncated: found.size > limit || lists.some(list => list.more)
   };
 }
 

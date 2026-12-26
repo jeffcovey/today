@@ -15,7 +15,8 @@ const OTHER = { id: 'tea_other', email: 'other@example.test' };
 const DAY = 24 * 60 * 60;
 
 // Stands in for Front's API, answering from front.json. As in Front, `after:`
-// goes by the last message, which closing or reassigning doesn't change.
+// goes by the last message, which closing or reassigning doesn't change. Front
+// doesn't send that time; here it is messaged_at.
 const FAKE_FRONT = `#!/usr/bin/env node
 import fs from 'fs';
 import path from 'path';
@@ -41,7 +42,7 @@ globalThis.fetch = async (address) => {
     const [name, value] = term.split(':');
     if (name === 'is') return value === 'open' && c.status !== 'archived' && c.status !== 'deleted';
     if (name === 'assignee') return c.assignee?.id === value;
-    if (name === 'after') return c.last_message.created_at > Number(value);
+    if (name === 'after') return c.messaged_at > Number(value);
     throw new Error('Unexpected search term ' + term);
   }));
   const start = Number(url.searchParams.get('page_token') || 0);
@@ -59,7 +60,7 @@ describe('front-conversations sync', () => {
     const at = Math.floor(Date.now() / 1000) - ageDays * DAY - 60;
     return {
       id, subject: `Subject ${id}`, status: 'assigned', assignee: ME, inboxes: ['inb_a'],
-      created_at: at, last_message: { created_at: at }, ...rest
+      created_at: at, messaged_at: at, ...rest
     };
   };
   const sync = (config = {}) => {
@@ -165,10 +166,17 @@ describe('front-conversations sync', () => {
     expect(result.message).not.toMatch(/Warnings/);
   });
 
-  test('a busy inbox does not keep newer conversations of another out', async () => {
+  test('the limit keeps the first ones Front lists, however old they are', async () => {
+    front.pageSize = 2;
+    front.conversations = [conversation('cnv_old', { ageDays: 30 }), conversation('cnv_1'), conversation('cnv_2'), conversation('cnv_3')];
+    await sync({ limit: 3 });
+    expect(rows()).toEqual({ cnv_1: 'open', cnv_2: 'open', cnv_old: 'open' });
+  });
+
+  test('a busy inbox leaves room for the conversations of another', async () => {
     front.conversations = [
       conversation('cnv_1', { ageDays: 1 }), conversation('cnv_2', { ageDays: 2 }), conversation('cnv_3', { ageDays: 3 }),
-      conversation('cnv_b', { inboxes: ['inb_b'] })
+      conversation('cnv_b', { ageDays: 30, inboxes: ['inb_b'] })
     ];
     await sync({ assignee: '', include_archived: true, inbox_ids: 'inb_a,inb_b', limit: 2 });
     expect(rows()).toEqual({ cnv_1: 'open', cnv_b: 'open' });
