@@ -17,11 +17,18 @@ Syncs conversations from Front as issues using the Front Core API.
 4. Select scope with conversation read access
 5. Use "bin/today configure" to add your token securely
 
+## What Is Kept
+
+Each sync replaces the stored conversations with the ones Front returns now:
+the open ones (all of them with include_archived), up to the limit. One that is
+closed, or that goes to someone else when an assignee is set, leaves at the next
+sync. With include_archived, a closed one stays and shows as closed.
+
 ## Schema Mapping
 
 Conversations are mapped to the issues schema:
 - subject -> title
-- status -> state (open/archived)
+- status -> state (open, or closed if archived, resolved, trashed or spam)
 - created_at -> opened_at
 - assignee, tags, recipient -> metadata
 """
