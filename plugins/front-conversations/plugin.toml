@@ -28,7 +28,7 @@ sync. With include_archived, a closed one stays and shows as closed.
 
 Conversations are mapped to the issues schema:
 - subject -> title
-- status -> state (open/archived)
+- status -> state (open, or closed if archived, resolved, trashed or spam)
 - created_at -> opened_at
 - assignee, tags, recipient -> metadata
 """

@@ -99,8 +99,10 @@ async function fetchConversations() {
     more = more || page.more;
   }
 
+  // Latest activity first across inboxes, so a busy one doesn't use up the limit
+  const lastActive = conv => conv.last_message?.created_at || conv.created_at || 0;
   return {
-    conversations: [...found.values()].slice(0, limit),
+    conversations: [...found.values()].sort((a, b) => lastActive(b) - lastActive(a)).slice(0, limit),
     truncated: more || found.size > limit
   };
 }
@@ -108,11 +110,9 @@ async function fetchConversations() {
 // Conversations from an endpoint, up to the limit, and whether it has more
 async function fetchPages(firstEndpoint) {
   const conversations = [];
-  let endpoint = firstEndpoint;
-  let pageCount = 0;
-  const maxPages = 10; // Safety limit
+  let endpoint = `${firstEndpoint}?limit=${Math.min(limit, 100)}`; // 100 is Front's largest page
 
-  while (endpoint && pageCount < maxPages && conversations.length < limit) {
+  while (endpoint && conversations.length < limit) {
     const data = await fetchFromFront(endpoint);
 
     // An empty list clears the source's rows, so don't take a reply without
@@ -124,7 +124,6 @@ async function fetchPages(firstEndpoint) {
 
     // Check for next page
     endpoint = data._pagination?.next || null;
-    pageCount++;
   }
 
   return { conversations, more: Boolean(endpoint) };
@@ -148,45 +147,34 @@ function storedBodies() {
 }
 
 async function fetchFirstMessage(conversationId) {
-  try {
-    // Get the oldest message (last in reverse chronological list)
-    const data = await fetchFromFront(`/conversations/${conversationId}/messages`);
-    const messages = data._results || [];
-    // Messages are newest first, so get the last one for the original message
-    const firstMessage = messages[messages.length - 1];
-    if (firstMessage) {
-      const from = firstMessage.author?.email || firstMessage.recipients?.find(r => r.role === 'from')?.handle || null;
-      let text = firstMessage.text || firstMessage.blurb || null;
+  // Messages are newest first, so the last one is the original message
+  const data = await fetchFromFront(`/conversations/${conversationId}/messages`);
+  const messages = data._results || [];
+  const firstMessage = messages[messages.length - 1];
+  if (!firstMessage) return null;
 
-      // Build body with "From:" header and truncated content
-      let body = null;
-      if (from || text) {
-        const parts = [];
-        if (from) {
-          parts.push(`From: ${from}`);
-        }
-        if (text) {
-          // Truncate to first 500 chars, cut at word boundary
-          const maxLen = 500;
-          if (text.length > maxLen) {
-            const truncated = text.substring(0, maxLen);
-            const lastSpace = truncated.lastIndexOf(' ');
-            text = (lastSpace > 0 ? truncated.substring(0, lastSpace) : truncated) + '...';
-          }
-          parts.push(text);
-        }
-        body = parts.join('\n\n');
-      }
+  const from = firstMessage.author?.email || firstMessage.recipients?.find(r => r.role === 'from')?.handle || null;
+  let text = firstMessage.text || firstMessage.blurb || null;
 
-      return { body, from };
-    }
-  } catch (e) {
-    // Ignore errors fetching messages
+  // Build body with "From:" header and truncated content
+  const parts = [];
+  if (from) {
+    parts.push(`From: ${from}`);
   }
-  return { body: null, from: null };
+  if (text) {
+    // Truncate to first 500 chars, cut at word boundary
+    const maxLen = 500;
+    if (text.length > maxLen) {
+      const truncated = text.substring(0, maxLen);
+      const lastSpace = truncated.lastIndexOf(' ');
+      text = (lastSpace > 0 ? truncated.substring(0, lastSpace) : truncated) + '...';
+    }
+    parts.push(text);
+  }
+  return parts.join('\n\n') || null;
 }
 
-async function transformConversation(conv, bodies) {
+function transformConversation(conv, body) {
   // Build metadata object
   const metadata = {};
 
@@ -209,9 +197,6 @@ async function transformConversation(conv, bodies) {
   if (conv.last_message) {
     metadata.last_message_at = conv.last_message.created_at;
   }
-
-  // The first message is the body
-  const body = bodies.get(conv.id) ?? (await fetchFirstMessage(conv.id)).body;
 
   // Map Front status to open/closed
   // Front statuses: open, archived, deleted, spam
@@ -243,16 +228,32 @@ async function transformConversation(conv, bodies) {
 // Main execution
 try {
   const { conversations, truncated } = await fetchConversations();
-  const bodies = storedBodies();
-  const entries = await Promise.all(conversations.map(conv => transformConversation(conv, bodies)));
+  const warnings = [];
+  if (truncated) {
+    warnings.push(`Front has more matching conversations than the ${conversations.length} synced (limit: ${limit})`);
+  }
 
-  console.log(JSON.stringify({
-    entries,
-    total: entries.length,
-    metadata: truncated
-      ? { warnings: [`Front has more matching conversations than the ${entries.length} synced (limit: ${limit})`] }
-      : {}
-  }));
+  // One at a time, as Front allows only so many requests a minute. A first
+  // message that can't be read is tried again at the next sync.
+  const bodies = storedBodies();
+  const entries = [];
+  let unread = 0;
+  for (const conv of conversations) {
+    let body = bodies.get(conv.id) ?? null;
+    if (body === null) {
+      try {
+        body = await fetchFirstMessage(conv.id);
+      } catch {
+        unread++;
+      }
+    }
+    entries.push(transformConversation(conv, body));
+  }
+  if (unread > 0) {
+    warnings.push(`Couldn't read the first message of ${unread} conversation(s); the next sync tries again`);
+  }
+
+  console.log(JSON.stringify({ entries, total: entries.length, metadata: { warnings } }));
 } catch (error) {
   console.error(JSON.stringify({
     error: `Failed to fetch conversations: ${error.message}`

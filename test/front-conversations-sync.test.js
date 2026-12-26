@@ -45,8 +45,8 @@ globalThis.fetch = async (address) => {
     throw new Error('Unexpected search term ' + term);
   }));
   const start = Number(url.searchParams.get('page_token') || 0);
-  const end = start + front.pageSize;
-  const next = end < matches.length ? url.origin + url.pathname + '?page_token=' + end : null;
+  const end = start + Math.min(front.pageSize, Number(url.searchParams.get('limit')));
+  const next = end < matches.length ? url.origin + url.pathname + '?limit=' + url.searchParams.get('limit') + '&page_token=' + end : null;
   return reply({ _results: matches.slice(start, end), _pagination: { next } });
 };
 await import(${JSON.stringify(reader)});
@@ -157,10 +157,28 @@ describe('front-conversations sync', () => {
     expect(some.message).toMatch(/more matching conversations than the 3 synced \(limit: 3\)/);
   });
 
+  test('reads up to the limit, however many pages that takes', async () => {
+    front.pageSize = 1;
+    front.conversations = Array.from({ length: 12 }, (_, n) => conversation(`cnv_${n}`));
+    const result = await sync({ limit: 12 });
+    expect(Object.keys(rows())).toHaveLength(12);
+    expect(result.message).not.toMatch(/Warnings/);
+  });
+
+  test('a busy inbox does not keep newer conversations of another out', async () => {
+    front.conversations = [
+      conversation('cnv_1', { ageDays: 1 }), conversation('cnv_2', { ageDays: 2 }), conversation('cnv_3', { ageDays: 3 }),
+      conversation('cnv_b', { inboxes: ['inb_b'] })
+    ];
+    await sync({ assignee: '', include_archived: true, inbox_ids: 'inb_a,inb_b', limit: 2 });
+    expect(rows()).toEqual({ cnv_1: 'open', cnv_b: 'open' });
+  });
+
   test('fetches a first message once, and again only until it is stored', async () => {
     front.conversations = [conversation('cnv_1')];
     front.messagesDown = true;
-    await sync();
+    const first = await sync();
+    expect(first.message).toMatch(/Couldn't read the first message of 1 conversation/);
     expect(bodies()).toEqual([null]);
 
     front.messagesDown = false;
