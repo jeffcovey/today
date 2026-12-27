@@ -49,21 +49,22 @@ describe('a time log edited an hour after its last sync', () => {
     const descriptions = () => db.prepare('SELECT description FROM time_logs ORDER BY start_time').all().map(r => r.description);
     fs.mkdirSync(file('time'));
     const log = file('time/2026-12.md');
+    const syncLog = () => sync('markdown-time-tracking', 'time-logs', { directory: fromRepo('time'), days_to_sync: 36500 });
     const written = hoursAgo => fs.utimesSync(log, new Date(), new Date(Date.now() - hoursAgo * 3600000));
 
     fs.writeFileSync(log, line('09', 'First'));
-    expect((await sync('markdown-time-tracking', 'time-logs', { directory: fromRepo('time') })).success).toBe(true);
+    expect((await syncLog()).success).toBe(true);
     db.prepare("UPDATE sync_metadata SET last_synced_at = datetime('now', '-2 hours')").run();
 
     // Changed before that sync, by its time: nothing to read
     fs.writeFileSync(log, line('09', 'Not looked at'));
     written(3);
-    await sync('markdown-time-tracking', 'time-logs', { directory: fromRepo('time') });
+    await syncLog();
     expect(descriptions()).toEqual(['First']);
 
     fs.writeFileSync(log, line('09', 'First') + line('10', 'Second'));
     written(1);
-    await sync('markdown-time-tracking', 'time-logs', { directory: fromRepo('time') });
+    await syncLog();
     expect(descriptions()).toEqual(['First', 'Second']);
   });
 });
@@ -102,12 +103,20 @@ describe('the Day One journal', () => {
 
     // Cut off between two entries, it can be repaired
     fs.writeFileSync(file('Journal.json'), whole.slice(0, whole.indexOf('{"uuid":"b"')));
-    expect((await syncJournal()).success).toBe(true);
+    const repaired = await syncJournal();
+    expect(repaired.success).toBe(true);
+    expect(repaired.message).toContain('is cut off, so only its first entries were read (1)');
     expect(texts()).toEqual(['One, edited', 'Two', 'Three']);
 
     fs.rmSync(file('Journal.json'));
     const result = await syncJournal();
     expect(result.message).toContain('Journal file not found');
     expect(texts()).toEqual(['One, edited', 'Two', 'Three']);
+  });
+
+  test.each(['{}', 'null', '{"entries":null}'])('a file with no list of entries is an error: %s', async json => {
+    fs.writeFileSync(file('Journal.json'), json);
+    expect((await syncJournal()).success).toBe(false);
+    expect(texts()).toEqual(['One', 'Two', 'Three']);
   });
 });

@@ -49,7 +49,15 @@ try {
   }
 }
 
-const rawEntries = journalData.entries || [];
+// Without the list this isn't a journal export. Read as an empty one, it would
+// delete every entry stored.
+const rawEntries = journalData?.entries;
+if (!Array.isArray(rawEntries)) {
+  console.error(JSON.stringify({
+    error: `${journalFile} has no list of entries`
+  }));
+  process.exit(1);
+}
 
 // Transform entries to our schema
 const entries = [];
@@ -114,7 +122,9 @@ console.log(JSON.stringify({
   processed: entries.length,
   skipped_no_text: skippedNoText,
   // A truncated export lacks entries, so add its ones and delete none
-  ...(isRepaired ? { incremental: true, files_processed: [] } : { incremental: false })
+  ...(isRepaired
+    ? { incremental: true, files_processed: [], metadata: { warnings: [`${journalFile} is cut off, so only its first entries were read (${rawEntries.length})`] } }
+    : { incremental: false })
 }));
 
 /**
