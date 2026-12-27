@@ -663,15 +663,7 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
   console.log(`🔄 Syncing time tracking entries to ${source.name}...`);
   console.log(`   Date range: ${firstDay} to ${today}`);
 
-  // A day early, and unfinished or unreadable entries too: the plan leaves
-  // alone an event that may be the old version of one of those.
-  const entries = db.prepare(`
-    SELECT start_time, end_time, description
-    FROM time_logs
-    WHERE datetime(start_time) >= datetime(?, '-1 day')
-      OR datetime(start_time) IS NULL
-    ORDER BY start_time
-  `).all(from.toISOString());
+  const entries = db.prepare('SELECT id, start_time, end_time, description FROM time_logs ORDER BY start_time').all();
 
   const events = [];
   for (let daysAgo = daysBack; daysAgo >= 0; daysAgo--) {
@@ -688,12 +680,18 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
 
   const { toAdd, toRemove, kept, invalid } = planTimeTrackingSync({ entries, events, from, now, timezone: TIMEZONE });
   for (const entry of invalid) {
-    console.error(`   ⚠️  Skipped "${entry.description}" (${entry.start_time}): its times can't be read, or it ends before it starts`);
+    console.error(`   ⚠️  Skipped "${entry.description}" (${entry.start_time}): check its start and end`);
   }
   for (const event of kept) {
-    console.log(`   Kept "${event.title}" (${event.start_date}): it may belong to an entry that has no event yet`);
+    console.log(`   Kept "${event.title}" (${event.start_date}): it may belong to an entry that is unfinished or needs correcting`);
   }
   console.log(`   ${toAdd.length} entries to add, ${toRemove.length} events to remove`);
+
+  if (entries.length === 0 && toRemove.length > 0) {
+    // A database just made, or a time log that couldn't be read
+    console.error('❌ No time entries were found at all. Nothing was changed.');
+    process.exit(1);
+  }
 
   let addedCount = 0;
   for (const entry of toAdd) {
