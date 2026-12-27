@@ -13,9 +13,19 @@ Syncs health data exported from the iOS Health app using the
 
 Setup:
 1. Install "Health Auto Export" on your iOS device from the App Store
-2. Configure it to export to a synced folder (iCloud, Dropbox, etc.)
+2. Configure it to export to a synced folder (iCloud, Dropbox, etc.), with data
+   aggregated by day: Today keeps one reading a day for each metric
 3. Set the export destination to `vault/logs/` in your Today vault
-4. The app will create files like `HealthAutoExport-YYYY-MM-DD-YYYY-MM-DD.json`
+4. The app will create files like `HealthAutoExport-YYYY-MM-DD-YYYY-MM-DD.json`,
+   or `HealthAutoExport_YYYYMMDDHHMMSS.zip` when the export includes workout
+   routes. Both are read; the routes are not.
+
+Every export from the last `retention_days` is loaded. Where two have the same
+reading, the one made later is used, going by its name: the time in a .zip name,
+or the last day in a .json name (then the file's modification time). Each sync
+names the newest export it loaded, and any export or reading it couldn't load. A
+.json file older than `retention_days` is deleted (see `cleanup_old_files`); a
+.zip is not, since its workout routes aren't loaded.
 
 The export file contains metrics including:
 - Step counts and distance walked
@@ -38,8 +48,8 @@ aiInstructions = """
 Health data is synced to the health_metrics table. Query with SQL or use bin/health commands.
 
 Common metric names in the database:
-- Activity: step_count, distance_walking_running, active_energy, flights_climbed
-- Heart: heart_rate, heart_rate_variability_sdnn, resting_heart_rate
+- Activity: step_count, walking_running_distance, active_energy, flights_climbed
+- Heart: heart_rate (the day's average; metadata has min and max), heart_rate_variability, resting_heart_rate
 - Body: weight_body_mass, body_mass_index
 - Sleep: sleep_analysis (metadata has stages: rem, deep, core, awake)
 - Vitals: respiratory_rate, blood_oxygen_saturation
@@ -55,7 +65,7 @@ Example queries:
 read = "./read.js"
 
 [settings]
-logs_directory = { type = "string", default = "vault/logs", description = "Directory containing HealthAutoExport JSON files" }
+logs_directory = { type = "string", default = "vault/logs", description = "Directory containing HealthAutoExport .json or .zip files" }
 retention_days = { type = "number", default = 30, description = "Days of health data to retain in database" }
 metrics_filter = { type = "string", default = "", description = "Comma-separated list of metrics to include (empty = all)" }
-cleanup_old_files = { type = "boolean", default = true, description = "Delete all HealthAutoExport files except the latest one after reading" }
+cleanup_old_files = { type = "boolean", default = true, description = "Delete HealthAutoExport .json files that end before the retention period (.zip files, which also hold workout routes, are kept)" }
