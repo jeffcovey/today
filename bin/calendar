@@ -9,7 +9,8 @@ import { execSync } from 'child_process';
 import fs from 'fs';
 import { getDatabase } from '../src/database-service.js';
 import { discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getSyncStatusMessage } from '../src/plugin-loader.js';
-import { addDaysToDate, getConfiguredTimezone, formatDate, formatTime, getStartOfDay, getEndOfDay, getTodayDate, parseLocalDate } from '../src/date-utils.js';
+import { addDaysToDate, getConfiguredTimezone, formatDate, formatTime, getStartOfDay, getEndOfDay, getTodayDate, parseLocalDate, wallTimeInZone } from '../src/date-utils.js';
+import { planTimeTrackingSync, timeTrackingTitle } from '../src/time-tracking-calendar.js';
 import { isOverBefore } from '../src/calendar-dates.js';
 import { isCalendarDate } from '../src/projects.js';
 import { TZDate } from '@date-fns/tz';
@@ -136,7 +137,8 @@ function callPluginWrite(source, action, eventData) {
   const input = JSON.stringify({ action, event: eventData });
 
   try {
-    const result = execSync(`echo '${input.replace(/'/g, "'\\''")}' | node ${pluginDir}/write.js`, {
+    const result = execSync(`node ${pluginDir}/write.js`, {
+      input,
       encoding: 'utf8',
       env: {
         ...process.env,
@@ -650,84 +652,49 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
     process.exit(1);
   }
 
-  const TIME_TRACKING_EMOJI = '⏱️';
   const db = getDatabase();
 
+  const now = new Date();
   const today = getTodayDate();
   const firstDay = formatDate(addDaysToDate(today, -daysBack));
+  const from = wallTimeInZone(`${firstDay}T00:00:00`, TIMEZONE);
 
   console.log(`🔄 Syncing time tracking entries to ${source.name}...`);
   console.log(`   Date range: ${firstDay} to ${today}`);
 
-  // Get time entries from database
-  const timeEntries = db.prepare(`
-    SELECT id, start_time, end_time, description
+  // Read a day early: SQLite takes a time with no zone as UTC. The plan below
+  // keeps only what starts in the range.
+  const entries = db.prepare(`
+    SELECT start_time, end_time, description
     FROM time_logs
-    WHERE datetime(start_time) >= datetime('now', '-' || ? || ' days')
-      AND datetime(start_time) <= datetime('now')
+    WHERE datetime(start_time) >= datetime(?, '-1 day')
       AND end_time IS NOT NULL
     ORDER BY start_time
-  `).all(daysBack);
+  `).all(from.toISOString());
 
-  console.log(`   Found ${timeEntries.length} time tracking entries in database`);
-
-  // Deduplicate
-  const uniqueEntries = new Map();
-  for (const entry of timeEntries) {
-    const key = `${entry.start_time}|${entry.end_time}|${entry.description}`;
-    if (!uniqueEntries.has(key)) {
-      uniqueEntries.set(key, entry);
-    }
-  }
-
-  // Get existing calendar events for the date range
-  const existingEvents = [];
+  const events = [];
   for (let daysAgo = daysBack; daysAgo >= 0; daysAgo--) {
     const dateStr = formatDate(addDaysToDate(today, -daysAgo));
     const data = callPluginRead(source, dateStr);
-    for (const event of data.entries || []) {
-      if (event.title && event.title.startsWith(TIME_TRACKING_EMOJI)) {
-        existingEvents.push(event);
-      }
+    if (data.error) {
+      // Going on would take the unread events as missing and add them all again
+      console.error(`❌ Could not read ${source.name} for ${dateStr}: ${data.error}`);
+      console.error('   Nothing was changed.');
+      process.exit(1);
     }
+    events.push(...(data.entries || []));
   }
 
-  console.log(`   Found ${existingEvents.length} existing time tracking events in calendar`);
-
-  // Map existing events
-  const existingEventsMap = new Map();
-  for (const event of existingEvents) {
-    const title = event.title.replace(TIME_TRACKING_EMOJI + ' ', '');
-    const key = `${event.start_date}|${event.end_date}|${title}`;
-    existingEventsMap.set(key, event);
+  const { toAdd, toRemove, invalid } = planTimeTrackingSync({ entries, events, from, now, timezone: TIMEZONE });
+  for (const entry of invalid) {
+    console.error(`   ⚠️  Skipped "${entry.description}" (${entry.start_time}): its end isn't a time after its start`);
   }
+  console.log(`   ${toAdd.length} entries to add, ${toRemove.length} events to remove`);
 
-  // Find entries to add
-  const entriesToAdd = [];
-  for (const [, entry] of uniqueEntries) {
-    const calendarKey = `${entry.start_time}|${entry.end_time}|${entry.description}`;
-    if (!existingEventsMap.has(calendarKey)) {
-      entriesToAdd.push(entry);
-    }
-  }
-
-  // Find events to remove
-  const eventsToRemove = [];
-  for (const [, event] of existingEventsMap) {
-    const title = event.title.replace(TIME_TRACKING_EMOJI + ' ', '');
-    const dbKey = `${event.start_date}|${event.end_date}|${title}`;
-    if (!uniqueEntries.has(dbKey)) {
-      eventsToRemove.push(event);
-    }
-  }
-
-  console.log(`   ${entriesToAdd.length} entries to add, ${eventsToRemove.length} events to remove`);
-
-  // Add missing entries
   let addedCount = 0;
-  for (const entry of entriesToAdd) {
+  for (const entry of toAdd) {
     const result = callPluginWrite(source, 'create', {
-      title: `${TIME_TRACKING_EMOJI} ${entry.description}`,
+      title: timeTrackingTitle(entry.description),
       start_date: entry.start_time,
       end_date: entry.end_time,
       timezone: TIMEZONE
@@ -739,9 +706,16 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
     }
   }
 
-  // Remove obsolete events
+  // An event to remove may be the old version of an entry that wasn't added,
+  // so remove nothing until every entry has its event.
+  const entryCount = toAdd.length + invalid.length;
+  if (addedCount < entryCount) {
+    console.error(`❌ Added ${addedCount} of ${entryCount}, and removed nothing. Run this again to finish.`);
+    process.exit(1);
+  }
+
   let removedCount = 0;
-  for (const event of eventsToRemove) {
+  for (const event of toRemove) {
     const result = callPluginWrite(source, 'delete', { id: event.id });
     if (result.success) {
       removedCount++;
@@ -750,10 +724,14 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
     }
   }
 
+  if (removedCount < toRemove.length) {
+    console.error(`❌ Added ${addedCount}, removed ${removedCount} of ${toRemove.length}. Run this again to finish.`);
+    process.exit(1);
+  }
   if (addedCount > 0 || removedCount > 0) {
     console.log(`✅ Sync complete: Added ${addedCount}, Removed ${removedCount}`);
   } else {
-    console.log(`✅ Already in sync (${uniqueEntries.size} entries)`);
+    console.log('✅ Already in sync');
   }
 }
 
