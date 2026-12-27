@@ -3,17 +3,19 @@
 import { loadPackage } from './packages.js';
 
 const BLOCKS = new Set(('address article aside blockquote caption center dd details dialog dir div dl dt fieldset figcaption figure footer form '
-  + 'h1 h2 h3 h4 h5 h6 header hr legend li main menu nav ol p pre section summary table tr ul').split(' '));
+  + 'h1 h2 h3 h4 h5 h6 header hr legend li main menu nav ol p pre section summary table text tr ul').split(' '));
 const CELLS = new Set(['td', 'th']);
-// The head holds a title that the page has again, and none of the others show anything.
-const UNSEEN = new Set(['head', 'script', 'style', 'template', 'noscript', 'svg', 'object', 'iframe']);
+// The head holds a title that the page has again, and none of the others show anything. The last three are a drawing's.
+const UNSEEN = new Set(['head', 'script', 'style', 'template', 'title', 'desc', 'metadata']);
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
 
 /** @returns {Promise<string>} One line for each block and row, with a tab between cells. */
 export async function pageText(markup) {
   const { load } = await loadPackage('cheerio');
   // <a/> is a whole element in an e-book, and only the start of one in a browser.
-  const page = load(markup.replace(/<([a-z][\w:-]*)((?:\s(?:[^<>"']|"[^"<]*"|'[^'<]*')*)?)\/>/gi, (all, name, attributes) => (VOID.test(name) ? all : `<${name}${attributes}></${name}>`)));
+  // What is in CDATA is text in one, and a comment in the other.
+  const text = markup.replace(/<!\[CDATA\[([^]*?)\]\]>/g, (_all, inside) => inside.replace(/&/g, '&amp;').replace(/</g, '&lt;'));
+  const page = load(text.replace(/<([a-z][\w:-]*)((?:\s(?:[^<>"']|"[^"<]*"|'[^'<]*')*)?)\/>/gi, (all, name, attributes) => (VOID.test(name) ? all : `<${name}${attributes}></${name}>`)), { scriptingEnabled: false });
 
   const out = [];
   let last = '';
@@ -23,7 +25,7 @@ export async function pageText(markup) {
     if (breaks && out.length > 0) out.push('\n');
     breaks = false;
     out.push(text);
-    last = text.at(-1);
+    last = text.at(-1) ?? '\n';
   };
   const say = text => {
     const plain = pre > 0 ? text : text.replace(/[ \t\r\n\f]+/g, ' ');
@@ -31,7 +33,7 @@ export async function pageText(markup) {
     if (kept) put(kept);
   };
   // The start of a block in a cell stays in the row.
-  const endLine = () => { if (last !== '\t') breaks = true; };
+  const endLine = () => { if (!/[\t\n]/.test(last)) breaks = true; };
 
   const enter = node => {
     if (node.name === 'br') {
@@ -44,6 +46,9 @@ export async function pageText(markup) {
         breaks = false;
         if (last === ' ') out.push(out.pop().slice(0, -1));
         put('\t');
+      } else if (breaks) {
+        // The first may be empty, and the next one leaves out what breaks are in it.
+        put('');
       }
     } else if (BLOCKS.has(node.name)) {
       endLine();

@@ -191,7 +191,7 @@ async function readZip(file) {
   }
   const read = {
     word: () => readWord(source, names[0], paths),
-    sheet: () => readSheets(source, archive.entries),
+    sheet: () => readSheets(source),
     slides: () => readSlides(source, names[0], paths),
     epub: () => readEpub(source, names[0], paths),
     open: () => readOpenDocument(source, names[0]),

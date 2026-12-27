@@ -795,6 +795,8 @@ describe('Office files and e-books', () => {
     expect((await read({ path: 'sum.xlsx' })).content[0].text).toMatch(/1 cell\(s\) hold a formula whose value isn't in the file/);
     put('empty.xlsx', XLSX.write({ SheetNames: ['S', 'T'], Sheets: { S: XLSX.utils.aoa_to_sheet([['x']]), T: {} } }, { type: 'buffer', bookType: 'xlsx' }));
     expect((await read({ path: 'empty.xlsx' })).content[0].text).not.toMatch(/too much for the reader/);
+    put('gone.xlsx', swapped(await sheetOf('<row r="1"><c r="A1"><v>7</v></c></row>'), 'worksheets/sheet1.xml', 'worksheets/other1.xml'));
+    expect((await read({ path: 'gone.xlsx' })).content[0].text).toMatch(/too much for the reader, so a sheet that is empty here may not be/);
   });
 
   test('a date is given as one, also where the file has only its number', async () => {
@@ -816,13 +818,13 @@ describe('Office files and e-books', () => {
   });
 
   test('the signs in a number format stay as they are', async () => {
-    const formats = ['d. mmmm yyyy', '[$-407]d. mmm. yyyy', 'd.m.yyyy "år"', '[$€-407] #,##0.00 £', 'ss.00'];
-    const sheet = { '!ref': 'A1:A5' };
-    formats.forEach((z, i) => { sheet[`A${i + 1}`] = { t: 'n', v: 45000, z }; });
+    const formats = ['d. mmmm yyyy', '[$-407]d. mmm. yyyy', 'd.m.yyyy "år"', '[$€-407] #,##0.00 £', 'ss.00', 'h.mm "Uhr"'];
+    const sheet = { '!ref': 'A1:A6' };
+    formats.forEach((z, i) => { sheet[`A${i + 1}`] = { t: 'n', v: i === 5 ? 45000.604 : 45000, z }; });
     put('dots.xlsx', XLSX.write({ SheetNames: ['S', 'T'], Sheets: { S: sheet, T: {} } }, { type: 'buffer', bookType: 'xlsx' }));
     const result = await read({ path: 'dots.xlsx' });
-    expect(result.content[0].text).not.toMatch(/too large/);
-    expect(result.content[1].text).toBe('--- Sheet: S ---\n15. March 2023\n15. Mar. 2023\n15.3.2023 år\n"€ 45,000.00 £"\n00.00\n\n--- Sheet: T ---');
+    expect(result.content[0].text).not.toMatch(/too much for the reader/);
+    expect(result.content[1].text).toBe('--- Sheet: S ---\n15. March 2023\n15. Mar. 2023\n15.3.2023 år\n"€ 45,000.00 £"\n00.00\n14.29 Uhr\n\n--- Sheet: T ---');
   });
 
   test('old spreadsheets in the letters of their time', async () => {
@@ -947,10 +949,10 @@ describe('Office files and e-books', () => {
       'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
       'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
       'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
-      'OPS/package/two.xhtml': '<!doctype html><?xml version="1.0"?><html><head><title/></head><body><a id="x"/><![if !x]><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td>\n  <td>d\n e</td><tr><td>f</td><td></table><h2>Five</h2>\n<aside>One</aside> <aside>a < 2</aside>\n<table><tr><td>Total</td><td><table><tr><td>42</td><tr><td>43</td></table></td></tr>\n<tr><td>g\n<td>h<tr><td>i<td><td>j</table><pre>1\n  2</pre></body></html>',
+      'OPS/package/two.xhtml': '<!doctype html><?xml version="1.0"?><html><head><title/></head><body><a id="x"/><![if !x]><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td>\n  <td>d\n e</td><tr><td>f</td><td></table><h2>Five</h2>\n<aside>One</aside> <aside>a < 2</aside>\n<table><tr><td>Total</td><td><table><tr><td>42</td><tr><td>43</td></table></td></tr>\n<tr><td>g\n<td>h<tr><td>i<td><td>j<tr><td><td>k</table><![CDATA[l < m]]><svg><title>no</title><text>n</text><text>o</text></svg><noscript><p>p</p></noscript><pre>1\n  2</pre></body></html>',
     });
     put('open.epub', await book('OPS/fonts/a.otf'));
-    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td e\nf\nFive\nOne\na < 2\nTotal\t42\n43\ng\th\ni\t\tj\n1\n  2');
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td e\nf\nFive\nOne\na < 2\nTotal\t42\n43\ng\th\ni\t\tj\n\tk\nl < m\nn\no\np\n1\n  2');
     put('lent.epub', await book('OPS/package/two.xhtml'));
     expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
   });

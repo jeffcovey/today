@@ -4,14 +4,12 @@
  * where the file turns out to be something else.
  */
 
-import { constants } from 'buffer';
 import path from 'path';
 import { unpackSome } from './archive.js';
 import { loadPackage } from './packages.js';
 import { trimLines, wholeOf } from './text.js';
 import { pageText } from './web-page.js';
 
-const { MAX_STRING_LENGTH } = constants;
 const LOCKED = { error: 'needs a password, so it can\'t be opened here' };
 const PROTECTED = { error: 'is a copy-protected e-book, so its text can\'t be read here' };
 const ONLY_TEXT = 'This is the text alone: pictures, charts and layout are left out.';
@@ -177,7 +175,7 @@ function numbersDate(days) {
 /** A number in a format that the package didn't take, as for £ or with dots in a date, once those are marked as plain letters. */
 function inOddFormat(XLSX, cell, date1904) {
   // What is in quotes or brackets, or marked already, is left as it is.
-  const format = cell.z.replace(/"[^"]*"|\[[^\]]*\]|\\[^]|[^\x20-\x7e]|(?<=[dmy])\./gi, found => (found.length > 1 ? found : `\\${found}`));
+  const format = cell.z.replace(/"[^"]*"|\[[^\]]*\]|\\[^]|[^\x20-\x7e]|(?<=[dmyh])\./gi, found => (found.length > 1 ? found : `\\${found}`));
   try {
     return XLSX.SSF.format(format, cell.v, { date1904 });
   } catch {
@@ -185,9 +183,9 @@ function inOddFormat(XLSX, cell, date1904) {
   }
 }
 
-/** @param {Array<{path, size}>} [entries] What is in the file, if it is a zip. */
-export async function readSheets(source, entries = []) {
+export async function readSheets(source) {
   const XLSX = await sheetPackage();
+  const startedAt = Date.now();
   let book;
   try {
     // With its cells that hold no value, as a formula's may be missing.
@@ -196,6 +194,7 @@ export async function readSheets(source, entries = []) {
     return /password|encrypt/i.test(error.message) ? LOCKED : null;
   }
   let unknown = 0;
+  let hasEmpty = false;
   const text = book.SheetNames.map((name, i) => {
     const sheet = book.Sheets[name];
     const notes = [];
@@ -221,13 +220,21 @@ export async function readSheets(source, entries = []) {
       for (const { t } of cell.c ?? []) if (t?.trim()) notes.push(`[Note on ${address}] ${t.trim()}`);
     }
     const hidden = book.Workbook?.Sheets?.[i]?.Hidden ? ' (hidden)' : '';
+    hasEmpty ||= rows.size === 0;
     const lines = [...rows.keys()].sort((a, b) => a - b).map(row => rows.get(row).slice(first).join(','));
     return [`--- Sheet: ${name}${hidden} ---`, lines.join('\n'), ...notes].filter(Boolean).join('\n');
   }).join('\n\n');
   const notes = ['Each sheet is given as CSV, with the values its cells show, not their formulas. Empty rows and first columns, charts and pictures are left out.'];
-  // One over the length that a text can have in JavaScript comes out empty.
-  const tooLong = entries.filter(({ path: each, size }) => /^xl\/worksheets\/|^content\.xml$/.test(each) && size > MAX_STRING_LENGTH);
-  if (tooLong.length > 0) notes.push(`${tooLong.length} sheet(s) are too large to be read here (over ${Math.round(MAX_STRING_LENGTH / 1024 / 1024)} MB each) and are empty above.`);
+  if (hasEmpty) {
+    // What it can't take comes out empty, unless it is told to say so. A format it can't is no matter.
+    let isDoubtful = Date.now() - startedAt > 30 * 1000;
+    try {
+      if (!isDoubtful) XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, cellText: false, WTF: true });
+    } catch (error) {
+      isDoubtful = !/unrecognized character|unsupported format|unterminated|right format/.test(error.message ?? error);
+    }
+    if (isDoubtful) notes.push('Something in the file was too much for the reader, so a sheet that is empty here may not be.');
+  }
   if (unknown > 0) notes.push(`${unknown} cell(s) hold a formula whose value isn't in the file, and are blank here.`);
   return { text, what: 'a spreadsheet', notes };
 }
