@@ -10,7 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getDatabase } from '../src/database-service.js';
-import { applyPluginSettingsDefaults, discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getStaleSourcesForType, getSyncStatusMessage } from '../src/plugin-loader.js';
+import { discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getStaleSourcesForType, getSyncStatusMessage } from '../src/plugin-loader.js';
 import { addDaysToDate, getConfiguredTimezone, formatDate, formatTime, getStartOfDay, getEndOfDay, getTodayDate, parseLocalDate, wallTimeInZone } from '../src/date-utils.js';
 import { planTimeTrackingSync, timeTrackingTitle } from '../src/time-tracking-calendar.js';
 import { isOverBefore } from '../src/calendar-dates.js';
@@ -641,6 +641,22 @@ async function cmdSyncProjects(sourceArg) {
   return { created, updated, deleted, failed };
 }
 
+// What kept the time log from being read since a moment, or null. The sync
+// itself doesn't say when it failed, or was skipped for another one under way.
+function timeLogProblem(sources, since) {
+  if (sources.length === 0) return 'No time log is enabled.';
+  for (const { plugin, sourceName, config, lastSync } of sources) {
+    const name = `${plugin.name}/${sourceName}`;
+    // A reader answers "no changes" when its folder is missing
+    const directory = config.directory || plugin.settings?.directory?.default;
+    if (directory && !fs.existsSync(path.join(PROJECT_ROOT, directory))) {
+      return `The time log's folder is missing: ${directory}. Check the directory setting of ${name}.`;
+    }
+    if (!(lastSync?.getTime() >= since)) return `Could not read the time log (${name}). Run this again.`;
+  }
+  return null;
+}
+
 async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
   const source = await findCalendarSource(sourceArg);
 
@@ -657,20 +673,11 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
   }
 
   const db = getDatabase();
-  // A failed sync, or one skipped because another holds the source, says
-  // nothing, so check each source was synced since now. Stamps are whole seconds.
-  const syncBegan = Math.floor(Date.now() / 1000) * 1000;
+  const syncBegan = Math.floor(Date.now() / 1000) * 1000; // sync times are in whole seconds
   await ensureSyncForType(db, 'time-logs');
-  const unread = getStaleSourcesForType(db, 'time-logs', { staleMinutes: 0 })
-    .filter(({ plugin, config, lastSync }) => {
-      // A reader answers "no changes" when its folder is missing
-      const { directory } = applyPluginSettingsDefaults(plugin, config);
-      const isMissing = directory && !fs.existsSync(path.join(PROJECT_ROOT, directory));
-      return isMissing || !(lastSync?.getTime() >= syncBegan);
-    });
-  if (unread.length > 0) {
-    const names = unread.map(({ plugin, sourceName }) => `${plugin.name}/${sourceName}`).join(', ');
-    console.error(`❌ Could not read the time log (${names}). Nothing was changed. Run this again.`);
+  const problem = timeLogProblem(getStaleSourcesForType(db, 'time-logs', { staleMinutes: 0 }), syncBegan);
+  if (problem) {
+    console.error(`❌ ${problem} Nothing was changed.`);
     process.exit(1);
   }
 

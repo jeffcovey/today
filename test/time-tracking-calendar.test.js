@@ -7,7 +7,8 @@ import Database from 'better-sqlite3';
 import { getSqlColumns, getTableName } from '../src/plugin-schemas.js';
 import { planTimeTrackingSync } from '../src/time-tracking-calendar.js';
 
-// bin/calendar sync-time-tracking, against a stand-in calendar kept in a file.
+// bin/calendar sync-time-tracking, with the real time log reader and a stand-in
+// calendar kept in a file.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TZ = 'America/New_York';
@@ -115,20 +116,32 @@ describe('bin/calendar sync-time-tracking', () => {
   const calendar = () => JSON.parse(fs.readFileSync(file('calendar.json'), 'utf8'));
   const titles = () => calendar().map(e => e.title).sort();
 
+  const logFile = () => file(`time/${local(at(5)).slice(0, 7)}.md`);
+  const writeLog = entries => fs.writeFileSync(logFile(),
+    entries.map(([start, end, description]) => `${local(at(start))}|${local(at(end))}|${description}\n`).join(''));
+  const writeCalendar = events => fs.writeFileSync(file('calendar.json'), JSON.stringify(
+    events.map(([id, start, end, title]) => ({ id, title, start_date: utc(at(start)), end_date: utc(at(end)) }))));
+
   function setup({ entries, events = [] }) {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'tracking-calendar-'));
     fs.mkdirSync(file('.data'));
-    fs.writeFileSync(file('config.toml'), `timezone = "${TZ}"\n[plugins.google-calendar.spare]\nenabled = true\ncalendar_id = "spare"\n`);
+    // The reader takes its directory from the repository's root
+    fs.writeFileSync(file('config.toml'), `timezone = "${TZ}"
+[plugins.google-calendar.spare]
+enabled = true
+calendar_id = "spare"
+[plugins.markdown-time-tracking.local]
+enabled = true
+directory = "${path.relative(repoRoot, file('time'))}"
+`);
     const db = new Database(file('.data/today.db'));
     db.exec(`CREATE TABLE ${getTableName('time-logs')} (${getSqlColumns('time-logs')})`);
     db.exec(`CREATE TABLE sync_metadata (source TEXT PRIMARY KEY, last_synced_at TEXT, last_sync_files TEXT,
       entries_count INTEGER, extra_data TEXT, sync_locked_at TEXT, sync_locked_by TEXT)`);
-    entries.forEach(([start, end, description], i) => db.prepare(
-      'INSERT INTO time_logs (id, source, start_time, end_time, description) VALUES (?, ?, ?, ?, ?)'
-    ).run(`t${i}`, 'test/default', local(at(start)), local(at(end)), description));
     db.close();
-    fs.writeFileSync(file('calendar.json'), JSON.stringify(
-      events.map(([id, start, end, title]) => ({ id, title, start_date: utc(at(start)), end_date: utc(at(end)) }))));
+    fs.mkdirSync(file('time'));
+    writeLog(entries);
+    writeCalendar(events);
 
     // The command runs plugins/ from the working directory. Every read returns
     // the whole calendar, as if each event touched each day.
@@ -213,13 +226,11 @@ describe('bin/calendar sync-time-tracking', () => {
     });
     const result = sync();
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('Skipped "Mistyped"');
+    expect(result.stderr).toContain(`Skipped "Mistyped" (${path.basename(logFile())} line 1)`);
     expect(result.stderr).toContain('Added 1, removed 0. Correct the skipped entries');
     expect(titles()).toEqual(['⏱️ Before', '⏱️ Moved', '⏱️ Moved']);
 
-    const db = new Database(file('.data/today.db'));
-    db.prepare("UPDATE time_logs SET end_time = ? WHERE description = 'Mistyped'").run(local(at(5)));
-    db.close();
+    writeLog([[6, 5, 'Mistyped'], [3, 1, 'Moved']]);
     expect(sync().status).toBe(0);
     expect(titles()).toEqual(['⏱️ Mistyped', '⏱️ Moved']);
   });
@@ -241,63 +252,35 @@ describe('bin/calendar sync-time-tracking', () => {
     expect(fs.existsSync(file('writes'))).toBe(false);
   });
 
-  describe('with the real time log reader', () => {
-    // The reader takes its directory from the repository's root
-    const useReader = () => fs.appendFileSync(file('config.toml'),
-      `[plugins.markdown-time-tracking.local]\nenabled = true\ndirectory = "${path.relative(repoRoot, file('time'))}"\n`);
-    const logFile = () => file(`time/${local(at(5)).slice(0, 7)}.md`);
-    const line = (start, end, description) => `${local(at(start))}|${local(at(end))}|${description}\n`;
-    const writeLog = (...lines) => {
-      fs.mkdirSync(file('time'), { recursive: true });
-      fs.writeFileSync(logFile(), lines.join(''));
+  test('an entry deleted from the log loses its event, though no other is in the range', () => {
+    setup({ entries: [[480, 479, 'Weeks ago']], events: [['a', 5, 4, '⏱️ Started by mistake']] });
+    expect(sync().status).toBe(0);
+    expect(calendar()).toEqual([]);
+  });
+
+  test('nothing is changed when the time log can\'t be read, even just after a good read', () => {
+    setup({ entries: [[5, 4, 'Sample']] });
+    expect(sync().status).toBe(0);
+    fs.rmSync(file('writes'));
+    // Not in the log as stored, so it would go if the command went by that
+    writeCalendar([['a', 5, 4, '⏱️ Sample'], ['b', 3, 2, '⏱️ Not stored']]);
+    const refusal = () => {
+      const result = sync();
+      expect(result.status).toBe(1);
+      expect(fs.existsSync(file('writes'))).toBe(false);
+      return result.stderr;
     };
 
-    test('it is read afresh first', () => {
-      setup({ entries: [], events: [['a', 5, 4, '⏱️ Sample']] });
-      useReader();
-      writeLog(line(5, 4, 'Sample'), line(3, 2, 'New'));
-      expect(sync().status).toBe(0);
-      expect(titles()).toEqual(['⏱️ New', '⏱️ Sample']);
-      expect(calendar().map(e => e.id)).toContain('a');
-    });
+    // A folder with the month's name, which the reader can't open as a file
+    fs.rmSync(logFile());
+    fs.mkdirSync(logFile());
+    expect(refusal()).toContain('Could not read the time log (markdown-time-tracking/local)');
 
-    test('nothing is changed when it can\'t be read, even just after a good read', () => {
-      setup({ entries: [], events: [['a', 5, 4, '⏱️ Sample']] });
-      useReader();
-      writeLog(line(5, 4, 'Sample'));
-      expect(sync().status).toBe(0);
+    fs.rmSync(file('time'), { recursive: true });
+    expect(refusal()).toContain(`folder is missing: ${path.relative(repoRoot, file('time'))}`);
 
-      // A folder with the month's name, which the reader can't open as a file
-      fs.rmSync(logFile());
-      fs.mkdirSync(logFile());
-      const result = sync();
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain('Could not read the time log (markdown-time-tracking/local)');
-      expect(fs.existsSync(file('writes'))).toBe(false);
-    });
-
-    test('nothing is changed when its folder is missing', () => {
-      setup({ entries: [[5, 4, 'Sample']], events: [['a', 5, 4, '⏱️ Sample'], ['b', 3, 2, '⏱️ Not stored here']] });
-      useReader();
-      const result = sync();
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain('Could not read the time log (markdown-time-tracking/local)');
-      expect(fs.existsSync(file('writes'))).toBe(false);
-    });
-
-    test('an entry deleted from it loses its event, though no other is in the range', () => {
-      setup({ entries: [], events: [['a', 5, 4, '⏱️ Started by mistake']] });
-      useReader();
-      writeLog(line(480, 479, 'Weeks ago'));
-      expect(sync().status).toBe(0);
-      expect(calendar()).toEqual([]);
-    });
-
-    test('a skipped entry is named by its file and line', () => {
-      setup({ entries: [] });
-      useReader();
-      writeLog(line(5, 4, 'Sample'), line(3, 4, 'Backwards'));
-      expect(sync().stderr).toContain(`Skipped "Backwards" (${path.basename(logFile())} line 2)`);
-    });
+    const config = fs.readFileSync(file('config.toml'), 'utf8');
+    fs.writeFileSync(file('config.toml'), config.replace(/(time-tracking\.local\]\nenabled = )true/, '$1false'));
+    expect(refusal()).toContain('No time log is enabled');
   });
 });

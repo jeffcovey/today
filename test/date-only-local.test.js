@@ -120,6 +120,14 @@ test('bin/calendar asks a calendar for today, and for each day being synced', as
     tables: ['events', 'time-logs'],
     config: '[plugins.google-calendar.spare]\nenabled = true\ncalendar_id = "spare"\n',
   });
+  // An empty time log, which the sync reads first
+  fs.mkdirSync(path.join(root, 'time'));
+  fs.appendFileSync(path.join(root, 'config.toml'),
+    `[plugins.markdown-time-tracking.local]\nenabled = true\ndirectory = "${path.relative(repoRoot, path.join(root, 'time'))}"\n`);
+  const db = new Database(path.join(root, '.data/today.db'));
+  db.exec(`CREATE TABLE sync_metadata (source TEXT PRIMARY KEY, last_synced_at TEXT, last_sync_files TEXT,
+    entries_count INTEGER, extra_data TEXT, sync_locked_at TEXT, sync_locked_by TEXT)`);
+  db.close();
   // The commands run plugins/ from the working directory: note each day asked for.
   fs.mkdirSync(path.join(root, 'plugins/google-calendar'), { recursive: true });
   fs.writeFileSync(path.join(root, 'plugins/google-calendar/read.js'),
