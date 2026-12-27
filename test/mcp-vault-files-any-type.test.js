@@ -766,7 +766,7 @@ describe('Office files and e-books', () => {
   test('all parts of a Word file, whatever they are called', async () => {
     const part = (tag, words) => `<w:${tag}><w:p><w:r><w:t>${words}</w:t></w:r></w:p></w:${tag}>`;
     const body = '<w:p><w:pPr><w:tabs><w:tab w:val="left"/></w:tabs></w:pPr><w:r><w:t>One</w:t><w:tab/><w:t>two</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>'
-      + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+      + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:sdt><w:sdtContent><w:p><w:r><w:t>b</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc><w:tc><w:p/></w:tc><w:tc><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
     put('report.dotx', await archiveOf('zip', {
       'word/document2.xml': `<w:document><w:body>${body}</w:body></w:document>`,
       'word/header1.xml': part('hdr', 'Top'),
@@ -775,7 +775,7 @@ describe('Office files and e-books', () => {
       'word/comments.xml': '<w:comments><w:comment w:id="0" w:author="Sam"><w:p><w:r><w:t>Really?</w:t></w:r></w:p></w:comment></w:comments>',
     }));
     expect((await read({ path: 'report.dotx' })).content[1].text)
-      .toBe('One\ttwo\na\tb\n\n--- Headers and footers ---\nTop\n\n--- Footnotes ---\nSmall print\n\n--- Comments ---\nSam: Really?');
+      .toBe('One\ttwo\na\tb\t\tc\n\n--- Headers and footers ---\nTop\n\n--- Footnotes ---\nSmall print\n\n--- Comments ---\nSam: Really?');
   });
 
   test('what a Word file has beside its text is kept out of it', async () => {
@@ -795,6 +795,9 @@ describe('Office files and e-books', () => {
     expect((await read({ path: 'sum.xlsx' })).content[0].text).toMatch(/1 cell\(s\) hold a formula whose value isn't in the file/);
     put('empty.xlsx', XLSX.write({ SheetNames: ['S', 'T'], Sheets: { S: XLSX.utils.aoa_to_sheet([['x']]), T: {} } }, { type: 'buffer', bookType: 'xlsx' }));
     expect((await read({ path: 'empty.xlsx' })).content[0].text).not.toMatch(/too much for the reader/);
+    // The package drops a sheet with a sign of rich text that it doesn't know.
+    put('rich.xlsx', await sheetOf('<row r="1"><c r="A1" t="inlineStr"><is><r><rPr><b/><rtl/></rPr><t>Rent</t></r></is></c></row>'));
+    expect((await read({ path: 'rich.xlsx' })).content[0].text).toMatch(/too much for the reader/);
     put('gone.xlsx', swapped(await sheetOf('<row r="1"><c r="A1"><v>7</v></c></row>'), 'worksheets/sheet1.xml', 'worksheets/other1.xml'));
     expect((await read({ path: 'gone.xlsx' })).content[0].text).toMatch(/too much for the reader, so a sheet that is empty here may not be/);
   });
@@ -949,10 +952,10 @@ describe('Office files and e-books', () => {
       'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
       'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
       'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
-      'OPS/package/two.xhtml': '<!doctype html><?xml version="1.0"?><html><head><title/></head><body><a id="x"/><![if !x]><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td>\n  <td>d\n e</td><tr><td>f</td><td></table><h2>Five</h2>\n<aside>One</aside> <aside>a < 2</aside>\n<table><tr><td>Total</td><td><table><tr><td>42</td><tr><td>43</td></table></td></tr>\n<tr><td>g\n<td>h<tr><td>i<td><td>j<tr><td><td>k</table><![CDATA[l < m]]><svg><title>no</title><defs><text>no</text></defs><text>n</text><switch><g><text><tspan x="0">o</tspan><tspan x="0" dy="1em">oo</tspan></text></g><text>no</text></switch></svg><iframe src="x"><p>no</p></iframe><noscript><p>p</p></noscript><pre>1\n  2</pre></body></html>',
+      'OPS/package/two.xhtml': '\ufeff<!doctype html><?xml version="1.0"?><html><head><title/></head><body><a id="x"/><![if !x]><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td>\n  <td>d\n e</td><tr><td>f</td><td></table><h2>Five</h2>\n<aside>One</aside> <aside>a < 2</aside>\n<table><tr><td>Total</td><td><table><tr><td>42</td><tr><td>43</td></table></td></tr>\n<tr><td>g\n<td>h<tr><td>i<td><td>j<tr><td><td>k</table><![CDATA[l < m]]><svg><title>no</title><text>H<tspan dy="3">2</tspan><tspan dy="-3">O</tspan></text><switch><title>no</title><foreignObject requiredExtensions="other"><p>no</p></foreignObject><g><text><tspan x="0">o</tspan><tspan x="0" dy="1em">oo</tspan><tspan x="60">12</tspan></text></g><text>no</text></switch></svg><iframe src="x"><p>no</p></iframe><noscript><p>p</p></noscript><pre>1\n  2</pre></body></html>',
     });
     put('open.epub', await book('OPS/fonts/a.otf'));
-    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td e\nf\nFive\nOne\na < 2\nTotal\t42\n43\ng\th\ni\t\tj\n\tk\nl < m\nn\no\noo\np\n1\n  2');
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td e\nf\nFive\nOne\na < 2\nTotal\t42\n43\ng\th\ni\t\tj\n\tk\nl < m\nH2O\no\noo 12\np\n1\n  2');
     put('lent.epub', await book('OPS/package/two.xhtml'));
     expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
   });

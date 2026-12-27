@@ -5,8 +5,8 @@ import { loadPackage } from './packages.js';
 const BLOCKS = new Set(('address article aside blockquote caption center dd details dialog dir div dl dt fieldset figcaption figure footer form '
   + 'h1 h2 h3 h4 h5 h6 header hr legend li main menu nav ol p pre section summary table text tr ul').split(' '));
 const CELLS = new Set(['td', 'th']);
-// The head holds a title that the page has again, and none of the others show anything. The last four are a drawing's.
-const UNSEEN = new Set(['head', 'script', 'style', 'template', 'iframe', 'title', 'desc', 'metadata', 'defs']);
+// The head holds a title that the page has again, and none of the others show anything. The last three are a drawing's.
+const UNSEEN = new Set(['head', 'script', 'style', 'template', 'iframe', 'title', 'desc', 'metadata']);
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
 
 /** @returns {Promise<string>} One line for each block and row, with a tab between cells. */
@@ -14,13 +14,14 @@ export async function pageText(markup) {
   const { load } = await loadPackage('cheerio');
   // <a/> is a whole element in an e-book, and only the start of one in a browser.
   // What is in CDATA is text in one, and a comment in the other.
-  const text = markup.replace(/<!\[CDATA\[([^]*?)\]\]>/g, (_all, inside) => inside.replace(/&/g, '&amp;').replace(/</g, '&lt;'));
+  const text = markup.replace(/^\ufeff/, '').replace(/<!\[CDATA\[([^]*?)\]\]>/g, (_all, inside) => inside.replace(/&/g, '&amp;').replace(/</g, '&lt;'));
   const page = load(text.replace(/<([a-z][\w:-]*)((?:\s(?:[^<>"']|"[^"<]*"|'[^'<]*')*)?)\/>/gi, (all, name, attributes) => (VOID.test(name) ? all : `<${name}${attributes}></${name}>`)), { scriptingEnabled: false });
 
   const out = [];
   let last = '';
   let breaks = false; // Whether a new line starts before what comes next.
   let pre = 0;
+  let height; // Of the last text in a drawing.
   const put = text => {
     if (breaks && out.length > 0) out.push('\n');
     breaks = false;
@@ -50,10 +51,14 @@ export async function pageText(markup) {
         // The first may be empty, and the next one leaves out what breaks are in it.
         put('');
       }
-    } else if (BLOCKS.has(node.name) || (node.name === 'tspan' && ['x', 'y', 'dy'].some(place => place in node.attribs))) {
-      // A drawing has no line breaks, only text in another place.
+    } else if (BLOCKS.has(node.name)) {
       endLine();
+    } else if (node.name === 'tspan' && 'x' in node.attribs) {
+      // A drawing has no line breaks, only text further down. With x alone it is further along.
+      if (parseFloat(node.attribs.dy) || (node.attribs.y ?? height) !== height) endLine();
+      else say(' ');
     }
+    if (node.name === 'text' || node.name === 'tspan') height = node.attribs.y ?? height;
     if (node.name === 'pre') pre++;
   };
   const leave = node => {
@@ -61,6 +66,9 @@ export async function pageText(markup) {
     if (node.name === 'tr' || node.name === 'table') breaks = true;
     else if (BLOCKS.has(node.name)) endLine();
   };
+
+  const isShown = child => child.type === 'tag' && !UNSEEN.has(child.name)
+    && !child.attribs.requiredExtensions && !child.attribs.requiredextensions && page(child).text().trim() !== '';
 
   // By hand rather than by recursion, as old pages can be thousands of elements deep.
   const todo = [{ node: page.root()[0] }];
@@ -73,8 +81,8 @@ export async function pageText(markup) {
     } else if (node.children && !UNSEEN.has(node.name)) {
       enter(node);
       todo.push({ node, isDone: true });
-      // Of a drawing's switch only one shows, and the others say the same for older readers.
-      const children = node.name === 'switch' ? node.children.filter(child => child.type === 'tag').slice(0, 1) : node.children;
+      // Of a drawing's switch only one shows, and the others say the same for other readers.
+      const children = node.name === 'switch' ? node.children.filter(isShown).slice(0, 1) : node.children;
       for (let i = children.length - 1; i >= 0; i--) todo.push({ node: children[i] });
     }
   }

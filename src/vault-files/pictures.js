@@ -144,6 +144,8 @@ function turned(canvas, orientation, { createCanvas }) {
 export async function openTiff(source, maxImageChars) {
   // It looks for its helper the old way, which an import doesn't give it.
   const UTIF = await loadPackage('utif2', { old: true });
+  // It asks a browser's window for help with colors meant for print, and does without if there is none in it.
+  globalThis.window ??= {};
   const data = wholeOf(source);
   const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.length);
   let pages;

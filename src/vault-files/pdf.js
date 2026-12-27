@@ -92,7 +92,8 @@ export async function openPdf(source, { fromPage, fromCharacter, asImages, maxIm
       const { items } = await page.getTextContent();
       const plain = trimLines(items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : '')).join('')).trim();
       const letters = plain.replace(/\s/g, '').length;
-      const text = [plain, annotationText(await page.getAnnotations())].filter(Boolean).join('\n\n');
+      const annotations = await page.getAnnotations().catch(() => null);
+      const text = [plain, annotations && annotationText(annotations)].filter(Boolean).join('\n\n');
 
       // Reading on in the page a call starts with, which was too long for one part.
       const skip = number === fromPage ? fromCharacter - 1 : 0;
@@ -102,6 +103,7 @@ export async function openPdf(source, { fromPage, fromCharacter, asImages, maxIm
         part.image = await renderPage(page).catch(() => null);
         part.failed = !part.image;
       }
+      if (!annotations) part.failed = true;
       page.cleanup();
       return part;
     },

@@ -29,6 +29,7 @@ const unescapeXml = text => text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+)
 function markupText(markup, { line, tab = null, only = null, skip = null }) {
   const out = [];
   const open = [];
+  const cells = []; // Where in `out` those that are open start.
   let skipping = 0;
   for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+)/g)) {
     if (comment) continue;
@@ -39,6 +40,11 @@ function markupText(markup, { line, tab = null, only = null, skip = null }) {
       if (skip?.test(name) && !single) skipping = Math.max(0, skipping + (closes ? -1 : 1));
       if (closes) open.pop();
       else if (!single) open.push(name);
+      if (tab?.test(name) && !single) {
+        if (!closes) cells.push(out.length);
+        // The last line in a table's cell ends with the cell.
+        else for (const start = cells.pop() ?? 0; out.length > start && !out.at(-1).trim();) out.pop();
+      }
       if ((closes || single) && !skipping) {
         if (line.test(name)) out.push('\n');
         else if (tab?.test(name)) out.push('\t');
@@ -120,8 +126,6 @@ export async function readWord(source, name, paths) {
   if (!files) return null;
   const boxes = [];
   const plain = markup => neat(markupText(markup
-    // The last line of a table's cell ends with the cell.
-    .replace(/<(?:\/w:p|w:p(?:\s[^>]*)?\/)>\s*<\/w:tc>/g, '</w:tc>')
     .replace(/<w:noBreakHyphen\/>/g, '<w:t>-</w:t>')
     .replace(/<w:sym\s[^>]*>/g, wordSymbol)
     .replace(/<w:comment\s[^>]*?w:author="([^"]*)"[^>]*>/g, '$&<w:t>$1: </w:t>'),
@@ -190,8 +194,8 @@ function gaveUp(XLSX, source) {
     XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, cellText: false, WTF: true });
     return false;
   } catch (error) {
-    // It says so of formats and markup, too, which take no cells along.
-    return !/unrecognized|unsupported format|unterminated|right format/i.test(error.message ?? error);
+    // It says so of number formats, too, which take no cells along.
+    return !/unrecognized character|unsupported format|unterminated|right format| in numFmts/.test(error.message ?? error);
   }
 }
 
@@ -232,7 +236,8 @@ export async function readSheets(source) {
       for (const { t } of cell.c ?? []) if (t?.trim()) notes.push(`[Note on ${address}] ${t.trim()}`);
     }
     const hidden = book.Workbook?.Sheets?.[i]?.Hidden ? ' (hidden)' : '';
-    hasEmpty ||= rows.size === 0;
+    // One without even a range is empty, or the package gave up on it.
+    hasEmpty ||= rows.size === 0 && !sheet?.['!ref'];
     const lines = [...rows.keys()].sort((a, b) => a - b).map(row => rows.get(row).slice(first).join(','));
     return [`--- Sheet: ${name}${hidden} ---`, lines.join('\n'), ...notes].filter(Boolean).join('\n');
   }).join('\n\n');
@@ -257,8 +262,7 @@ export async function readSlides(source, name, paths) {
     .map(([tag]) => links.get(attribute(tag, 'r:id'))).filter(path => files.has(path));
   if (slides.length === 0) slides = wanted.filter(path => /^ppt\/slides\/[^/]+\.xml$/.test(path)).sort((a, b) => number(a) - number(b));
 
-  // A paragraph at the end of a table's cell ends with the cell.
-  const said = path => neat(markupText(without(read(path), 'mc:Fallback').replace(/<\/a:p>(\s*<\/a:txBody>)/g, '$1'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
+  const said = path => neat(markupText(without(read(path), 'mc:Fallback'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
   const text = slides.map((path, i) => {
     const others = [...targets(path).values()];
     const hidden = /<p:sld\s[^>]*show="0"/.test(read(path)) ? ' (hidden)' : '';
@@ -277,9 +281,7 @@ const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 /** The text of a piece of OpenDocument, with its comments and footnotes marked as such. */
 function openDocumentText(markup) {
   const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' ').trim());
-  let marked = markup.replace(/<text:s(\s[^>]*)?\/>/g, ' ')
-    // The last line of a table's cell ends with the cell.
-    .replace(/<(?:\/text:[ph]|text:[ph](?:\s[^>]*)?\/)>\s*<\/table:table-cell>/g, '</table:table-cell>');
+  let marked = markup.replace(/<text:s(\s[^>]*)?\/>/g, ' ');
   marked = without(marked, 'office:annotation', comment => {
     const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
     const said = inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''));
