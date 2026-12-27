@@ -12,13 +12,13 @@
  * - ROLE marker blocks: role-agent reports (see src/diary-role-blocks.js),
  *   durable and parsed with metadata.role
  *
- * Uses vault-changes for efficient incremental sync - only processes
- * diary files that have actually changed.
+ * Every sync reads every diary file, and the loader replaces the stored
+ * entries with what is in them. That takes about a second for a thousand
+ * files, and nothing has to work out which ones changed.
  */
 
 import fs from 'fs';
 import path from 'path';
-import { getChangedFilePaths, getBaselineStatus } from '../../src/vault-changes.js';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { extractRoleBlocks } from '../../src/diary-role-blocks.js';
 
@@ -33,8 +33,12 @@ const readOnly = process.env.READ_ONLY === 'true';
 const diaryDirectory = config.diary_directory || (process.env.VAULT_PATH ? `${process.env.VAULT_PATH}/diary` : 'vault/diary');
 const diaryDir = path.join(projectRoot, diaryDirectory);
 
-// Parse last sync time for incremental sync
-const lastSyncDate = lastSyncTime ? new Date(lastSyncTime) : null;
+// A folder that was there at the last sync is missing, not empty. Read as
+// empty, it would delete every entry stored.
+if (lastSyncTime && !fs.existsSync(diaryDir)) {
+  console.error(JSON.stringify({ error: `The diary folder is missing: ${diaryDirectory}` }));
+  process.exit(1);
+}
 
 /**
  * Get today's date in YYYY-MM-DD format (respecting configured timezone)
@@ -672,8 +676,6 @@ function processDiaryFile(filePath) {
 // Main
 const entries = [];
 const errors = [];
-const processed = [];
-let isIncremental = false;
 let createdTodaysFile = false;
 let removedEmptyFiles = [];
 
@@ -697,52 +699,16 @@ if (!readOnly) {
   createdTodaysFile = ensureTodaysDiaryFile();
 }
 
-// Get list of diary files to process
-let diaryFiles = [];
-
-if (lastSyncDate) {
-  // Use vault-changes for efficient incremental sync
-  const baselineStatus = getBaselineStatus();
-  if (baselineStatus.exists) {
-    // Get changed files from vault-changes
-    const changedFiles = getChangedFilePaths({
-      directory: diaryDir,
-      todayOnly: true,
-      includeGit: false
-    });
-    // Filter to only diary files (YYYY-MM-DD.md pattern)
-    diaryFiles = changedFiles.filter(f => /^\d{4}-\d{2}-\d{2}\.md$/.test(path.basename(f)));
-    isIncremental = true;
-  } else {
-    // No baseline yet - process all diary files modified since last sync
-    diaryFiles = fs.existsSync(diaryDir)
-      ? fs.readdirSync(diaryDir)
-          .filter(f => f.endsWith('.md') && /^\d{4}-\d{2}-\d{2}\.md$/.test(f))
-          .map(f => path.join(diaryDir, f))
-          .filter(f => {
-            const stats = fs.statSync(f);
-            return stats.mtime > lastSyncDate;
-          })
-      : [];
-    isIncremental = true;
-  }
-} else {
-  // Full sync - process all diary files
-  diaryFiles = fs.existsSync(diaryDir)
-    ? fs.readdirSync(diaryDir)
-        .filter(f => f.endsWith('.md') && /^\d{4}-\d{2}-\d{2}\.md$/.test(f))
-        .map(f => path.join(diaryDir, f))
-    : [];
-}
+const diaryFiles = fs.existsSync(diaryDir)
+  ? fs.readdirSync(diaryDir)
+      .filter(f => /^\d{4}-\d{2}-\d{2}\.md$/.test(f))
+      .map(f => path.join(diaryDir, f))
+  : [];
 
 for (const file of diaryFiles) {
   try {
     const result = processDiaryFile(file);
     entries.push(...result.entries);
-    processed.push({
-      file: path.basename(file),
-      entries: result.entries.length
-    });
     if (result.error) {
       errors.push(result.error);
     }
@@ -752,16 +718,14 @@ for (const file of diaryFiles) {
 }
 
 // Output
-// files_processed at top level tells plugin-loader which files were processed for incremental sync
-const filesProcessed = diaryFiles.map(f => path.basename(f));
 console.log(JSON.stringify({
   entries: entries,
-  incremental: isIncremental,
-  files_processed: filesProcessed.length > 0 ? filesProcessed : undefined,
+  // Without the entries of a file that couldn't be read, this isn't everything:
+  // add what there is and delete nothing.
+  ...(errors.length > 0 ? { incremental: true, files_processed: [] } : { incremental: false }),
   metadata: {
     diary_files: diaryFiles.length,
     entries_count: entries.length,
-    processed: processed.length > 0 ? processed : undefined,
     created_today: createdTodaysFile ? getTodayDateString() + '.md' : undefined,
     cleanup: {
       sections_cleaned: sectionCleanupResult.cleaned.length > 0 ? sectionCleanupResult.cleaned : undefined,
@@ -772,6 +736,6 @@ console.log(JSON.stringify({
       total_removed: removedEmptyFiles.length,
       total_skipped: cleanupResult.skipped.length
     },
-    errors: errors.length > 0 ? errors : undefined
+    warnings: errors.length > 0 ? errors : undefined
   }
 }));
