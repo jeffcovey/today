@@ -424,7 +424,26 @@ describe('health', () => {
     expect(data).toMatchObject({ from: '2026-10-26', to: '2026-11-01' });
     const steps = data.metrics.find(m => m.metric === 'step_count');
     expect(steps).toMatchObject({ average: 6061.7, min: 4000, max: 8123.4, days_with_data: 2 });
-    expect(data.other_metrics).toEqual(expect.arrayContaining(['dietary_water', 'heart_rate']));
+    expect(data.other_metrics).toEqual(['dietary_water']);
+  });
+
+  test('a day\'s low and high are shown with its average, and are the summary\'s min and max', async () => {
+    const db = makeDb('health');
+    const add = (id, date, value, metadata, source = 'watch/default') => insert(db, 'health_metrics', { id, source, date, metric_name: 'heart_rate', value, units: 'count/min', metadata });
+    add('r1', '2026-11-01', 71.5, JSON.stringify({ min: 50, max: 133 }));
+    add('r2', '2026-10-31', 75, JSON.stringify({ min: 48, max: 120 }));
+    add('r3', '2026-10-30', 66, 'not json');
+    add('r4', '2026-10-29', 68, null);
+
+    const today = parse(await healthToday({}, ctxFor(db))).data.metrics;
+    expect(today).toMatchObject([{ metric: 'heart_rate', label: 'Heart Rate', value: 71.5, min: 50, max: 133, formatted: '72 bpm (low 50 bpm, high 133 bpm)' }]);
+
+    const stats = { average: 70.125, min: 48, max: 133 };
+    expect(parse(await healthSummary({ days: 7 }, ctxFor(db))).data.metrics[0]).toMatchObject(stats);
+    const one = parse(await healthSummary({ metric: 'heart_rate' }, ctxFor(db))).data;
+    expect(one.stats).toEqual(stats);
+    expect(one.history.map(h => h.formatted)).toEqual(['72 bpm (low 50 bpm, high 133 bpm)', '75 bpm (low 48 bpm, high 120 bpm)', '66 bpm', '68 bpm']);
+    expect(one.history[2]).not.toHaveProperty('min');
   });
 
   test('weight and distance keep the units they were stored in; mixed units are not averaged together', async () => {

@@ -88,3 +88,41 @@ export const METRIC_DISPLAY = {
   manganese: { emoji: '💎', label: 'Manganese', format: v => `${v.toFixed(2)} mg` },
   selenium: { emoji: '💎', label: 'Selenium', format: v => `${v.toFixed(1)} mcg` },
 };
+
+// The metrics a health summary leads with.
+export const KEY_METRICS = [
+  'step_count',
+  'active_energy',
+  'apple_exercise_time',
+  'sleep_analysis',
+  'weight_body_mass',
+  'resting_heart_rate',
+  'heart_rate',
+  'heart_rate_variability_sdnn',
+];
+
+// A reading that sums up many measurements (a day's heart rate) is stored as
+// their average, with the lowest and highest as min and max in its metadata.
+
+/** A stored reading's { min, max }, or null when it has none. */
+export function readingRange(metadata) {
+  let parsed;
+  try {
+    parsed = JSON.parse(metadata);
+  } catch {
+    return null;
+  }
+  const { min, max } = parsed ?? {};
+  return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+}
+
+/** A reading's display text, with its low and high when it has them. */
+export function formatWithRange(value, range, format) {
+  return range ? `${format(value)} (low ${format(range.min)}, high ${format(range.max)})` : format(value);
+}
+
+// SQL for the lowest and highest a health_metrics row stands for: its min and
+// max, or its value when it has none.
+const metadataNumber = key => `COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.${key}') END, value)`;
+export const LOWEST_SQL = metadataNumber('min');
+export const HIGHEST_SQL = metadataNumber('max');
