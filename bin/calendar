@@ -10,9 +10,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getDatabase } from '../src/database-service.js';
-import { discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getStaleSourcesForType, getSyncStatusMessage } from '../src/plugin-loader.js';
+import { applyPluginSettingsDefaults, discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getStaleSourcesForType, getSyncStatusMessage } from '../src/plugin-loader.js';
 import { addDaysToDate, getConfiguredTimezone, formatDate, formatTime, getStartOfDay, getEndOfDay, getTodayDate, parseLocalDate, wallTimeInZone } from '../src/date-utils.js';
 import { planTimeTrackingSync, timeTrackingTitle } from '../src/time-tracking-calendar.js';
+import { getVaultPath } from '../src/config.js';
 import { isOverBefore } from '../src/calendar-dates.js';
 import { isCalendarDate } from '../src/projects.js';
 import { TZDate } from '@date-fns/tz';
@@ -647,9 +648,10 @@ function timeLogProblem(sources, since) {
   if (sources.length === 0) return 'No time log is enabled.';
   for (const { plugin, sourceName, config, lastSync } of sources) {
     const name = `${plugin.name}/${sourceName}`;
-    // A reader answers "no changes" when its folder is missing
-    const directory = config.directory || plugin.settings?.directory?.default;
-    if (directory && !fs.existsSync(path.join(PROJECT_ROOT, directory))) {
+    // The reader answers "no changes" when its folder is missing. An empty
+    // setting means the same folder to it as here.
+    const directory = applyPluginSettingsDefaults(plugin, config).directory || path.join(getVaultPath(), 'logs/time-tracking');
+    if (plugin.settings?.directory && !fs.existsSync(path.join(PROJECT_ROOT, directory))) {
       return `The time log's folder is missing: ${directory}. Check the directory setting of ${name}.`;
     }
     if (!(lastSync?.getTime() >= since)) return `Could not read the time log (${name}). Run this again.`;

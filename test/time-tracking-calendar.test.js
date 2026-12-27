@@ -279,7 +279,12 @@ directory = "${path.relative(repoRoot, file('time'))}"
     fs.rmSync(file('time'), { recursive: true });
     expect(refusal()).toContain(`folder is missing: ${path.relative(repoRoot, file('time'))}`);
 
+    // With the setting left empty, the reader looks in the vault
     const config = fs.readFileSync(file('config.toml'), 'utf8');
+    const vault = path.relative(repoRoot, file('notes'));
+    fs.writeFileSync(file('config.toml'), `vault_path = "${vault}"\n${config.replace(/^directory = .*$/m, 'directory = ""')}`);
+    expect(refusal()).toContain(`folder is missing: ${vault}/logs/time-tracking`);
+
     fs.writeFileSync(file('config.toml'), config.replace(/(time-tracking\.local\]\nenabled = )true/, '$1false'));
     expect(refusal()).toContain('No time log is enabled');
   });
