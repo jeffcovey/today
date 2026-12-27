@@ -5,6 +5,7 @@
  * Note: All CLIs use 'commander' for argument parsing.
  */
 
+import { InvalidArgumentError } from 'commander';
 import pc from 'picocolors';
 
 // ============================================================================
@@ -157,3 +158,36 @@ export function showSourceFilterError(sourceFilter, pluginType, allSources, opti
   console.log('');
   console.log(`Run ${pc.cyan(configCommand)} to set up plugins.`);
 }
+
+// ============================================================================
+// Option Parsers
+// ============================================================================
+
+/**
+ * A commander parser for an option or argument that is a whole number. Use this
+ * or an arrow function, never a bare parseInt: commander passes the option's
+ * default as the parser's second argument, and parseInt takes that as the
+ * number's base ("14" with a default of 7 is 11).
+ *
+ * @param {Object} [range]
+ * @param {number} [range.min=1]
+ * @param {number} [range.max] - No limit when left out
+ * @returns {function(string): number}
+ */
+export function wholeNumber({ min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const range = max === Number.MAX_SAFE_INTEGER ? `${min} or more` : `from ${min} to ${max}`;
+  return value => {
+    const number = /^\d+$/.test(value) ? Number(value) : NaN;
+    if (!(number >= min && number <= max)) throw new InvalidArgumentError(`It must be a whole number, ${range}.`);
+    return number;
+  };
+}
+
+/** The most days an option takes: 273 years, which stays inside SQLite's dates. */
+export const MAX_DAYS = 99999;
+
+/** Commander parser for a number of days. */
+export const parseDays = wholeNumber({ max: MAX_DAYS });
+
+/** Commander parser for the most results to show. */
+export const parseLimit = wholeNumber();
