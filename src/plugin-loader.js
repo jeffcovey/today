@@ -812,6 +812,15 @@ function updateSyncMetadata(db, sourceId, filesProcessed, entriesCount, extraDat
 }
 
 /**
+ * A stamp as datetime('now') writes it, in ISO format with its zone. Without
+ * the Z, new Date() takes it as local time: west of UTC that is hours ahead,
+ * and a reader skipped whatever changed in those hours.
+ */
+function utcStampToISO(stamp) {
+  return `${stamp.replace(' ', 'T').replace(/Z$/, '')}Z`;
+}
+
+/**
  * Record a successful read that found nothing new, as checked_at in
  * extra_data, so readSyncNeeded takes the source as fresh. last_synced_at is
  * the reader's cursor (LAST_SYNC_TIME) and stays put: a reader also answers
@@ -968,7 +977,7 @@ async function _syncPluginSourceInner(plugin, sourceName, sourceConfig, context,
 
   // Build environment variables for read command
   const envVars = {
-    LAST_SYNC_TIME: configChanged ? '' : (lastSyncTime || ''),
+    LAST_SYNC_TIME: configChanged || !lastSyncTime ? '' : utcStampToISO(lastSyncTime),
     SOURCE_ID: sourceId
   };
 
