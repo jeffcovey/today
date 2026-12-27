@@ -8,27 +8,18 @@
  */
 
 import { jsonResult, errorResult } from '../mcp-safeguards.js';
-import { METRIC_DISPLAY } from '../health-metrics.js';
+import {
+  METRIC_DISPLAY, KEY_METRICS, readingRange, formatWithRange, LOWEST_SQL, HIGHEST_SQL,
+} from '../health-metrics.js';
 import {
   getConfiguredTimezone, clampInt, todayIn, isDay, addDays, parseJson,
   likeTerm, isMissingTable, freshen, lead, exact,
 } from './_medium-reads-helpers.js';
 
-// The metrics bin/health today and summary lead with.
 export const HISTORY_DEFAULT_LIMIT = 100;
 export const HISTORY_MAX_LIMIT = 1000;
 export const STREAKS_DEFAULT_LIMIT = 50;
 export const STREAKS_MAX_LIMIT = 500;
-
-export const KEY_METRICS = [
-  'step_count',
-  'active_energy',
-  'apple_exercise_time',
-  'sleep_analysis',
-  'weight_body_mass',
-  'resting_heart_rate',
-  'heart_rate_variability_sdnn',
-];
 
 // METRIC_DISPLAY labels each value with a fixed unit (lbs, mi, L, bpm...),
 // but the value is stored in whatever unit the source exported (70 kg stays
@@ -80,6 +71,17 @@ function display(name, value, units = null) {
   return { label: d.label, formatted };
 }
 
+/** A stored reading's value and display text, with its low and high when it has them. */
+function reading(name, row) {
+  const range = readingRange(row.metadata);
+  const format = v => display(name, v, row.units).formatted;
+  return {
+    formatted: format(row.value) && formatWithRange(row.value, range, format),
+    value: exact(row.value),
+    ...(range && { min: exact(range.min), max: exact(range.max) }),
+  };
+}
+
 /** Rounding for display text only; machine-readable fields use exact(). */
 function round(n, places = 2) {
   if (n === null || n === undefined) return null;
@@ -115,7 +117,7 @@ export async function healthToday(args, ctx) {
   let rows;
   try {
     rows = ctx.db.prepare(`
-      SELECT metric_name, value, units, source FROM health_metrics
+      SELECT metric_name, value, units, metadata, source FROM health_metrics
       WHERE ${where.join(' AND ')} ORDER BY metric_name, source
     `).all(...params);
   } catch (error) {
@@ -124,7 +126,7 @@ export async function healthToday(args, ctx) {
   }
 
   const all = rows
-    .map(r => ({ metric: r.metric_name, ...display(r.metric_name, r.value, r.units), value: exact(r.value), units: r.units || null, key: KEY_METRICS.includes(r.metric_name), source: r.source }))
+    .map(r => ({ metric: r.metric_name, label: display(r.metric_name, null).label, ...reading(r.metric_name, r), units: r.units || null, key: KEY_METRICS.includes(r.metric_name), source: r.source }))
     .sort((a, b) => sortKeyFirst(a.metric, b.metric));
   const metrics = args.all ? all : all.filter(m => m.key);
   const otherNames = [...new Set(all.filter(m => !m.key).map(m => m.metric))];
@@ -185,14 +187,19 @@ export async function healthSummary(args, ctx) {
       const params = [found.name, first, today];
       sourceClause(args, where, params);
       const rows = ctx.db.prepare(`
-        SELECT date, value, units, source FROM health_metrics
+        SELECT date, value, units, metadata, source FROM health_metrics
         WHERE ${where.join(' AND ')} ORDER BY date DESC, source
       `).all(...params);
       const label = display(found.name, null).label;
       const page = rows.slice(0, limit);
       const statsOf = list => {
         const values = list.map(r => Number(r.value));
-        return { average: exact(values.reduce((a, b) => a + b, 0) / values.length), min: exact(Math.min(...values)), max: exact(Math.max(...values)) };
+        const ranges = list.map(r => readingRange(r.metadata));
+        return {
+          average: exact(values.reduce((a, b) => a + b, 0) / values.length),
+          min: exact(Math.min(...values.map((v, i) => ranges[i]?.min ?? v))),
+          max: exact(Math.max(...values.map((v, i) => ranges[i]?.max ?? v))),
+        };
       };
       // Readings in different units (kg from one source, lb from another)
       // are not averaged together.
@@ -216,7 +223,7 @@ export async function healthSummary(args, ctx) {
         returned: page.length,
         limit,
         has_more: page.length < rows.length,
-        history: page.map(r => ({ date: r.date, value: exact(r.value), formatted: display(found.name, r.value, r.units).formatted, units: r.units || null, source: r.source })),
+        history: page.map(r => ({ date: r.date, ...reading(found.name, r), units: r.units || null, source: r.source })),
       }, lead(rows.length
         ? `${label}: ${rows.length} reading(s) from ${first} through ${today}, newest first${page.length < rows.length ? `; history shows the newest ${page.length} (raise limit, up to ${HISTORY_MAX_LIMIT}, or narrow days for more; the stats cover all of them)` : ''}.`
         : `No ${label} readings from ${first} through ${today}.`, note));
@@ -228,7 +235,7 @@ export async function healthSummary(args, ctx) {
     const params = [first, today];
     sourceClause(args, where, params);
     const rows = ctx.db.prepare(`
-      SELECT metric_name, AVG(value) AS avg_value, MIN(value) AS min_value, MAX(value) AS max_value,
+      SELECT metric_name, AVG(value) AS avg_value, MIN(${LOWEST_SQL}) AS min_value, MAX(${HIGHEST_SQL}) AS max_value,
              COUNT(*) AS count, COUNT(DISTINCT date) AS days_with_data, units
       FROM health_metrics WHERE ${where.join(' AND ')}
       GROUP BY metric_name, IFNULL(units, '')
@@ -430,7 +437,7 @@ export const tools = [
     name: 'health_today',
     kind: 'read',
     pluginType: 'health',
-    description: 'Key health metrics for a day (like bin/health today): steps, active calories, exercise, sleep, weight, resting heart rate, HRV. Pass all: true for every metric recorded that day.',
+    description: 'Key health metrics for a day (like bin/health today): steps, active calories, exercise, sleep, weight, resting heart rate, heart rate, HRV. Heart rate is the day\'s average, with its low and high as min and max. Pass all: true for every metric recorded that day.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -445,7 +452,7 @@ export const tools = [
     name: 'health_summary',
     kind: 'read',
     pluginType: 'health',
-    description: 'Health over several days (like bin/health summary): average, min and max of the key metrics. With metric, one metric\'s day-by-day history instead (like bin/health metric <name>).',
+    description: 'Health over several days (like bin/health summary): average, min and max of the key metrics (for heart rate, the lowest and highest of any day). With metric, one metric\'s day-by-day history instead (like bin/health metric <name>).',
     inputSchema: {
       type: 'object',
       properties: {

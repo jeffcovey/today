@@ -303,11 +303,12 @@ describe('trusted-housesitters', () => {
 });
 
 describe('apple-health-auto-export', () => {
+  const exportPath = offset => `vault/logs/HealthAutoExport-${localDate(offset - 6)}-${localDate(offset)}.json`;
   function setup() {
     const root = tempRoot();
-    const data = JSON.stringify({ data: { metrics: [] } });
-    write(root, 'vault/logs/HealthAutoExport-2026-01-01-2026-01-07.json', data);
-    write(root, 'vault/logs/HealthAutoExport-2026-01-08-2026-01-14.json', data);
+    const exportTo = offset => write(root, exportPath(offset), JSON.stringify({ data: { metrics: [{ name: 'step_count', units: 'count', data: [{ date: `${localDate(offset)} 00:00:00 -0500`, qty: 1000 }] }] } }));
+    exportTo(-40);
+    exportTo(-2);
     return root;
   }
 
@@ -318,10 +319,10 @@ describe('apple-health-auto-export', () => {
     expect(snapshot(root)).toEqual(before);
   });
 
-  test('without READ_ONLY, older exports are deleted', () => {
+  test('without READ_ONLY, exports past the retention period are deleted', () => {
     const root = setup();
     expect(runReader('apple-health-auto-export', root).status).toBe(0);
-    expect(fs.readdirSync(path.join(root, 'vault/logs'))).toEqual(['HealthAutoExport-2026-01-08-2026-01-14.json']);
+    expect(fs.readdirSync(path.join(root, 'vault/logs'))).toEqual([path.basename(exportPath(-2))]);
   });
 });
 
