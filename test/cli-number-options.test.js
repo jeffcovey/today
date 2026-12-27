@@ -44,7 +44,7 @@ beforeAll(() => {
   for (const n of range(110)) {
     insert('contacts', { id: `c${n}`, source: 'test/default', full_name: `Person ${String(n).padStart(3, '0')}` });
   }
-  for (const n of [3, 12, 25]) {
+  for (const n of [-1, 0, 6, 7, 13, 14, 29, 30]) {
     insert('contacts', { id: `b${n}`, source: 'test/default', full_name: `Birthday in ${n}`, birthday: `1980-${localDay(n).slice(5)}` });
   }
   db.close();
@@ -89,10 +89,10 @@ test('bin/habits history --days', () => {
 });
 
 test('bin/contacts birthday --days and list --limit', () => {
-  const birthdays = text => [...text.matchAll(/Birthday in (\d+)/g)].map(m => Number(m[1]));
-  expect(birthdays(output('contacts', 'birthday', '--days', '7'))).toEqual([3]);
-  expect(birthdays(output('contacts', 'birthday', '--days', '14'))).toEqual([3, 12]);
-  expect(birthdays(output('contacts', 'birthday', '--days', '30'))).toEqual([3, 12, 25]);
+  const birthdays = text => [...text.matchAll(/Birthday in (-?\d+)/g)].map(m => Number(m[1]));
+  expect(birthdays(output('contacts', 'birthday', '--days', '7'))).toEqual([0, 6]);
+  expect(birthdays(output('contacts', 'birthday', '--days', '14'))).toEqual([0, 6, 7, 13]);
+  expect(birthdays(output('contacts', 'birthday', '--days', '30'))).toEqual([0, 6, 7, 13, 14, 29]);
   expect(count(output('contacts', 'list', '--limit', '50'), /^(Person|Birthday)/gm)).toBe(50);
 });
 
