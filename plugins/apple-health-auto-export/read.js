@@ -204,6 +204,7 @@ function main() {
   // export is only part of a day.
   const byId = new Map();
   const noValue = new Set();
+  const repeated = new Set();
   const loaded = [];
   let unreadable = false;
   for (const file of recent) {
@@ -214,13 +215,14 @@ function main() {
         continue;
       }
       const entries = metrics.flatMap(metric => processMetric(metric, cutoffDate, noValue));
-      const perDay = new Map(entries.map(entry => [entry.id, entry]));
-      if (perDay.size < entries.length) {
-        warnings.push(`${file.name} has several readings a day for some metrics, and only the last of each was loaded: set the app to export by day`);
+      // Of several readings for one day in the same file, the last is used.
+      const inFile = new Map();
+      for (const entry of entries) {
+        if (byId.has(entry.id)) continue;
+        if (inFile.has(entry.id)) repeated.add(entry.metric_name);
+        inFile.set(entry.id, entry);
       }
-      for (const [id, entry] of perDay) {
-        if (!byId.has(id)) byId.set(id, entry);
-      }
+      for (const [id, entry] of inFile) byId.set(id, entry);
       loaded.push(file.name);
     } catch (error) {
       // Stop here: an older export could put its partial readings over the ones
@@ -254,6 +256,10 @@ function main() {
   for (const name of new Set(noValueNames)) {
     const days = noValueNames.filter(other => other === name).length;
     warnings.push(`${name} has no value that can be read on ${days} ${days === 1 ? 'day' : 'days'}, so nothing was loaded for ${days === 1 ? 'it' : 'them'}`);
+  }
+
+  if (repeated.size > 0) {
+    warnings.push(`Some days have several readings for ${[...repeated].join(', ')}, and only the last was loaded: check that the app exports data by day`);
   }
 
   // .zip files stay: they also have workout routes, which aren't loaded.

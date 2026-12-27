@@ -233,15 +233,20 @@ describe('apple-health-auto-export read', () => {
     expect(read().metadata.warnings).toEqual(['blood_pressure has no value that can be read on 2 days, so nothing was loaded for them']);
   });
 
-  test('says when an export has several readings a day', () => {
-    const at = (time, qty) => ({ date: `${day(-1)} ${time}:00:00 -0500`, qty });
-    fs.writeFileSync(path.join(logs, jsonName(-2, -1)), JSON.stringify({
-      data: { metrics: [{ name: 'step_count', units: 'count', data: [at('08', 100), at('09', 200)] }] },
+  test('says when a loaded day has several readings, unless a newer export has that day', () => {
+    const at = (offset, time, qty) => ({ date: `${day(offset)} ${time}:00:00 -0500`, qty });
+    fs.writeFileSync(path.join(logs, jsonName(-3, -2)), JSON.stringify({
+      data: { metrics: [{ name: 'step_count', units: 'count', data: [at(-2, '08', 100), at(-2, '09', 200)] }] },
     }));
 
     const output = read();
-    expect(steps(output)).toEqual({ [day(-1)]: 200 });
-    expect(output.metadata.warnings).toEqual([`${jsonName(-2, -1)} has several readings a day for some metrics, and only the last of each was loaded: set the app to export by day`]);
+    expect(steps(output)).toEqual({ [day(-2)]: 200 });
+    expect(output.metadata.warnings).toEqual(['Some days have several readings for step_count, and only the last was loaded: check that the app exports data by day']);
+
+    writeZip(zipName(-1), { step_count: { '-2': 300 } });
+    const corrected = read();
+    expect(steps(corrected)).toEqual({ [day(-2)]: 300 });
+    expect(corrected.metadata.warnings).toBeUndefined();
   });
 
   test('sleep uses the total, and a night without one is left out', () => {
