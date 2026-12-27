@@ -6,7 +6,8 @@
 
 import https from 'https';
 import http from 'http';
-import { formatISO8601, getLocalDayUTCRange } from '../../src/date-utils.js';
+import { formatISO8601, getLocalDayUTCRange, wallTimeInZone } from '../../src/date-utils.js';
+import { isValidTimezone } from '../../src/timezone-resolver.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -61,8 +62,8 @@ async function main() {
         const isOver = event.end > event.start ? event.end <= firstDay : event.start < firstDay;
         if (isOver || event.start > lastDay) continue;
       } else {
-        const startDate = new Date(event.start);
-        const endDate = event.end ? new Date(event.end) : startDate;
+        const startDate = toInstant(event.start, event.startTimeZone);
+        const endDate = event.end ? toInstant(event.end, event.endTimeZone) : startDate;
         if (endDate < rangeStart || startDate > rangeEnd) continue;
       }
 
@@ -178,6 +179,13 @@ function parseICalContent(content, source) {
   }
 
   return events;
+}
+
+// A time with no Z is a wall-clock time in its TZID, or in the configured zone
+// when it names none (or one that isn't an IANA name).
+function toInstant(value, timeZone) {
+  if (value.endsWith('Z')) return new Date(value);
+  return wallTimeInZone(value, timeZone && isValidTimezone(timeZone) ? timeZone : undefined);
 }
 
 function parseICalDate(dateStr) {

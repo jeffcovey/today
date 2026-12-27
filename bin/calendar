@@ -10,6 +10,8 @@ import fs from 'fs';
 import { getDatabase } from '../src/database-service.js';
 import { discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getSyncStatusMessage } from '../src/plugin-loader.js';
 import { addDaysToDate, getConfiguredTimezone, formatDate, formatTime, getStartOfDay, getEndOfDay, getTodayDate, parseLocalDate } from '../src/date-utils.js';
+import { isOverBefore } from '../src/calendar-dates.js';
+import { isCalendarDate } from '../src/projects.js';
 import { TZDate } from '@date-fns/tz';
 import { format, parseISO } from 'date-fns';
 
@@ -482,6 +484,11 @@ async function cmdDelete(eventId, sourceArg) {
 
 async function cmdShow(sourceArg, dateStr) {
   const showDate = dateStr || getTodayDate();
+  if (!isCalendarDate(showDate)) {
+    console.error(`❌ "${showDate}" is not a date. Use YYYY-MM-DD.`);
+    process.exit(1);
+  }
+
   const source = await findCalendarSource(sourceArg);
 
   if (!source) {
@@ -542,9 +549,9 @@ async function cmdCleanup(sourceArg, daysToKeep = 0) {
     const data = callPluginRead(source, dateStr);
 
     for (const event of data.entries || []) {
-      // A day's read can include the next day's all-day events when the
-      // calendar's own zone is east of the configured one.
-      if (getLocalDateKey(event.start_date, TIMEZONE) >= cutoffStr) continue;
+      // A day's read returns every event that touches it, including one that
+      // is still going on or hasn't started.
+      if (!isOverBefore(event, cutoffStr, TIMEZONE)) continue;
 
       const result = callPluginWrite(source, 'delete', { id: event.id });
       if (result.success) {
@@ -646,14 +653,11 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
   const TIME_TRACKING_EMOJI = '⏱️';
   const db = getDatabase();
 
-  const endDate = new Date();
-  endDate.setHours(23, 59, 59, 999);
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - daysBack);
-  startDate.setHours(0, 0, 0, 0);
+  const today = getTodayDate();
+  const firstDay = formatDate(addDaysToDate(today, -daysBack));
 
   console.log(`🔄 Syncing time tracking entries to ${source.name}...`);
-  console.log(`   Date range: ${startDate.toDateString()} to ${endDate.toDateString()}`);
+  console.log(`   Date range: ${firstDay} to ${today}`);
 
   // Get time entries from database
   const timeEntries = db.prepare(`
@@ -678,7 +682,6 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
 
   // Get existing calendar events for the date range
   const existingEvents = [];
-  const today = getTodayDate();
   for (let daysAgo = daysBack; daysAgo >= 0; daysAgo--) {
     const dateStr = formatDate(addDaysToDate(today, -daysAgo));
     const data = callPluginRead(source, dateStr);

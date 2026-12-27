@@ -489,8 +489,8 @@ function getWeeklyTemplateVariables(date) {
 
   return {
     '{{WEEK_NUMBER}}': String(week),
-    '{{START_DATE}}': startOfWeek.toISOString().split('T')[0],
-    '{{END_DATE}}': endOfWeek.toISOString().split('T')[0],
+    '{{START_DATE}}': formatDateStr(startOfWeek),
+    '{{END_DATE}}': formatDateStr(endOfWeek),
     '{{START_DAY}}': String(startOfWeek.getDate()),
     '{{END_DAY}}': String(endOfWeek.getDate()),
     '{{DATE_RANGE}}': dateRange,
@@ -501,7 +501,7 @@ function getWeeklyTemplateVariables(date) {
     '{{QUARTER}}': `Q${quarter}`,
     '{{PREV_WEEK}}': prevWeekFile,
     '{{NEXT_WEEK}}': nextWeekFile,
-    '{{DATE}}': new Date().toISOString().split('T')[0],
+    '{{DATE}}': formatDateStr(new Date()),
 
     // Individual day template variables
     '{{MON_DATE}}': days[0].date,

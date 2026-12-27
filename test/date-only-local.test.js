@@ -5,6 +5,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import Database from 'better-sqlite3';
+import { isOverBefore } from '../src/calendar-dates.js';
 import { getSqlColumns, getTableName } from '../src/plugin-schemas.js';
 
 // new Date('2026-12-26') is midnight UTC, still the 25th anywhere west of it, so
@@ -133,6 +134,21 @@ test('bin/calendar asks a calendar for today, and for each day being synced', as
   expect(asked()).toEqual([farDay(-2), farDay(-1), farDay(0)]);
 });
 
+test('bin/calendar show refuses a date that is not on the calendar', async () => {
+  const root = tempRoot({ tables: ['events'], config: '[plugins.google-calendar.spare]\nenabled = true\ncalendar_id = "spare"\n' });
+  await expect(run([bin('calendar'), 'show', 'spare', '2026-13-01'], { cwd: root })).rejects.toThrow('"2026-13-01" is not a date');
+});
+
+test('cleanup only takes events that ended before the cutoff day began', () => {
+  const over = (start, end) => isOverBefore({ start_date: start, end_date: end }, '2026-12-27', TZ);
+  expect(over('2026-12-26', '2026-12-27')).toBe(true);
+  expect(over('2026-12-26', '2027-01-03')).toBe(false);
+  expect(over('2026-12-27', '2026-12-28')).toBe(false);
+  expect(over('2026-12-27T03:00:00Z', '2026-12-27T05:00:00Z')).toBe(true); // to midnight
+  expect(over('2026-12-27T03:00:00Z', '2026-12-27T06:00:00Z')).toBe(false); // past midnight
+  expect(over('2026-12-27T05:00:00Z', '2026-12-27T05:00:00Z')).toBe(false);
+});
+
 test('public-calendars --date returns that day\'s events', async () => {
   const event = (title, start, end) => ['BEGIN:VEVENT', `UID:${title}`, `SUMMARY:${title}`, start, end, 'END:VEVENT'].join('\r\n');
   const allDay = (title, start, end) => event(title, `DTSTART;VALUE=DATE:${start}`, `DTEND;VALUE=DATE:${end}`);
@@ -146,6 +162,10 @@ test('public-calendars --date returns that day\'s events', async () => {
     timed('Evening 25', '20261226T000000Z', '20261226T010000Z'),
     timed('Evening 26', '20261227T000000Z', '20261227T010000Z'),
     timed('Evening 27', '20261228T000000Z', '20261228T010000Z'),
+    event('2 AM 26 New York', 'DTSTART;TZID=America/New_York:20261226T020000', 'DTEND;TZID=America/New_York:20261226T030000'),
+    event('2 AM 27 New York', 'DTSTART;TZID=America/New_York:20261227T020000', 'DTEND;TZID=America/New_York:20261227T030000'),
+    event('11 PM 26 Los Angeles', 'DTSTART;TZID=America/Los_Angeles:20261226T230000', 'DTEND;TZID=America/Los_Angeles:20261226T233000'),
+    event('2 AM 26 no zone', 'DTSTART:20261226T020000', 'DTEND:20261226T030000'),
     'END:VCALENDAR',
   ].join('\r\n');
   const server = http.createServer((req, res) => res.end(ical));
@@ -156,7 +176,7 @@ test('public-calendars --date returns that day\'s events', async () => {
       cwd: tempRoot(),
       env: { TZ: 'UTC', PLUGIN_CONFIG: JSON.stringify({ name: 'Test', url: `http://127.0.0.1:${server.address().port}/` }) },
     });
-    expect(JSON.parse(out).entries.map(e => e.title)).toEqual(['All day 26', 'All day 25 to 28', 'Evening 26']);
+    expect(JSON.parse(out).entries.map(e => e.title)).toEqual(['All day 26', 'All day 25 to 28', 'Evening 26', '2 AM 26 New York', '2 AM 26 no zone']);
   } finally {
     server.close();
   }
@@ -201,6 +221,21 @@ test('a task due today is not overdue, and a period starting on its scheduled da
     }));
   `);
   expect(result).toEqual({ overdue: 1, sameDay: false, dayAfter: true });
+});
+
+test('a new weekly plan is dated Monday to Sunday, whatever the day is in UTC', async () => {
+  const root = tempRoot({ zone: FAR_ZONE });
+  fs.cpSync(path.join(repoRoot, 'plugins/markdown-plans/vault/plans/templates'), path.join(root, 'vault/plans/templates'), { recursive: true });
+  await run([path.join(repoRoot, 'plugins/markdown-plans/read.js')], {
+    cwd: root,
+    env: { TZ: FAR_ZONE, PROJECT_ROOT: root, VAULT_PATH: 'vault', PLUGIN_CONFIG: '{}' },
+  });
+  const plans = path.join(root, 'vault/plans');
+  const file = fs.readdirSync(plans).find(name => /_W\d+_00\.md$/.test(name));
+  const [, start] = fs.readFileSync(path.join(plans, file), 'utf8').match(/^start_date: "?([\d-]{10})/m);
+  const [, end] = fs.readFileSync(path.join(plans, file), 'utf8').match(/^end_date: "?([\d-]{10})/m);
+  const weekday = date => new Date(`${date}T12:00:00Z`).getUTCDay();
+  expect({ start: weekday(start), end: weekday(end) }).toEqual({ start: 1, end: 0 });
 });
 
 describe('plans widget, given the YYYY-MM-DD text the web view passes', () => {
