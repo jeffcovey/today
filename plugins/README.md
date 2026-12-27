@@ -213,7 +213,7 @@ The read command reads data and outputs JSON. It can be written in any language.
 **Input (environment variables):**
 - `PROJECT_ROOT`: Path to the project root
 - `PLUGIN_CONFIG`: JSON string of source configuration from config.toml
-- `LAST_SYNC_TIME`: ISO timestamp of last sync (empty for first sync)
+- `LAST_SYNC_TIME`: ISO timestamp of last sync, in UTC (`2026-01-02T03:04:05Z`; empty for first sync)
 - `SOURCE_ID`: Full source identifier (e.g., `markdown-time-tracking/local`)
 - `CONTEXT_ONLY`: Set to `"true"` when gathering context for AI prompts (see below)
 - `FILE_FILTER`: Comma-separated file paths, relative to the project root, when the sync is for those files only (e.g. after a write); read just those

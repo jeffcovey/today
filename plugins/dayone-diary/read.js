@@ -4,7 +4,9 @@
 // Input: Config via environment variables (PLUGIN_CONFIG as JSON)
 // Output: JSON object with entries array
 //
-// Supports incremental sync: only outputs entries modified since LAST_SYNC_TIME
+// Outputs the whole journal every time. The export is read whole anyway, and
+// an entry's modified date can't say what is new: an entry changed before the
+// last sync may only have been exported after it.
 
 import fs from 'fs';
 import path from 'path';
@@ -13,24 +15,23 @@ import path from 'path';
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
 const journalFile = config.journal_file || `${process.env.VAULT_PATH}/logs/Journal.json`;
-const lastSyncTime = process.env.LAST_SYNC_TIME || '';
 
 const journalPath = path.join(projectRoot, journalFile);
 
-// Parse last sync time for comparison
-const lastSyncDate = lastSyncTime ? new Date(lastSyncTime) : null;
-
-// Check if journal file exists
+// Check if journal file exists. "No changes" keeps the entries already stored.
 if (!fs.existsSync(journalPath)) {
   console.log(JSON.stringify({
     entries: [],
-    message: `Journal file not found: ${journalFile}`
+    files_processed: [],
+    incremental: true,
+    metadata: { message: `Journal file not found: ${journalFile}` }
   }));
   process.exit(0);
 }
 
 // Read and parse JSON
 let journalData;
+let isRepaired = false;
 try {
   const rawJSON = fs.readFileSync(journalPath, 'utf8');
   journalData = JSON.parse(rawJSON);
@@ -39,6 +40,7 @@ try {
   try {
     const rawJSON = fs.readFileSync(journalPath, 'utf8');
     journalData = repairAndParseJSON(rawJSON);
+    isRepaired = true;
   } catch (repairError) {
     console.error(JSON.stringify({
       error: `Failed to parse journal JSON: ${error.message}`
@@ -52,22 +54,12 @@ const rawEntries = journalData.entries || [];
 // Transform entries to our schema
 const entries = [];
 let skippedNoText = 0;
-let skippedNotModified = 0;
 
 for (const entry of rawEntries) {
   // Skip entries without text
   if (!entry.text) {
     skippedNoText++;
     continue;
-  }
-
-  // For incremental sync, skip entries not modified since last sync
-  if (lastSyncDate) {
-    const entryModified = new Date(entry.modifiedDate || entry.creationDate);
-    if (entryModified <= lastSyncDate) {
-      skippedNotModified++;
-      continue;
-    }
   }
 
   // Build metadata object with all the rich Day One data
@@ -121,8 +113,8 @@ console.log(JSON.stringify({
   total: rawEntries.length,
   processed: entries.length,
   skipped_no_text: skippedNoText,
-  skipped_not_modified: skippedNotModified,
-  incremental: !!lastSyncDate
+  // A truncated export lacks entries, so add its ones and delete none
+  ...(isRepaired ? { incremental: true, files_processed: [] } : { incremental: false })
 }));
 
 /**
