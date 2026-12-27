@@ -18,7 +18,7 @@
  * - yearly on March 15
  */
 
-import { formatDate as formatSharedDate } from './date-utils.js';
+import { formatDate as formatSharedDate, parseLocalDate } from './date-utils.js';
 
 const DAYS_OF_WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june',
@@ -285,7 +285,7 @@ export function getNextPeriodStart(parsed, afterDate) {
  */
 export function isNewPeriod(recurrence, scheduledDate, today = new Date()) {
   const parsed = parseRecurrence(recurrence);
-  const scheduled = new Date(scheduledDate);
+  const scheduled = parseLocalDate(scheduledDate);
   scheduled.setHours(0, 0, 0, 0);
 
   const todayStart = new Date(today);

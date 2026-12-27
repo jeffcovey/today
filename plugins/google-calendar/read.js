@@ -5,6 +5,7 @@
 // Output: JSON object with entries and metadata
 
 import { google } from 'googleapis';
+import { getLocalDayUTCRange } from '../../src/date-utils.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -21,10 +22,9 @@ const queryDate = dateArg ? dateArg.split('=')[1] : null;
 let rangeStart, rangeEnd;
 if (queryDate) {
   // Query specific date
-  rangeStart = new Date(queryDate);
-  rangeStart.setHours(0, 0, 0, 0);
-  rangeEnd = new Date(queryDate);
-  rangeEnd.setHours(23, 59, 59, 999);
+  const day = getLocalDayUTCRange(queryDate);
+  rangeStart = new Date(day.start);
+  rangeEnd = new Date(day.end);
 } else {
   // Normal sync range
   const now = new Date();

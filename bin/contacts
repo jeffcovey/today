@@ -6,9 +6,9 @@ autoDotenvx();
 
 import { getDatabase } from '../src/database-service.js';
 import { ensureSyncForType, getSyncStatusMessage } from '../src/plugin-loader.js';
-import { formatDate, getDay, getMonth, getTodayDate } from '../src/date-utils.js';
+import { addDaysToDate, formatDate, getDay, getMonth, getTodayDate, parseLocalDate } from '../src/date-utils.js';
 import { program } from 'commander';
-import { colors } from '../src/cli-utils.js';
+import { colors, parseDays, parseLimit } from '../src/cli-utils.js';
 import { execSync } from 'child_process';
 
 // Quiet sync - ensures database is current before read operations
@@ -50,11 +50,10 @@ function getUpcomingBirthdays(db, days = 7) {
   }
 
   const events = [];
-  const today = new Date();
+  const today = getTodayDate();
 
   for (let i = 0; i < days; i++) {
-    const checkDate = new Date(today);
-    checkDate.setDate(today.getDate() + i);
+    const checkDate = addDaysToDate(today, i);
     const monthDay = `${getMonth(checkDate)}-${getDay(checkDate)}`;
 
     const dayEvents = db.prepare(`
@@ -81,7 +80,7 @@ function getBirthdaysForDate(db, targetDate) {
     return [];
   }
 
-  const date = new Date(targetDate);
+  const date = parseLocalDate(targetDate);
   const monthDay = `${getMonth(date)}-${getDay(date)}`;
 
   return db.prepare(`
@@ -219,13 +218,12 @@ async function cmdBirthdays(db, options) {
 
   if (options.date) {
     const contacts = getBirthdaysForDate(db, options.date);
+    const dateStr = parseLocalDate(options.date).toDateString();
     if (contacts.length === 0) {
-      const dateStr = new Date(options.date).toDateString();
       console.log(colors.blue('ℹ') + ` No birthdays on ${dateStr}.`);
       return;
     }
 
-    const dateStr = new Date(options.date).toDateString();
     console.log(colors.bold(`🎂 Birthdays on ${dateStr}:\n`));
     contacts.forEach(contact => {
       displayContact(contact);
@@ -624,7 +622,7 @@ program
   .command('birthday')
   .aliases(['birthdays'])
   .description('Show upcoming birthdays')
-  .option('--days <days>', 'Number of days to look ahead', parseInt, 7)
+  .option('--days <days>', 'Number of days to look ahead', parseDays, 7)
   .option('--date <date>', 'Show birthdays for specific date (YYYY-MM-DD)')
   .action(async (options) => {
     await cmdBirthdays(db, options);
@@ -633,7 +631,7 @@ program
 program
   .command('list')
   .description('List all contacts')
-  .option('--limit <limit>', 'Maximum number of contacts to show', parseInt, 20)
+  .option('--limit <limit>', 'Maximum number of contacts to show', parseLimit, 20)
   .action(async (options) => {
     await cmdList(db, options);
   });

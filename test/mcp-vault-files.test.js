@@ -1,13 +1,15 @@
 /**
- * read_vault_file, create_vault_file and edit_vault_file, called directly on
- * a temporary vault.
+ * read_vault_file on Markdown, create_vault_file and edit_vault_file, called
+ * directly on a temporary vault. Other types of file and list_vault_files are
+ * in mcp-vault-files-any-type.test.js.
  */
 
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { setRegisteredToolsForTesting, getRegisteredTools } from '../src/mcp-tools/index.js';
-import { tools, READ_MAX_BYTES } from '../src/mcp-tools/vault-files.js';
+import { tools } from '../src/mcp-tools/vault-files.js';
+import { READ_MAX_BYTES } from '../src/vault-files/text.js';
 import { addedRisk } from '../src/vault-text-risks.js';
 import { logWrite } from '../src/mcp-safeguards.js';
 import { acquireFileLock, releaseFileLock } from '../src/file-lock.js';
@@ -37,25 +39,30 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-test('the registry lists one read and two write tools, always on', async () => {
+test('the registry lists two read and two write tools, always on', async () => {
   setRegisteredToolsForTesting(null);
   const all = await getRegisteredTools();
   expect(tools.map(({ name }) => [name, all.get(name).kind, all.get(name).pluginType])).toEqual([
-    ['read_vault_file', 'read', null], ['create_vault_file', 'write', null], ['edit_vault_file', 'write', null],
+    ['list_vault_files', 'read', null], ['read_vault_file', 'read', null], ['create_vault_file', 'write', null], ['edit_vault_file', 'write', null],
   ]);
 });
 
 describe('paths', () => {
   test.each([
+    ['tasks\\x.md', /backslashes/],
+    ['tasks/x\n.md', /control/],
+  ])('%j is refused by the tools that write', async (given, message) => {
+    expect(textOf(await create({ path: given, content: 'x' }))).toMatch(message);
+    expect(textOf(await edit({ path: given, old_text: 'a', new_text: 'b' }))).toMatch(message);
+  });
+
+  test.each([
     ['../outside.md', /"\.\."/],
     ['tasks/../../outside.md', /"\.\."/],
     ['tasks//x.md', /empty/],
-    ['tasks\\x.md', /backslashes/],
-    ['tasks/x\n.md', /control/],
+    ['tasks/x\0.md', /zero byte/],
     ['.obsidian/x.md', /Hidden/],
     ['tasks/.x.md', /Hidden/],
-    ['today.toml', /Only Markdown/],
-    ['tasks', /Only Markdown/],
     ['', /required/],
   ])('%j is refused by every tool', async (given, message) => {
     const before = listing();
@@ -66,12 +73,24 @@ describe('paths', () => {
     expect(listing()).toEqual(before);
   });
 
+  test.each([['data.csv'], ['bill.pdf'], ['tasks']])('only a Markdown file can be written, so not %s', async given => {
+    put('data.csv', 'a,b\n');
+    put('bill.pdf', '%PDF-1.4');
+    const before = listing();
+    for (const result of [await create({ path: given, content: 'x' }), await edit({ path: given, old_text: 'a', new_text: 'b' })]) {
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/Only Markdown/);
+    }
+    expect(listing()).toEqual(before);
+    expect(get('data.csv')).toBe('a,b\n');
+  });
+
   test('an absolute path is refused, even into the vault', async () => {
     put('a.md', 'a\n');
     expect(textOf(await read({ path: path.join(vault, 'a.md') }))).toMatch(/relative to the vault/);
   });
 
-  test('links can\'t lead outside, to hidden files, or to another type of file', async () => {
+  test('links can\'t lead outside, to hidden files, or a write to another type of file', async () => {
     put('.hidden/x.md', 'secret\n');
     put('real/x.md', 'inside\n');
     put('data.json', '{}');
@@ -81,11 +100,14 @@ describe('paths', () => {
     fs.symlinkSync(path.join(vault, 'data.json'), path.join(vault, 'data.md'));
     fs.symlinkSync(path.join(root, 'nowhere.md'), path.join(vault, 'dangling.md'));
     fs.symlinkSync(path.join(vault, 'real'), path.join(vault, 'alias'));
-    for (const given of ['up/outside.md', 'up/new.md', 'out.md', 'plain/x.md', 'plain/new.md', 'data.md', 'dangling.md']) {
+    for (const given of ['up/outside.md', 'up/new.md', 'out.md', 'plain/x.md', 'plain/new.md', 'dangling.md']) {
       expect((await read({ path: given })).isError).toBe(true);
       expect((await create({ path: given, content: 'x' })).isError).toBe(true);
       expect((await edit({ path: given, old_text: 'outside', new_text: 'x' })).isError).toBe(true);
     }
+    expect((await create({ path: 'data.md', content: 'x' })).isError).toBe(true);
+    expect((await edit({ path: 'data.md', old_text: '{}', new_text: 'x' })).isError).toBe(true);
+    expect(get('data.json')).toBe('{}');
     expect(fs.readFileSync(path.join(root, 'outside.md'), 'utf8')).toBe('outside\n');
     expect(fs.existsSync(path.join(root, 'nowhere.md'))).toBe(false);
     expect(textOf(await read({ path: 'alias/x.md' }))).toContain('inside');
@@ -148,11 +170,21 @@ describe('read_vault_file', () => {
     expect(textOf(await read({ path: 'long.md', from_line: 9001 }))).toMatch(/no line 9001/);
   });
 
-  test('says when one line had to be cut', async () => {
-    put('wide.md', `${'é'.repeat(READ_MAX_BYTES)}\nnext`);
-    const result = await read({ path: 'wide.md' });
-    expect(result.content[0].text).toMatch(/is cut\. There is more: read on with from_line 2/);
-    expect(result.content[1].text).toMatch(/^é+$/);
+  test('a line too long for one part is cut, and can be read on to its end', async () => {
+    const whole = `x${'é🎉'.repeat(READ_MAX_BYTES / 4)}\nnext\n`;
+    put('wide.md', whole);
+    let args = { path: 'wide.md' };
+    let joined = '';
+    for (let part = 1; args; part++) {
+      expect(part).toBeLessThan(5);
+      const [lead, body] = (await read(args)).content.map(c => c.text);
+      expect(Buffer.byteLength(body)).toBeLessThanOrEqual(READ_MAX_BYTES);
+      joined += body;
+      const next = /is cut\. There is more: read on with from_line (\d+) and from_character (\d+)/.exec(lead);
+      args = next && { path: 'wide.md', from_line: Number(next[1]), from_character: Number(next[2]) };
+    }
+    expect(joined).toBe(whole);
+    expect(textOf(await read({ path: 'wide.md', from_line: 2, from_character: 5 }))).toMatch(/4 characters, so there is no character 5/);
   });
 });
 
