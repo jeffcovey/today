@@ -228,30 +228,8 @@ describe('bin/calendar sync-time-tracking', () => {
     setup({ entries: [], events: [['a', 5, 4, '⏱️ Sample']] });
     const result = sync();
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('No time entries were found');
+    expect(result.stderr).toContain('no finished entries for these days');
     expect(fs.existsSync(file('writes'))).toBe(false);
-  });
-
-  test('when the time log can\'t be read, nothing is changed', () => {
-    setup({ entries: [[30, 29, 'Kept from before']], events: [['a', 5, 4, '⏱️ Sample']] });
-    fs.appendFileSync(file('config.toml'), `[plugins.markdown-time-tracking.local]\nenabled = true\ndirectory = "${path.relative(repoRoot, file('time'))}"\n`);
-    // A folder with a month's name, which the reader can't open as a file
-    fs.mkdirSync(file(`time/${local(at(5)).slice(0, 7)}.md`), { recursive: true });
-    const result = sync();
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('Could not read the time log (markdown-time-tracking/local)');
-    expect(fs.existsSync(file('writes'))).toBe(false);
-  });
-
-  test('the time log is read afresh first', () => {
-    // The reader takes its directory from the repository's root
-    setup({ entries: [], events: [['a', 5, 4, '⏱️ Sample']] });
-    fs.appendFileSync(file('config.toml'), `[plugins.markdown-time-tracking.local]\nenabled = true\ndirectory = "${path.relative(repoRoot, file('time'))}"\n`);
-    fs.mkdirSync(file('time'));
-    fs.writeFileSync(file(`time/${local(at(5)).slice(0, 7)}.md`), `${local(at(5))}|${local(at(4))}|Sample\n${local(at(3))}|${local(at(2))}|New\n`);
-    expect(sync().status).toBe(0);
-    expect(titles()).toEqual(['⏱️ New', '⏱️ Sample']);
-    expect(calendar().map(e => e.id)).toContain('a');
   });
 
   test('when the calendar can\'t be read, nothing is changed', () => {
@@ -261,5 +239,57 @@ describe('bin/calendar sync-time-tracking', () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('calendar is down');
     expect(fs.existsSync(file('writes'))).toBe(false);
+  });
+
+  describe('with the real time log reader', () => {
+    // The reader takes its directory from the repository's root
+    const useReader = () => fs.appendFileSync(file('config.toml'),
+      `[plugins.markdown-time-tracking.local]\nenabled = true\ndirectory = "${path.relative(repoRoot, file('time'))}"\n`);
+    const logFile = () => file(`time/${local(at(5)).slice(0, 7)}.md`);
+    const line = (start, end, description) => `${local(at(start))}|${local(at(end))}|${description}\n`;
+    const writeLog = (...lines) => {
+      fs.mkdirSync(file('time'), { recursive: true });
+      fs.writeFileSync(logFile(), lines.join(''));
+    };
+
+    test('it is read afresh first', () => {
+      setup({ entries: [], events: [['a', 5, 4, '⏱️ Sample']] });
+      useReader();
+      writeLog(line(5, 4, 'Sample'), line(3, 2, 'New'));
+      expect(sync().status).toBe(0);
+      expect(titles()).toEqual(['⏱️ New', '⏱️ Sample']);
+      expect(calendar().map(e => e.id)).toContain('a');
+    });
+
+    test('nothing is changed when it can\'t be read, even just after a good read', () => {
+      setup({ entries: [], events: [['a', 5, 4, '⏱️ Sample']] });
+      useReader();
+      writeLog(line(5, 4, 'Sample'));
+      expect(sync().status).toBe(0);
+
+      // A folder with the month's name, which the reader can't open as a file
+      fs.rmSync(logFile());
+      fs.mkdirSync(logFile());
+      const result = sync();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Could not read the time log (markdown-time-tracking/local)');
+      expect(fs.existsSync(file('writes'))).toBe(false);
+    });
+
+    test('nothing is changed when its folder is missing', () => {
+      setup({ entries: [[480, 479, 'Weeks ago']], events: [['a', 5, 4, '⏱️ Sample']] });
+      useReader();
+      const result = sync();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('no finished entries for these days');
+      expect(fs.existsSync(file('writes'))).toBe(false);
+    });
+
+    test('a skipped entry is named by its file and line', () => {
+      setup({ entries: [] });
+      useReader();
+      writeLog(line(5, 4, 'Sample'), line(3, 4, 'Backwards'));
+      expect(sync().stderr).toContain(`Skipped "Backwards" (${path.basename(logFile())} line 2)`);
+    });
   });
 });

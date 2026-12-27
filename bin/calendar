@@ -653,9 +653,12 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
   }
 
   const db = getDatabase();
+  // A failed sync, or one skipped because another holds the source, says
+  // nothing, so check each source was synced since now. Stamps are whole seconds.
+  const syncBegan = Math.floor(Date.now() / 1000) * 1000;
   await ensureSyncForType(db, 'time-logs');
-  // That says nothing when a source fails or another sync holds it
-  const unread = getStaleSourcesForType(db, 'time-logs', { staleMinutes: 5 });
+  const unread = getStaleSourcesForType(db, 'time-logs', { staleMinutes: 0 })
+    .filter(({ lastSync }) => !(lastSync?.getTime() >= syncBegan));
   if (unread.length > 0) {
     const names = unread.map(({ plugin, sourceName }) => `${plugin.name}/${sourceName}`).join(', ');
     console.error(`❌ Could not read the time log (${names}). Nothing was changed. Run this again.`);
@@ -685,18 +688,21 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
     events.push(...(data.entries || []));
   }
 
-  const { toAdd, toRemove, kept, invalid } = planTimeTrackingSync({ entries, events, from, now, timezone: TIMEZONE });
+  const { matchable, toAdd, toRemove, kept, invalid } = planTimeTrackingSync({ entries, events, from, now, timezone: TIMEZONE });
   for (const entry of invalid) {
-    console.error(`   ⚠️  Skipped "${entry.description}" (${entry.id}): check its start, ${entry.start_time}, and end, ${entry.end_time || 'none'}`);
+    // An entry's ID ends in its file and line, counted from 0
+    const [, file, line] = /([^/]+\.md):(\d+)$/.exec(entry.id) || [];
+    const where = file ? `${file} line ${Number(line) + 1}` : entry.id;
+    console.error(`   ⚠️  Skipped "${entry.description}" (${where}): check its start, ${entry.start_time}, and end, ${entry.end_time || 'none'}`);
   }
   for (const event of kept) {
     console.log(`   Kept "${event.title}" (${event.start_date}): it may belong to an entry that is unfinished or needs correcting`);
   }
   console.log(`   ${toAdd.length} entries to add, ${toRemove.length} events to remove`);
 
-  if (entries.length === 0 && toRemove.length > 0) {
-    // A database just made, or a time log that couldn't be read
-    console.error('❌ No time entries were found at all. Nothing was changed.');
+  if (matchable === 0 && toRemove.length > 0) {
+    // More likely a time log that has moved or is behind than days with none
+    console.error('❌ The time log has no finished entries for these days, but the calendar does. Nothing was changed.');
     process.exit(1);
   }
 

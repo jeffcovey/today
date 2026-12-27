@@ -37,8 +37,8 @@ const DAY = 24 * 60 * 60;
  * @param {Date} options.from
  * @param {Date} options.now
  * @param {string} options.timezone - For a time with no zone of its own
- * @returns {{ toAdd: object[], toRemove: object[], kept: object[], invalid: object[] }}
- *   `kept` are the unmatched events left in place, and `invalid` the entries
+ * @returns {{ matchable: number, toAdd: object[], toRemove: object[], kept: object[], invalid: object[] }}
+ *   `matchable` counts the finished entries in the range, `kept` are the unmatched events left in place, and `invalid` the entries
  *   with a time that can't be read, an end before the start or over a day after
  *   it, or a start still to come
  */
@@ -102,5 +102,5 @@ export function planTimeTrackingSync({ entries, events, from, now, timezone }) {
   }
 
   const toAdd = [...wanted].filter(([key]) => !present.has(key)).map(([, entry]) => entry);
-  return { toAdd, toRemove, kept, invalid };
+  return { matchable: wanted.size, toAdd, toRemove, kept, invalid };
 }
