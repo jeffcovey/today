@@ -25,20 +25,12 @@ import { extractRoleBlocks } from '../../src/diary-role-blocks.js';
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
-const lastSyncTime = process.env.LAST_SYNC_TIME || '';
 // READ_ONLY=true (an MCP server's pre-read sync): read the diary files as they
 // stand. No cleanup of past days and no creating or updating today's file.
 const readOnly = process.env.READ_ONLY === 'true';
 
 const diaryDirectory = config.diary_directory || (process.env.VAULT_PATH ? `${process.env.VAULT_PATH}/diary` : 'vault/diary');
 const diaryDir = path.join(projectRoot, diaryDirectory);
-
-// A folder that was there at the last sync is missing, not empty. Read as
-// empty, it would delete every entry stored.
-if (lastSyncTime && !fs.existsSync(diaryDir)) {
-  console.error(JSON.stringify({ error: `The diary folder is missing: ${diaryDirectory}` }));
-  process.exit(1);
-}
 
 /**
  * Get today's date in YYYY-MM-DD format (respecting configured timezone)
@@ -721,9 +713,11 @@ for (const file of diaryFiles) {
 console.log(JSON.stringify({
   entries: entries,
   // Without the entries of a file that couldn't be read, this isn't everything:
-  // add what there is and delete nothing.
-  ...(errors.length > 0 ? { incremental: true, files_processed: [] } : { incremental: false }),
+  // add what there is and delete nothing. Finding no entry at all counts as
+  // that too: the folder is more likely missing or not there yet than emptied.
+  ...(errors.length > 0 || entries.length === 0 ? { incremental: true, files_processed: [] } : { incremental: false }),
   metadata: {
+    message: entries.length === 0 ? `No diary entries found in ${diaryDirectory}` : undefined,
     diary_files: diaryFiles.length,
     entries_count: entries.length,
     created_today: createdTodaysFile ? getTodayDateString() + '.md' : undefined,

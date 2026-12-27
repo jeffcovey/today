@@ -21,10 +21,10 @@ const write = (date, texts, { frontMatter = date, changedDaysAgo = 0 } = {}) => 
   fs.writeFileSync(file(date), `---\ndate: ${frontMatter}\n---\n\n## Progress\n\n${blocks}`);
   fs.utimesSync(file(date), new Date(), new Date(Date.now() - changedDaysAgo * DAY));
 };
-const sync = () => syncPluginSource(
+const sync = ({ readOnly = true } = {}) => syncPluginSource(
   { name: 'markdown-diary', type: 'diary', _path: path.join(repoRoot, 'plugins/markdown-diary'), commands: { read: './read.js' } },
   'local', { diary_directory: path.relative(repoRoot, path.join(root, 'diary')) },
-  { db, vaultPath: root }, { _caller: 'test', skipWriteHooks: true }
+  { db, vaultPath: root }, { _caller: 'test', skipWriteHooks: readOnly }
 );
 const texts = () => db.prepare('SELECT text FROM diary ORDER BY id').all().map(r => r.text);
 
@@ -76,10 +76,18 @@ test('a file that cannot be read deletes nothing, and the sync says so', async (
   expect(texts()).toEqual(['Monday one, edited', 'Monday two', 'Tuesday']);
 });
 
-test('a missing diary folder is an error and deletes nothing', async () => {
+test.each([true, false])('a missing diary folder deletes nothing (read-only: %s)', async readOnly => {
   fs.rmSync(path.join(root, 'diary'), { recursive: true });
-  const result = await sync();
-  expect(result.success).toBe(false);
-  expect(result.message).toContain('The diary folder is missing');
+  const result = await sync({ readOnly });
+  expect(result.message).toContain('No diary entries found');
   expect(texts()).toHaveLength(3);
+});
+
+test('a folder that never existed is created by the first writable sync, even after a read-only one', async () => {
+  fs.rmSync(path.join(root, 'diary'), { recursive: true });
+  db.exec('DELETE FROM diary; DELETE FROM sync_metadata');
+  await sync();
+  expect(fs.existsSync(path.join(root, 'diary'))).toBe(false);
+  expect((await sync({ readOnly: false })).success).toBe(true);
+  expect(fs.readdirSync(path.join(root, 'diary'))).toHaveLength(1);
 });
