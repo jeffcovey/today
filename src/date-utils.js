@@ -8,6 +8,19 @@ import { TZDate } from '@date-fns/tz';
 import { getFullConfig } from './config.js';
 
 /**
+ * Read a date the way `new Date(value)` does, except that a bare YYYY-MM-DD is
+ * midnight here rather than midnight UTC. `new Date('2026-12-26')` is still the
+ * 25th anywhere west of UTC, so reading or showing it in local time gives the
+ * day before.
+ * @param {Date|string|number} value - Date, ISO string, or timestamp
+ * @returns {Date} Date object (invalid if the value can't be read)
+ */
+export function parseLocalDate(value) {
+  const isDateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return isDateOnly ? parseISO(value) : new Date(value);
+}
+
+/**
  * Format a date as YYYY-MM-DD.
  * @param {Date|string} date - Date object or ISO string
  * @returns {string} Formatted date string

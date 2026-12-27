@@ -142,4 +142,14 @@ describe('streaks-habits statuses', () => {
     expect(entries.find(e => e.title === 'Languages').metadata).toContain('"paused":true');
     expect(statusByDate(entries, 'Piano')).toEqual({ [dateStr(dayInt(0))]: 'pending' });
   });
+
+  test('a day with nothing logged ends the streak', () => {
+    const done = day => ({ d: dayInt(day), t: 1 });
+    const entries = run([
+      { id: 'h1', t: 'Gap', st: 'N', cat: [], log: [done(-4), done(-3), done(-1), done(0)] },
+      { id: 'h2', t: 'No gap', st: 'N', cat: [], log: [done(-3), done(-2), done(-1), done(0)] },
+    ]);
+    const streak = title => JSON.parse(entries.find(e => e.title === title).metadata).current_streak;
+    expect({ gap: streak('Gap'), noGap: streak('No gap') }).toEqual({ gap: 2, noGap: 4 });
+  });
 });

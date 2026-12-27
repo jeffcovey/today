@@ -16,16 +16,25 @@ const page = dv.current();
 // Shared utilities
 // ============================================================================
 
+// Read a plan's date as local midnight. Obsidian passes a DateTime that already
+// is; the web view passes "YYYY-MM-DD", which new Date() alone would read as
+// midnight UTC, the evening before anywhere west of it.
+function toLocalDate(d) {
+  return new Date(/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00` : d);
+}
+
 // Format date as YYYY-MM-DD
 function formatDateISO(d) {
-  return d.toISOString().split('T')[0];
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()]
+    .map(n => String(n).padStart(2, '0'))
+    .join('-');
 }
 
 // Format Luxon DateTime or date string to "Jan 5" format
 function formatDateShort(d) {
   if (!d) return '';
   if (d.toFormat) return d.toFormat('MMM d');
-  return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return toLocalDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
 // Create styled card container
@@ -205,7 +214,7 @@ if (type === 'navigation') {
 // ============================================================================
 // Shared variables for weekly widget types
 // ============================================================================
-const startDate = input.startDate ? new Date(input.startDate) : null;
+const startDate = input.startDate ? toLocalDate(input.startDate) : null;
 const weekNum = input.weekNum;
 
 // Shared: Calculate end of week
@@ -394,15 +403,15 @@ else if (type === 'projects') {
 // Type: weekly-summaries - Show summaries of weekly plans (for monthly view)
 // ============================================================================
 else if (type === 'weekly-summaries') {
-  const monthStart = new Date(page.start_date);
-  const monthEnd = new Date(page.end_date);
+  const monthStart = toLocalDate(page.start_date);
+  const monthEnd = toLocalDate(page.end_date);
 
   // Find all weekly plans that overlap with this month
   const weeklyPlans = dv.pages('"plans"')
     .where(p => {
       if (!p.start_date || !p.end_date || !p.file.name.match(/_W\d+_00$/)) return false;
-      const weekStart = new Date(p.start_date);
-      const weekEnd = new Date(p.end_date);
+      const weekStart = toLocalDate(p.start_date);
+      const weekEnd = toLocalDate(p.end_date);
       // Week overlaps month if it starts before month ends AND ends after month starts
       return weekStart <= monthEnd && weekEnd >= monthStart;
     })
@@ -457,8 +466,8 @@ else if (type === 'weekly-summaries') {
 // Type: monthly-summaries - Show summaries of monthly plans (for quarterly view)
 // ============================================================================
 else if (type === 'monthly-summaries') {
-  const quarterStart = new Date(page.start_date);
-  const quarterEnd = new Date(page.end_date);
+  const quarterStart = toLocalDate(page.start_date);
+  const quarterEnd = toLocalDate(page.end_date);
 
   // Find all monthly plans within this quarter
   const monthlyPlans = dv.pages('"plans"')
@@ -466,8 +475,8 @@ else if (type === 'monthly-summaries') {
       if (!p.start_date || !p.end_date || !p.file.name.match(/_\d{2}_00$/)) return false;
       // Exclude weekly plans (which also end in _00 but have _W##_ before)
       if (p.file.name.match(/_W\d+_00$/)) return false;
-      const monthStart = new Date(p.start_date);
-      const monthEnd = new Date(p.end_date);
+      const monthStart = toLocalDate(p.start_date);
+      const monthEnd = toLocalDate(p.end_date);
       // Month is within quarter if it starts within the quarter dates
       return monthStart >= quarterStart && monthStart <= quarterEnd;
     })
@@ -480,7 +489,7 @@ else if (type === 'monthly-summaries') {
                         'July', 'August', 'September', 'October', 'November', 'December'];
 
     for (const month of monthlyPlans) {
-      const monthDate = new Date(month.start_date);
+      const monthDate = toLocalDate(month.start_date);
       const monthName = monthNames[monthDate.getMonth()];
 
       const container = createCard('purple');

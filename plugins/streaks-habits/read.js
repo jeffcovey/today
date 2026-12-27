@@ -6,6 +6,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { parseLocalDate } from '../../src/date-utils.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -128,7 +129,7 @@ function calculateStreak(log, todayInt, isLimitHabit = false) {
       streak++;
       // Calculate previous day
       const dateStr = String(date);
-      const d = new Date(`${dateStr.slice(0, 4)}-${dateStr.slice(4, 6)}-${dateStr.slice(6, 8)}`);
+      const d = parseLocalDate(`${dateStr.slice(0, 4)}-${dateStr.slice(4, 6)}-${dateStr.slice(6, 8)}`);
       d.setDate(d.getDate() - 1);
       expectedDate = parseInt(`${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`);
     } else {

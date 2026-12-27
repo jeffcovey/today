@@ -274,7 +274,7 @@ program
 
       // Check if overdue for review
       if (project.last_reviewed) {
-        const daysSince = Math.floor((Date.now() - new Date(project.last_reviewed)) / (1000 * 60 * 60 * 24));
+        const daysSince = Math.floor((new Date(getTodayDate()) - new Date(project.last_reviewed)) / (1000 * 60 * 60 * 24));
         const thresholds = { daily: 1, weekly: 7, monthly: 30, quarterly: 90, yearly: 365 };
         const threshold = thresholds[project.review_frequency] || 7;
         if (daysSince > threshold) {

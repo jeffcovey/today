@@ -6,6 +6,7 @@
 
 import https from 'https';
 import http from 'http';
+import { formatISO8601, getLocalDayUTCRange } from '../../src/date-utils.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -23,10 +24,9 @@ const queryDate = dateArg ? dateArg.split('=')[1] : null;
 let rangeStart, rangeEnd;
 if (queryDate) {
   // Query specific date
-  rangeStart = new Date(queryDate);
-  rangeStart.setHours(0, 0, 0, 0);
-  rangeEnd = new Date(queryDate);
-  rangeEnd.setHours(23, 59, 59, 999);
+  const day = getLocalDayUTCRange(queryDate);
+  rangeStart = new Date(day.start);
+  rangeEnd = new Date(day.end);
 } else {
   // Normal sync range
   const now = new Date();
@@ -52,12 +52,19 @@ async function main() {
     const events = parseICalContent(icalContent, calName);
 
     // Filter to date range and format for database
+    const firstDay = formatISO8601(rangeStart).slice(0, 10);
+    const lastDay = formatISO8601(rangeEnd).slice(0, 10);
     for (const event of events) {
-      const startDate = new Date(event.start);
-      const endDate = event.end ? new Date(event.end) : startDate;
-
       // Skip events outside our range
-      if (endDate < rangeStart || startDate > rangeEnd) continue;
+      if (event.allDay) {
+        // Compared as dates. DTEND is the day after the last one.
+        const isOver = event.end > event.start ? event.end <= firstDay : event.start < firstDay;
+        if (isOver || event.start > lastDay) continue;
+      } else {
+        const startDate = new Date(event.start);
+        const endDate = event.end ? new Date(event.end) : startDate;
+        if (endDate < rangeStart || startDate > rangeEnd) continue;
+      }
 
       entries.push({
         id: event.id || `${event.start}-${event.title}`.substring(0, 255),

@@ -12,6 +12,7 @@ import * as cheerio from 'cheerio';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
+import { parseLocalDate } from '../../src/date-utils.js';
 import { launchBrowser, createPage, loadCookies, isSessionValid } from './browser.js';
 
 // Read config from environment
@@ -163,7 +164,7 @@ function passesFilters(listing) {
   const animals = listing.animals || {};
 
   // Skip if start date is in the past
-  if (sitStart < new Date()) {
+  if (parseLocalDate(listing.start_date) < new Date()) {
     return false;
   }
 
@@ -570,8 +571,8 @@ function renderListingCard(listing, lines, { imagesRelPath = 'images' } = {}) {
     lines.push('');
   }
 
-  const startDate = new Date(listing.start_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  const endDate = new Date(listing.end_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const startDate = parseLocalDate(listing.start_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const endDate = parseLocalDate(listing.end_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   lines.push(`**Dates:** ${startDate} - ${endDate} (${listing.duration_days} days)`);
 
   const locationParts = [listing.city, listing.state, listing.country].filter(Boolean);
@@ -699,7 +700,7 @@ function generateByMonth(listings) {
 
   const byMonth = {};
   for (const listing of sorted) {
-    const d = new Date(listing.start_date);
+    const d = parseLocalDate(listing.start_date);
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     if (!byMonth[key]) byMonth[key] = [];
     byMonth[key].push(listing);

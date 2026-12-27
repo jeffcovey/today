@@ -32,7 +32,7 @@ import { withFileLocks } from '../../src/file-lock.js';
 import { extractRoleSections, removeRoleBlocks, sectionLabel } from './role-context.js';
 import { updateTomorrowPlan } from './plan-updates.js';
 import { getTimezone } from '../../src/config.js';
-import { getLocalDayUTCRange } from '../../src/date-utils.js';
+import { getLocalDayUTCRange, parseLocalDate } from '../../src/date-utils.js';
 import { completedTasksQuery, completedTasksSection, formatPlanningSection, groundRules } from './planning-prompt.js';
 import {
   CHILD_TYPE, childSummaries, completedTasksInPeriodQuery, diaryForGaps, diaryInPeriodQuery, formatSummaryContext, summaryPrompt,
@@ -3369,7 +3369,7 @@ async function suggestThemeAndGoals(planPath, planType, startDate, endDate, onAi
     events: {
       name: 'CALENDAR EVENTS',
       format: (rows) => rows.slice(0, 15).map(e => {
-        const date = e.start_date ? new Date(e.start_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+        const date = e.start_date ? parseLocalDate(e.start_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
         let line = `- ${date ? date + ': ' : ''}${e.title}`;
         if (e.location) line += ` @ ${e.location}`;
         return line;
@@ -3378,7 +3378,7 @@ async function suggestThemeAndGoals(planPath, planType, startDate, endDate, onAi
     diary: {
       name: 'DIARY ENTRIES',
       format: (rows) => rows.slice(0, 5).map(d => {
-        const date = d.date ? new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+        const date = d.date ? parseLocalDate(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
         const preview = (d.text || '').slice(0, 150).replace(/\n/g, ' ');
         return `- ${date}: ${preview}...`;
       }).join('\n')
