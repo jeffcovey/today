@@ -866,18 +866,19 @@ describe('Office files and e-books', () => {
 
   test('PowerPoint, new and old, with the speaker\'s notes', async () => {
     const slide = words => `<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>${words}</a:t></a:r></a:p></p:sld>`;
-    const link = (id, target) => `<Relationships><Relationship Id="${id}" Target="${target}"/></Relationships>`;
     put('talk.pptx', await archiveOf('zip', {
       'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId id="1" r:id="r2"/><p:sldId id="2" r:id="r1"/></p:sldIdLst></p:presentation>',
       'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="r1" Target="slides/slide1.xml"/><Relationship Id="r2" Target="slides/slide2.xml"/></Relationships>',
       'ppt/slides/slide1.xml': slide('Thanks &amp; goodbye'),
       'ppt/slides/slide2.xml': slide('Growing roses'),
-      'ppt/slides/_rels/slide2.xml.rels': link('n', '../notesSlides/notesSlide1.xml'),
+      'ppt/slides/_rels/slide2.xml.rels': `<Relationships>${['notesSlides/notesSlide1', 'diagrams/data1', 'diagrams/data2'].map((target, i) => `<Relationship Id="n${i}" Target="../${target}.xml"/>`).join('')}</Relationships>`,
+      'ppt/diagrams/data1.xml': '<a:p><a:t>Soil 1234</a:t></a:p>',
+      'ppt/diagrams/data2.xml': '<a:p><a:t>Water 1234</a:t></a:p>',
       'ppt/notesSlides/notesSlide1.xml': slide('Speak slowly</a:t></a:r></a:p><a:p><a:fld id="{1}" type="slidenum"><a:rPr/><a:t>1</a:t></a:fld></a:p><a:p><a:r><a:t>'),
     }));
     const result = await read({ path: 'talk.pptx' });
     expect(result.content[0].text).toMatch(/a presentation of 2 slide\(s\)/);
-    expect(result.content[1].text).toBe('--- Slide 1 ---\nGrowing roses\n[Speaker notes] Speak slowly\n\n--- Slide 2 ---\nThanks & goodbye');
+    expect(result.content[1].text).toBe('--- Slide 1 ---\nGrowing roses\nSoil 1234\nWater 1234\n[Speaker notes] Speak slowly\n\n--- Slide 2 ---\nThanks & goodbye');
 
     const record = (type, body, isFolder = false) => {
       const head = Buffer.alloc(8);
@@ -933,18 +934,19 @@ describe('Office files and e-books', () => {
       mimetype: 'application/vnd.oasis.opendocument.text',
       'content.xml': `<office:body><text:p>Rent is ${comment(1, 'check')}900<office:annotation-end office:name="1"/> a month. Deposit ${comment(2, 'paid?')}500<office:annotation-end office:name="2"/> due.</text:p>`
         + '<table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p text:style-name="P1"/></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row>'
-        + '<table:table-row><table:table-cell><text:p>c</text:p></table:table-cell><table:table-cell table:number-columns-repeated="2"/><table:table-cell><text:p>d</text:p></table:table-cell></table:table-row></office:body>',
+        + '<table:table-row><table:table-cell><text:p>c</text:p></table:table-cell><table:table-cell table:number-columns-repeated="2"/><table:table-cell><text:p>d</text:p></table:table-cell></table:table-row>'
+        + '<table:table-row><table:table-cell table:number-columns-spanned="2"><text:p>e</text:p></table:table-cell><table:covered-table-cell/><table:table-cell table:number-columns-repeated="2"><text:p>f</text:p></table:table-cell></table:table-row></office:body>',
     }));
-    expect((await read({ path: 'lease.odt' })).content[1].text).toBe('Rent is  [Comment: check] 900 a month. Deposit  [Comment: paid?] 500 due.\na\t\tb\nc\t\t\td');
+    expect((await read({ path: 'lease.odt' })).content[1].text).toBe('Rent is  [Comment: check] 900 a month. Deposit  [Comment: paid?] 500 due.\na\t\tb\nc\t\t\td\ne\t\tf\tf');
     const slide = (words, notes) => `<draw:page><text:p>${words}</text:p><presentation:notes><draw:frame><text:p>${notes}</text:p></draw:frame></presentation:notes></draw:page>`;
     put('talk.odp', await archiveOf('zip', { mimetype: 'application/vnd.oasis.opendocument.presentation', 'content.xml': `<office:body>${slide('One', '')}${slide('Two', 'slowly')}</office:body>` }));
     expect((await read({ path: 'talk.odp' })).content[1].text).toBe('One\nTwo\n[Speaker notes] slowly');
   });
 
   test.each(['xlsx', 'xlsb', 'biff8'])('a date in Excel\'s own format keeps its century, in a book of type %s', async bookType => {
-    const cells = Object.fromEntries([9502, 46027].map((v, i) => [`A${i + 1}`, { t: 'n', v, z: 'm/d/yy' }]));
-    put('dates', XLSX.write({ SheetNames: ['S'], Sheets: { S: { ...cells, '!ref': 'A1:A2' } } }, { type: 'buffer', bookType }));
-    expect((await read({ path: 'dates' })).content[1].text).toBe('--- Sheet: S ---\n1/5/1926\n1/5/2026');
+    const cells = { A1: { t: 'n', v: 9502, z: 'm/d/yy' }, A2: { t: 'n', v: 46027, z: 'm/d/yy' }, A3: { t: 'n', v: 46027.25, z: 'm/d/yy h:mm' } };
+    put('dates', XLSX.write({ SheetNames: ['S'], Sheets: { S: { ...cells, '!ref': 'A1:A3' } } }, { type: 'buffer', bookType }));
+    expect((await read({ path: 'dates' })).content[1].text).toBe('--- Sheet: S ---\n1/5/1926\n1/5/2026\n1/5/2026 6:00');
   });
 
   test('an OpenDocument spreadsheet is one under any name', async () => {

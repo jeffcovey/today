@@ -188,8 +188,9 @@ function inOddFormat(XLSX, cell, date1904) {
   }
 }
 
-// Excel's own format for a date, by the package's name for it.
+// Excel's own formats for a date, by the package's names for them.
 const SHORT_DATE = 'm/d/yy';
+const SHORT_DATES = [SHORT_DATE, `${SHORT_DATE} h:mm`];
 
 const GAVE_UP = 'Something in the file was too much for the reader, so a sheet that is empty here may not be.';
 
@@ -234,7 +235,7 @@ export async function readSheets(source) {
       else if (cell.t === 'n' && cell.z && cell.w === undefined) shown = inOddFormat(XLSX, cell, date1904);
       else shown = XLSX.utils.format_cell(cell);
       // The package gives it without the century, which Excel shows.
-      if (cell.t === 'n' && cell.z === SHORT_DATE && shown === XLSX.SSF.format(SHORT_DATE, cell.v, { date1904 })) shown = XLSX.SSF.format(`${SHORT_DATE}yy`, cell.v, { date1904 });
+      if (cell.t === 'n' && SHORT_DATES.includes(cell.z) && shown === XLSX.SSF.format(cell.z, cell.v, { date1904 })) shown = XLSX.SSF.format(cell.z.replace('yy', 'yyyy'), cell.v, { date1904 });
       if (shown !== '') {
         const { r, c } = XLSX.utils.decode_cell(address);
         if (!rows.has(r)) rows.set(r, []);
@@ -276,20 +277,20 @@ export async function readSlides(source, name, paths) {
     .map(([tag]) => links.get(attribute(tag, 'r:id'))).filter(path => files.has(path));
   if (slides.length === 0) slides = wanted.filter(path => /^ppt\/slides\/[^/]+\.xml$/.test(path)).sort((a, b) => number(a) - number(b));
 
-  const said = (path, except = null) => neat(markupText(without(except ? read(path).replace(except, '') : read(path), 'mc:Fallback'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
+  const textOf = markup => neat(markupText(without(markup, 'mc:Fallback'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
   const text = slides.map((path, i) => {
     const others = [...targets(path).values()];
     const hidden = /<p:sld\s[^>]*show="0"/.test(read(path)) ? ' (hidden)' : '';
-    const diagrams = others.filter(other => /^ppt\/diagrams\/data/.test(other)).map(said).filter(Boolean);
-    const notes = others.filter(other => other.startsWith('ppt/notesSlides/')).map(other => said(other, SLIDE_NUMBER_RE)).filter(Boolean).map(note => `[Speaker notes] ${note}`);
+    const diagrams = others.filter(other => /^ppt\/diagrams\/data/.test(other)).map(other => textOf(read(other))).filter(Boolean);
+    const notes = others.filter(other => other.startsWith('ppt/notesSlides/')).map(other => textOf(read(other).replace(SLIDE_NUMBER_RE, ''))).filter(Boolean).map(note => `[Speaker notes] ${note}`);
     const comments = others.filter(other => other.startsWith('ppt/comments/'))
       .map(other => neat(markupText(read(other), { line: /^(p:text|a:p)$/, only: /^(p:text|a:t)$/ }))).filter(Boolean).map(note => `[Comments] ${note}`);
-    return [`--- Slide ${i + 1}${hidden} ---`, said(path), ...diagrams, ...notes, ...comments].filter(Boolean).join('\n');
+    return [`--- Slide ${i + 1}${hidden} ---`, textOf(read(path)), ...diagrams, ...notes, ...comments].filter(Boolean).join('\n');
   }).join('\n\n');
   return { text, what: `a presentation of ${slides.length} slide(s)`, notes: [ONLY_TEXT] };
 }
 
-const ODF_TEXT = { line: /^(text:(p|h|line-break)|table:table-row)$/, tab: /^(text:tab|table:table-cell)$/, skip: /^(office:automatic-styles|text:tracked-changes)$/ };
+const ODF_TEXT = { line: /^(text:(p|h|line-break)|table:table-row)$/, tab: /^(text:tab|table:(covered-)?table-cell)$/, skip: /^(office:automatic-styles|text:tracked-changes)$/ };
 const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 const repeats = (tag, name) => Math.min(1000, Math.max(1, Math.floor(Number(attribute(tag, name)) || 1)));
@@ -298,8 +299,9 @@ const repeats = (tag, name) => Math.min(1000, Math.max(1, Math.floor(Number(attr
 function openDocumentText(markup) {
   const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' ').trim());
   let marked = markup.replace(/<text:s(?:\s[^>]*)?\/>/g, tag => ' '.repeat(repeats(tag, 'text:c')))
-    // Empty cells side by side are in there as one.
-    .replace(/<table:table-cell\s[^>]*\/>/g, tag => '<table:table-cell/>'.repeat(repeats(tag, 'table:number-columns-repeated')));
+    // Cells side by side that are alike are in there as one.
+    .replace(/<table:(?:covered-)?table-cell\s[^>]*\/>/g, tag => '<table:table-cell/>'.repeat(repeats(tag, 'table:number-columns-repeated')));
+  marked = without(marked, 'table:table-cell', (cell, attributes) => `<table:table-cell>${cell}</table:table-cell>`.repeat(repeats(attributes, 'table:number-columns-repeated')));
   marked = without(marked, 'office:annotation', comment => {
     const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
     const said = inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''));

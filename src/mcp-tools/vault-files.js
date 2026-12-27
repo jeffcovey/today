@@ -90,7 +90,7 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   const realRel = path.relative(realVault, abs);
 
   for (const shown of [rel.split('/'), segmentsOf(realRel)]) {
-    if (shown.some(part => part.startsWith('.'))) return refuse('Hidden files and folders can\'t be used');
+    if (shown.some(part => part.startsWith('.'))) return { ...refuse('Hidden files and folders can\'t be used'), leadsOn: missing.length === 0 };
   }
   if (!anyType && !realRel.endsWith('.md')) return refuse(`${rel} is not a Markdown file`);
   if (forWrite && writeLogDir) {
@@ -202,7 +202,7 @@ function locateInside(given, ctx) {
   for (let count = 1; count < parts.length; count++) {
     const file = locateForRead(parts.slice(0, count).join('/'), ctx);
     if (file.ok && file.exists) return { ...file, inner: parts.slice(count).filter(Boolean).join('/') };
-    // Nothing is below what isn't there. What is outside can link back in.
+    // Nothing is below what isn't there. What is outside or hidden can link back.
     if (!file.leadsOn && count > lead) break;
   }
   return whole;

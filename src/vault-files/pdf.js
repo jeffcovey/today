@@ -89,7 +89,8 @@ export async function openPdf(source, { fromPage, fromCharacter, asImages, maxIm
     countAttachments: async () => (await pdf.getAttachments().catch(() => null))?.size ?? 0,
     async readPage(number) {
       const page = await pdf.getPage(number);
-      const { items } = await page.getTextContent();
+      // Without it, the page is shown as a picture.
+      const { items } = await page.getTextContent().catch(() => ({ items: [] }));
       const plain = trimLines(items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : '')).join('')).trim();
       const letters = plain.replace(/\s/g, '').length;
       const annotations = await page.getAnnotations().catch(() => null);
@@ -99,7 +100,7 @@ export async function openPdf(source, { fromPage, fromCharacter, asImages, maxIm
       const skip = number === fromPage ? fromCharacter - 1 : 0;
       const part = { page: number, text: cutToBytes(text.slice(skip), READ_MAX_BYTES) };
       if (skip + part.text.length < text.length) part.cut = part.text.length;
-      if (asImages || letters < ALMOST_NO_TEXT || (letters < LITTLE_TEXT && await hasPicture(page))) {
+      if (asImages || letters < ALMOST_NO_TEXT || (letters < LITTLE_TEXT && await hasPicture(page).catch(() => true))) {
         part.image = await renderPage(page).catch(() => null);
         // Without that package no picture can be made, whatever the PDF is like.
         if (!part.image && !text) await canvasPackage();
