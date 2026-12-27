@@ -188,6 +188,8 @@ function inOddFormat(XLSX, cell, date1904) {
   }
 }
 
+const GAVE_UP = 'Something in the file was too much for the reader, so a sheet that is empty here may not be.';
+
 /** Whether a sheet may be empty only because the package gave up on it, which it says when told to. */
 function gaveUp(XLSX, source) {
   try {
@@ -211,6 +213,7 @@ export async function readSheets(source) {
   }
   let unknown = 0;
   let hasEmpty = false;
+  let hasLost = false;
   const text = book.SheetNames.map((name, i) => {
     const sheet = book.Sheets[name];
     const notes = [];
@@ -236,14 +239,16 @@ export async function readSheets(source) {
       for (const { t } of cell.c ?? []) if (t?.trim()) notes.push(`[Note on ${address}] ${t.trim()}`);
     }
     const hidden = book.Workbook?.Sheets?.[i]?.Hidden ? ' (hidden)' : '';
-    // One without even a range is empty, or the package gave up on it.
+    // One that isn't there was given up on. One without even a range may have been.
+    hasLost ||= !sheet;
     hasEmpty ||= rows.size === 0 && !sheet?.['!ref'];
     const lines = [...rows.keys()].sort((a, b) => a - b).map(row => rows.get(row).slice(first).join(','));
     return [`--- Sheet: ${name}${hidden} ---`, lines.join('\n'), ...notes].filter(Boolean).join('\n');
   }).join('\n\n');
   const notes = ['Each sheet is given as CSV, with the values its cells show, not their formulas. Empty rows and first columns, charts and pictures are left out.'];
-  if (hasEmpty && Date.now() - startedAt > 30 * 1000) notes.push('Reading it took too long to check whether a sheet that is empty here really is.');
-  else if (hasEmpty && gaveUp(XLSX, source)) notes.push('Something in the file was too much for the reader, so a sheet that is empty here may not be.');
+  if (hasLost) notes.push(GAVE_UP);
+  else if (hasEmpty && Date.now() - startedAt > 30 * 1000) notes.push('Reading it took too long to check whether a sheet that is empty here really is.');
+  else if (hasEmpty && gaveUp(XLSX, source)) notes.push(GAVE_UP);
   if (unknown > 0) notes.push(`${unknown} cell(s) hold a formula whose value isn't in the file, and are blank here.`);
   return { text, what: 'a spreadsheet', notes };
 }

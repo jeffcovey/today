@@ -53,10 +53,12 @@ export async function pageText(markup) {
       }
     } else if (BLOCKS.has(node.name)) {
       endLine();
-    } else if (node.name === 'tspan' && 'x' in node.attribs) {
-      // A drawing has no line breaks, only text further down. With x alone it is further along.
-      if (parseFloat(node.attribs.dy) || (node.attribs.y ?? height) !== height) endLine();
-      else say(' ');
+    } else if (node.name === 'tspan') {
+      // A drawing has no line breaks, only text further down. With x alone it is
+      // further along, and with dy alone a letter is raised or lowered.
+      const { x, y = height, dy } = node.attribs;
+      if (y !== height || (x !== undefined && parseFloat(dy))) endLine();
+      else if (x !== undefined) say(' ');
     }
     if (node.name === 'text' || node.name === 'tspan') height = node.attribs.y ?? height;
     if (node.name === 'pre') pre++;
@@ -67,8 +69,19 @@ export async function pageText(markup) {
     else if (BLOCKS.has(node.name)) endLine();
   };
 
-  const isShown = child => child.type === 'tag' && !UNSEEN.has(child.name)
-    && !child.attribs.requiredExtensions && !child.attribs.requiredextensions && page(child).text().trim() !== '';
+  const hasText = top => {
+    for (const nodes = [top]; nodes.length > 0;) {
+      const node = nodes.pop();
+      if (node.type === 'text' && node.data.trim()) return true;
+      if (!UNSEEN.has(node.name)) for (const child of node.children ?? []) nodes.push(child);
+    }
+    return false;
+  };
+  // Some drawings ask for a program's own extension. A browser has only those for pages and formulas.
+  const isShown = child => {
+    const needs = child.attribs?.requiredExtensions ?? child.attribs?.requiredextensions ?? '';
+    return child.type === 'tag' && /^\s*(http:\/\/www\.w3\.org\/\S*\s*)*$/.test(needs) && hasText(child);
+  };
 
   // By hand rather than by recursion, as old pages can be thousands of elements deep.
   const todo = [{ node: page.root()[0] }];
