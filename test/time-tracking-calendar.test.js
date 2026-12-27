@@ -72,6 +72,8 @@ describe('planTimeTrackingSync', () => {
         ['2026-12-25T10:00:00-05:00', 'soon'],
         ['2026-12-23T23:48:00-05:00', 'soon'], // the evening before the range
         ['2027-12-25T10:00:00-05:00', '2027-12-25T11:00:00-05:00'], // still to come
+        ['2026-06-25T10:00:00-05:00', '2026-12-25T11:00:00-05:00'], // over a day long
+        ['2026-12-25T10:00:00-05:00', '2027-12-25T11:00:00-05:00'],
         ['garbled', null],
       ]) {
         expect(plan([[start, end, 'Renamed']], [old])).toEqual({ add: [], remove: [], kept: ['old'], invalid: ['Renamed'] });
@@ -227,6 +229,17 @@ describe('bin/calendar sync-time-tracking', () => {
     const result = sync();
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('No time entries were found');
+    expect(fs.existsSync(file('writes'))).toBe(false);
+  });
+
+  test('when the time log can\'t be read, nothing is changed', () => {
+    setup({ entries: [[30, 29, 'Kept from before']], events: [['a', 5, 4, '⏱️ Sample']] });
+    fs.appendFileSync(file('config.toml'), `[plugins.markdown-time-tracking.local]\nenabled = true\ndirectory = "${path.relative(repoRoot, file('time'))}"\n`);
+    // A folder with a month's name, which the reader can't open as a file
+    fs.mkdirSync(file(`time/${local(at(5)).slice(0, 7)}.md`), { recursive: true });
+    const result = sync();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Could not read the time log (markdown-time-tracking/local)');
     expect(fs.existsSync(file('writes'))).toBe(false);
   });
 

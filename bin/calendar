@@ -8,7 +8,7 @@ autoDotenvx();
 import { execSync } from 'child_process';
 import fs from 'fs';
 import { getDatabase } from '../src/database-service.js';
-import { discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getSyncStatusMessage } from '../src/plugin-loader.js';
+import { discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getStaleSourcesForType, getSyncStatusMessage } from '../src/plugin-loader.js';
 import { addDaysToDate, getConfiguredTimezone, formatDate, formatTime, getStartOfDay, getEndOfDay, getTodayDate, parseLocalDate, wallTimeInZone } from '../src/date-utils.js';
 import { planTimeTrackingSync, timeTrackingTitle } from '../src/time-tracking-calendar.js';
 import { isOverBefore } from '../src/calendar-dates.js';
@@ -654,6 +654,13 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
 
   const db = getDatabase();
   await ensureSyncForType(db, 'time-logs');
+  // That says nothing when a source fails or another sync holds it
+  const unread = getStaleSourcesForType(db, 'time-logs', { staleMinutes: 5 });
+  if (unread.length > 0) {
+    const names = unread.map(({ plugin, sourceName }) => `${plugin.name}/${sourceName}`).join(', ');
+    console.error(`❌ Could not read the time log (${names}). Nothing was changed. Run this again.`);
+    process.exit(1);
+  }
 
   const now = new Date();
   const today = getTodayDate();
@@ -680,7 +687,7 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
 
   const { toAdd, toRemove, kept, invalid } = planTimeTrackingSync({ entries, events, from, now, timezone: TIMEZONE });
   for (const entry of invalid) {
-    console.error(`   ⚠️  Skipped "${entry.description}" (${entry.start_time}): check its start and end`);
+    console.error(`   ⚠️  Skipped "${entry.description}" (${entry.id}): check its start, ${entry.start_time}, and end, ${entry.end_time || 'none'}`);
   }
   for (const event of kept) {
     console.log(`   Kept "${event.title}" (${event.start_date}): it may belong to an entry that is unfinished or needs correcting`);
@@ -730,7 +737,7 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
     process.exit(1);
   }
   if (invalid.length > 0) {
-    console.error(`❌ Added ${addedCount}, removed ${removedCount}. Correct the skipped entries in the time log, then run this again.`);
+    console.error(`❌ Added ${addedCount}, removed ${removedCount}. Correct the skipped entries in the time log, then run this again while they are in the date range.`);
     process.exit(1);
   }
   if (addedCount > 0 || removedCount > 0) {

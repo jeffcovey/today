@@ -39,8 +39,8 @@ const DAY = 24 * 60 * 60;
  * @param {string} options.timezone - For a time with no zone of its own
  * @returns {{ toAdd: object[], toRemove: object[], kept: object[], invalid: object[] }}
  *   `kept` are the unmatched events left in place, and `invalid` the entries
- *   with a time that can't be read, an end before the start, or a start still
- *   to come
+ *   with a time that can't be read, an end before the start or over a day after
+ *   it, or a start still to come
  */
 export function planTimeTrackingSync({ entries, events, from, now, timezone }) {
   const first = Math.floor(from.getTime() / 1000);
@@ -64,7 +64,8 @@ export function planTimeTrackingSync({ entries, events, from, now, timezone }) {
     // Unfinished, so it may cover any time from its start on
     const end = entry.end_time ? toSeconds(entry.end_time, timezone) : Infinity;
 
-    if (!(start <= last && end >= start)) {
+    // A finished entry longer than a day is taken for a mistyped date
+    if (!(start <= last && end >= start) || (end < Infinity && end - start > DAY)) {
       if (isRecent(entry, [start, end])) invalid.push(entry);
     } else if (end === Infinity || start < first) {
       if (start >= first - DAY || end < Infinity) withoutEvent.push({ start, end });
@@ -85,7 +86,7 @@ export function planTimeTrackingSync({ entries, events, from, now, timezone }) {
 
     const start = toSeconds(event.start_date, timezone);
     const end = toSeconds(event.end_date, timezone);
-    if (start < first || start > last) continue;
+    if (!(start >= first && start <= last)) continue;
 
     const key = `${start}|${end}|${event.title.trim()}`;
     if (wanted.has(key)) {
