@@ -4,8 +4,8 @@
 // Input: Config via environment variables (PLUGIN_CONFIG as JSON)
 // Output: JSON object with entries array
 //
-// Every read lists all the matching issues, and the loader replaces the stored
-// ones with them. Issues seen since the last sync wouldn't be enough: one that
+// Every read lists the matching issues, up to `limit` and at most 100, and the
+// loader replaces the stored ones with them. Issues seen since the last sync wouldn't be enough: one that
 // was resolved no longer matches, so it isn't among them.
 
 const API_BASE = 'https://sentry.io/api/0';
