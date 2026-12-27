@@ -228,6 +228,22 @@ describe('apple-health-auto-export read', () => {
     expect(output.metadata.warnings).toEqual(['blood_pressure has no value that can be read on 1 day, so nothing was loaded for it']);
   });
 
+  test('when no reading has a value, it does not also say there are no readings', () => {
+    writeReadings(jsonName(-2, -1), 'blood_pressure', { '-2': { systolic: 1 }, '-1': { systolic: 1 } });
+    expect(read().metadata.warnings).toEqual(['blood_pressure has no value that can be read on 2 days, so nothing was loaded for them']);
+  });
+
+  test('says when an export has several readings a day', () => {
+    const at = (time, qty) => ({ date: `${day(-1)} ${time}:00:00 -0500`, qty });
+    fs.writeFileSync(path.join(logs, jsonName(-2, -1)), JSON.stringify({
+      data: { metrics: [{ name: 'step_count', units: 'count', data: [at('08', 100), at('09', 200)] }] },
+    }));
+
+    const output = read();
+    expect(steps(output)).toEqual({ [day(-1)]: 200 });
+    expect(output.metadata.warnings).toEqual([`${jsonName(-2, -1)} has several readings a day for some metrics, and only the last of each was loaded: set the app to export by day`]);
+  });
+
   test('sleep uses the total, and a night without one is left out', () => {
     writeReadings(jsonName(-3, -1), 'sleep_analysis', { '-3': { totalSleep: 7.5, rem: 1.5 }, '-2': { totalSleep: 0 }, '-1': { inBed: 8 } });
 

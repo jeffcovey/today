@@ -859,7 +859,7 @@ Common metric names:
         sqlType: 'TEXT',
         jsType: 'string',
         required: false,
-        description: 'JSON blob for source-specific data (source_app, timezone, sleep_stages, etc.). min and max: the lowest and highest measurement behind a value that is an average'
+        description: 'JSON blob for source-specific data (source_app, timezone, sleep_stages, etc.). min and max, always together: the lowest and highest measurement behind a value that is an average'
       },
       created_at: {
         sqlType: 'DATETIME DEFAULT CURRENT_TIMESTAMP',

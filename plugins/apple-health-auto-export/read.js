@@ -214,7 +214,11 @@ function main() {
         continue;
       }
       const entries = metrics.flatMap(metric => processMetric(metric, cutoffDate, noValue));
-      for (const [id, entry] of new Map(entries.map(entry => [entry.id, entry]))) {
+      const perDay = new Map(entries.map(entry => [entry.id, entry]));
+      if (perDay.size < entries.length) {
+        warnings.push(`${file.name} has several readings a day for some metrics, and only the last of each was loaded: set the app to export by day`);
+      }
+      for (const [id, entry] of perDay) {
         if (!byId.has(id)) byId.set(id, entry);
       }
       loaded.push(file.name);
@@ -265,7 +269,7 @@ function main() {
     }
   }
 
-  if (allEntries.length === 0) {
+  if (allEntries.length === 0 && noValue.size === 0) {
     warnings.push(`The exports have no ${metricsFilter ? 'readings that match metrics_filter' : 'readings'} from the last ${retentionDays} days`);
   }
 
