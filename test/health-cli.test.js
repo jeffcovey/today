@@ -29,7 +29,10 @@ beforeAll(() => {
   ).run(`${metric}:${offset}`, 'watch/default', localDay(offset), metric, value, units, metadata && JSON.stringify(metadata));
   add('heart_rate', 0, 72, 'count/min', { min: 50, max: 133 });
   add('heart_rate', -1, 76, 'count/min', { min: 48, max: 120 });
+  add('heart_rate', -9, 90, 'count/min');
   add('resting_heart_rate', 0, 58, 'count/min');
+  add('heart_rate_variability', 0, 41, 'ms');
+  add('heart_rate_variability_sdnn', -1, 44, 'ms');
   add('made_up_metric', 0, 3, 'widgets', { min: 1, max: 5 });
   db.close();
 });
@@ -38,12 +41,16 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-function health(...args) {
-  const result = spawnSync(process.execPath, [path.join(repoRoot, 'bin/health'), ...args], {
+function run(...args) {
+  return spawnSync(process.execPath, [path.join(repoRoot, 'bin/health'), ...args], {
     cwd: root,
     env: { ...process.env, CONFIG_PATH: path.join(root, 'config.toml'), TZ, NO_COLOR: '1', NODE_OPTIONS: '' },
     encoding: 'utf8',
   });
+}
+
+function health(...args) {
+  const result = run(...args);
   expect({ status: result.status, stderr: result.status === 0 ? '' : result.stderr }).toEqual({ status: 0, stderr: '' });
   return result.stdout;
 }
@@ -69,5 +76,26 @@ describe('bin/health', () => {
     expect(own).toContain('76 bpm (low 48 bpm, high 120 bpm)');
     expect(own).not.toContain('58 bpm');
     expect(health('metric', 'resting')).toContain('58 bpm');
+  });
+
+  test('heart rate variability shows under either name', () => {
+    expect(health('today')).toContain('HRV: 41 ms');
+    expect(health('--date', localDay(-1))).toContain('HRV: 44 ms');
+    expect(health('summary')).toMatch(/HRV:\s+avg: 41 ms[\s\S]*HRV:\s+avg: 44 ms/);
+  });
+
+  test('--days is read as a decimal number', () => {
+    expect(health('summary', '--days', '7')).toMatch(/7-Day Health Summary[\s\S]*Heart Rate:\s+avg: 74 bpm/);
+    expect(health('summary', '--days', '10')).toMatch(/10-Day Health Summary[\s\S]*Heart Rate:\s+avg: 79 bpm/);
+    expect(health('metric', 'heart_rate', '--days', '1').match(/ bpm \(/g)).toHaveLength(1);
+    expect(health('metric', 'heart_rate', '--days', '2')).not.toContain('90 bpm');
+  });
+
+  test('--days refuses anything but a whole number of days', () => {
+    for (const bad of ['week', '0', '7d', '1.5']) {
+      const result = run('summary', '--days', bad);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('It must be a whole number, 1 or more.');
+    }
   });
 });

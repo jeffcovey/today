@@ -427,6 +427,14 @@ describe('health', () => {
     expect(data.other_metrics).toEqual(['dietary_water']);
   });
 
+  test('heart rate variability is a key metric under either name', async () => {
+    const db = makeDb('health');
+    insert(db, 'health_metrics', { id: 'v1', source: 'watch/default', date: '2026-11-01', metric_name: 'heart_rate_variability', value: 41, units: 'ms' });
+    insert(db, 'health_metrics', { id: 'v2', source: 'ring/default', date: '2026-11-01', metric_name: 'heart_rate_variability_sdnn', value: 44, units: 'ms' });
+    expect(parse(await healthToday({}, ctxFor(db))).data.metrics.map(m => [m.label, m.formatted])).toEqual([['HRV', '41 ms'], ['HRV', '44 ms']]);
+    expect(parse(await healthSummary({}, ctxFor(db))).data.metrics.map(m => m.average)).toEqual([41, 44]);
+  });
+
   test('a day\'s low and high are shown with its average, and are the summary\'s min and max', async () => {
     const db = makeDb('health');
     const add = (id, date, value, metadata, source = 'watch/default') => insert(db, 'health_metrics', { id, source, date, metric_name: 'heart_rate', value, units: 'count/min', metadata });
