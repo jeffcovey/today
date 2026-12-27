@@ -5,8 +5,8 @@ import { loadPackage } from './packages.js';
 const BLOCKS = new Set(('address article aside blockquote caption center dd details dialog dir div dl dt fieldset figcaption figure footer form '
   + 'h1 h2 h3 h4 h5 h6 header hr legend li main menu nav ol p pre section summary table text tr ul').split(' '));
 const CELLS = new Set(['td', 'th']);
-// The head holds a title that the page has again, and none of the others show anything. The last three are a drawing's.
-const UNSEEN = new Set(['head', 'script', 'style', 'template', 'title', 'desc', 'metadata']);
+// The head holds a title that the page has again, and none of the others show anything. The last four are a drawing's.
+const UNSEEN = new Set(['head', 'script', 'style', 'template', 'iframe', 'title', 'desc', 'metadata', 'defs']);
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
 
 /** @returns {Promise<string>} One line for each block and row, with a tab between cells. */
@@ -50,7 +50,8 @@ export async function pageText(markup) {
         // The first may be empty, and the next one leaves out what breaks are in it.
         put('');
       }
-    } else if (BLOCKS.has(node.name)) {
+    } else if (BLOCKS.has(node.name) || (node.name === 'tspan' && ['x', 'y', 'dy'].some(place => place in node.attribs))) {
+      // A drawing has no line breaks, only text in another place.
       endLine();
     }
     if (node.name === 'pre') pre++;
@@ -72,7 +73,9 @@ export async function pageText(markup) {
     } else if (node.children && !UNSEEN.has(node.name)) {
       enter(node);
       todo.push({ node, isDone: true });
-      for (let i = node.children.length - 1; i >= 0; i--) todo.push({ node: node.children[i] });
+      // Of a drawing's switch only one shows, and the others say the same for older readers.
+      const children = node.name === 'switch' ? node.children.filter(child => child.type === 'tag').slice(0, 1) : node.children;
+      for (let i = children.length - 1; i >= 0; i--) todo.push({ node: children[i] });
     }
   }
   return out.join('');

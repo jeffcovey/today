@@ -48,12 +48,13 @@ export function runReader(fd, options, { workerPath = WORKER, hardMs = HARD_MS }
       late = true;
       child.kill('SIGKILL');
     }, hardMs);
-    child.stdout.on('data', chunk => out.push(chunk));
-    child.stderr.on('data', chunk => { errors = (errors + chunk).slice(0, 5000); });
     child.on('error', () => {
       clearTimeout(timer);
       resolve({ error: 'can\'t be read, as its reader didn\'t start' });
     });
+    // Without a start there may be none of these.
+    child.stdout?.on('data', chunk => out.push(chunk));
+    child.stderr?.on('data', chunk => { errors = (errors + chunk).slice(0, 5000); });
     child.on('close', () => {
       clearTimeout(timer);
       const result = {};

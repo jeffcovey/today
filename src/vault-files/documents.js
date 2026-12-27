@@ -72,7 +72,8 @@ function without(markup, name, instead = () => '') {
   return out + markup.slice(at);
 }
 
-const neat = text => trimLines(text.replace(/\r\n?/g, '\n')).replace(/\n{3,}/g, '\n\n').trim();
+// A tab at the very start may stand for an empty cell.
+const neat = text => trimLines(text.replace(/\r\n?/g, '\n')).replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').trimEnd();
 const attribute = (tag, name) => {
   const value = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
   return value ? unescapeXml(value[1] ?? value[2]) : null;
@@ -175,11 +176,22 @@ function numbersDate(days) {
 /** A number in a format that the package didn't take, as for £ or with dots in a date, once those are marked as plain letters. */
 function inOddFormat(XLSX, cell, date1904) {
   // What is in quotes or brackets, or marked already, is left as it is.
-  const format = cell.z.replace(/"[^"]*"|\[[^\]]*\]|\\[^]|[^\x20-\x7e]|(?<=[dmyh])\./gi, found => (found.length > 1 ? found : `\\${found}`));
+  const format = cell.z.replace(/"[^"]*"|\[[hms]+\]\.(?!0)|\[[^\]]*\]|\\[^]|[^\x20-\x7e]|(?<=[dmyh])\./gi, found => (/^[^]$|\]\.$/.test(found) ? `${found.slice(0, -1)}\\${found.at(-1)}` : found));
   try {
     return XLSX.SSF.format(format, cell.v, { date1904 });
   } catch {
     return XLSX.utils.format_cell(cell);
+  }
+}
+
+/** Whether a sheet may be empty only because the package gave up on it, which it says when told to. */
+function gaveUp(XLSX, source) {
+  try {
+    XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, cellText: false, WTF: true });
+    return false;
+  } catch (error) {
+    // It says so of formats and markup, too, which take no cells along.
+    return !/unrecognized|unsupported format|unterminated|right format/i.test(error.message ?? error);
   }
 }
 
@@ -225,16 +237,8 @@ export async function readSheets(source) {
     return [`--- Sheet: ${name}${hidden} ---`, lines.join('\n'), ...notes].filter(Boolean).join('\n');
   }).join('\n\n');
   const notes = ['Each sheet is given as CSV, with the values its cells show, not their formulas. Empty rows and first columns, charts and pictures are left out.'];
-  if (hasEmpty) {
-    // What it can't take comes out empty, unless it is told to say so. A format it can't is no matter.
-    let isDoubtful = Date.now() - startedAt > 30 * 1000;
-    try {
-      if (!isDoubtful) XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, cellText: false, WTF: true });
-    } catch (error) {
-      isDoubtful = !/unrecognized character|unsupported format|unterminated|right format/.test(error.message ?? error);
-    }
-    if (isDoubtful) notes.push('Something in the file was too much for the reader, so a sheet that is empty here may not be.');
-  }
+  if (hasEmpty && Date.now() - startedAt > 30 * 1000) notes.push('Reading it took too long to check whether a sheet that is empty here really is.');
+  else if (hasEmpty && gaveUp(XLSX, source)) notes.push('Something in the file was too much for the reader, so a sheet that is empty here may not be.');
   if (unknown > 0) notes.push(`${unknown} cell(s) hold a formula whose value isn't in the file, and are blank here.`);
   return { text, what: 'a spreadsheet', notes };
 }
@@ -272,7 +276,7 @@ const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 /** The text of a piece of OpenDocument, with its comments and footnotes marked as such. */
 function openDocumentText(markup) {
-  const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' '));
+  const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' ').trim());
   let marked = markup.replace(/<text:s(\s[^>]*)?\/>/g, ' ')
     // The last line of a table's cell ends with the cell.
     .replace(/<(?:\/text:[ph]|text:[ph](?:\s[^>]*)?\/)>\s*<\/table:table-cell>/g, '</table:table-cell>');
