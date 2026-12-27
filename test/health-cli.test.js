@@ -9,7 +9,8 @@ import { getSqlColumns } from '../src/plugin-schemas.js';
 // bin/health against a temporary .data/today.db, with no health plugin enabled.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// Not the built-in default, so this fails if the configured zone isn't read.
+// A zone where it is never the same day as in UTC, the zone the commands' own
+// process runs in, so a day not taken from the configured zone fails here.
 const TZ = new Date().getUTCHours() >= 10 ? 'Pacific/Kiritimati' : 'Pacific/Pago_Pago';
 const localDay = offset => {
   const d = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: TZ })}T12:00:00Z`);
@@ -46,7 +47,7 @@ afterAll(() => {
 function run(...args) {
   return spawnSync(process.execPath, [path.join(repoRoot, 'bin/health'), ...args], {
     cwd: root,
-    env: { ...process.env, TODAY_CONFIG: path.join(root, 'config.toml'), TZ, NO_COLOR: '1', NODE_OPTIONS: '' },
+    env: { ...process.env, TODAY_CONFIG: path.join(root, 'config.toml'), TZ: 'UTC', NO_COLOR: '1', NODE_OPTIONS: '' },
     encoding: 'utf8',
   });
 }
