@@ -232,7 +232,11 @@ async function readPages(file, opened) {
     try {
       part = await opened.readPage(number);
     } catch (error) {
-      if (error instanceof MissingPackageError && sent === 0) throw error;
+      if (error instanceof MissingPackageError && sent === 0) {
+        // No page is to blame, and the next would do no better.
+        await send({ reading: null });
+        throw error;
+      }
       part = { page: number, text: '', failed: true };
     }
     const bytes = Buffer.byteLength(part.text);

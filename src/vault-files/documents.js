@@ -188,6 +188,9 @@ function inOddFormat(XLSX, cell, date1904) {
   }
 }
 
+// Excel's own format for a date, by the package's name for it.
+const SHORT_DATE = 'm/d/yy';
+
 const GAVE_UP = 'Something in the file was too much for the reader, so a sheet that is empty here may not be.';
 
 /** Whether a sheet may be empty only because the package gave up on it, which it says when told to. */
@@ -211,6 +214,7 @@ export async function readSheets(source) {
   } catch (error) {
     return /password|encrypt/i.test(error.message) ? LOCKED : null;
   }
+  const date1904 = book.Workbook?.WBProps?.date1904;
   let unknown = 0;
   let hasEmpty = false;
   let hasLost = false;
@@ -226,9 +230,11 @@ export async function readSheets(source) {
       const isPlain = cell.t === 'n' && (cell.z === 'General' || (!cell.z && cell.w === undefined));
       let shown;
       if (isPlain) shown = String(Number.isSafeInteger(cell.v) ? cell.v : Number(cell.v.toPrecision(15)));
-      else if (cell.t === 'n' && cell.z === 'm/d/yy' && book.bookType === 'numbers') shown = numbersDate(cell.v);
-      else if (cell.t === 'n' && cell.z && cell.w === undefined) shown = inOddFormat(XLSX, cell, book.Workbook?.WBProps?.date1904);
+      else if (cell.t === 'n' && cell.z === SHORT_DATE && book.bookType === 'numbers') shown = numbersDate(cell.v);
+      else if (cell.t === 'n' && cell.z && cell.w === undefined) shown = inOddFormat(XLSX, cell, date1904);
       else shown = XLSX.utils.format_cell(cell);
+      // The package gives it without the century, which Excel shows.
+      if (cell.t === 'n' && cell.z === SHORT_DATE && shown === XLSX.SSF.format(SHORT_DATE, cell.v, { date1904 })) shown = XLSX.SSF.format(`${SHORT_DATE}yy`, cell.v, { date1904 });
       if (shown !== '') {
         const { r, c } = XLSX.utils.decode_cell(address);
         if (!rows.has(r)) rows.set(r, []);
@@ -253,6 +259,9 @@ export async function readSheets(source) {
   return { text, what: 'a spreadsheet', notes };
 }
 
+// Not something anyone wrote, though every page of notes has it.
+const SLIDE_NUMBER_RE = /<a:fld\s[^>]*type="slidenum"[^>]*>(?:(?!<a:fld\s)[^])*?<\/a:fld>/g;
+
 /** A .pptx: each slide's text in order, with its notes and diagrams. */
 export async function readSlides(source, name, paths) {
   const wanted = paths.filter(path => /^ppt\/(presentation\.xml|_rels\/presentation\.xml\.rels|(slides|notesSlides|diagrams|comments)\/(_rels\/)?[^/]+\.(xml|rels))$/.test(path));
@@ -267,12 +276,12 @@ export async function readSlides(source, name, paths) {
     .map(([tag]) => links.get(attribute(tag, 'r:id'))).filter(path => files.has(path));
   if (slides.length === 0) slides = wanted.filter(path => /^ppt\/slides\/[^/]+\.xml$/.test(path)).sort((a, b) => number(a) - number(b));
 
-  const said = path => neat(markupText(without(read(path), 'mc:Fallback'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
+  const said = (path, except = null) => neat(markupText(without(except ? read(path).replace(except, '') : read(path), 'mc:Fallback'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
   const text = slides.map((path, i) => {
     const others = [...targets(path).values()];
     const hidden = /<p:sld\s[^>]*show="0"/.test(read(path)) ? ' (hidden)' : '';
     const diagrams = others.filter(other => /^ppt\/diagrams\/data/.test(other)).map(said).filter(Boolean);
-    const notes = others.filter(other => other.startsWith('ppt/notesSlides/')).map(said).filter(Boolean).map(note => `[Speaker notes] ${note}`);
+    const notes = others.filter(other => other.startsWith('ppt/notesSlides/')).map(other => said(other, SLIDE_NUMBER_RE)).filter(Boolean).map(note => `[Speaker notes] ${note}`);
     const comments = others.filter(other => other.startsWith('ppt/comments/'))
       .map(other => neat(markupText(read(other), { line: /^(p:text|a:p)$/, only: /^(p:text|a:t)$/ }))).filter(Boolean).map(note => `[Comments] ${note}`);
     return [`--- Slide ${i + 1}${hidden} ---`, said(path), ...diagrams, ...notes, ...comments].filter(Boolean).join('\n');
@@ -283,10 +292,14 @@ export async function readSlides(source, name, paths) {
 const ODF_TEXT = { line: /^(text:(p|h|line-break)|table:table-row)$/, tab: /^(text:tab|table:table-cell)$/, skip: /^(office:automatic-styles|text:tracked-changes)$/ };
 const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
+const repeats = (tag, name) => Math.min(1000, Math.max(1, Math.floor(Number(attribute(tag, name)) || 1)));
+
 /** The text of a piece of OpenDocument, with its comments and footnotes marked as such. */
 function openDocumentText(markup) {
   const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' ').trim());
-  let marked = markup.replace(/<text:s(?:\s[^>]*)?\/>/g, tag => ' '.repeat(Math.min(1000, Math.max(1, Math.floor(Number(attribute(tag, 'text:c')) || 1)))));
+  let marked = markup.replace(/<text:s(?:\s[^>]*)?\/>/g, tag => ' '.repeat(repeats(tag, 'text:c')))
+    // Empty cells side by side are in there as one.
+    .replace(/<table:table-cell\s[^>]*\/>/g, tag => '<table:table-cell/>'.repeat(repeats(tag, 'table:number-columns-repeated')));
   marked = without(marked, 'office:annotation', comment => {
     const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
     const said = inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''));
@@ -309,7 +322,7 @@ export async function readOpenDocument(source, name) {
   if (!files?.has('content.xml')) return null;
   const read = each => files.get(each)?.toString('utf8') ?? '';
   if (/<manifest:encryption-data\b/.test(read('META-INF/manifest.xml'))) return LOCKED;
-  const edges = new Set([...read('styles.xml').matchAll(/<style:(header|footer)(-left|-first)?\b[^>]*>([^]*?)<\/style:\1\2>/g)].map(([, , , piece]) => openDocumentText(piece)).filter(Boolean));
+  const edges = new Set([...read('styles.xml').matchAll(/<style:(header|footer)(-left|-first)?(?:\s[^>]*)?(?<!\/)>([^]*?)<\/style:\1\2>/g)].map(([, , , piece]) => openDocumentText(piece)).filter(Boolean));
   const text = sectioned([['', openDocumentText(read('content.xml'))], ['Headers and footers', [...edges].join('\n')]]);
   return { text, what: 'an OpenDocument file', notes: [ONLY_TEXT] };
 }

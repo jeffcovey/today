@@ -85,7 +85,7 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   } catch {
     return refuse(`${rel} is behind a broken link`);
   }
-  if (real !== realVault && !isInside(real, realVault)) return refuse(`${rel} is outside the vault`);
+  if (real !== realVault && !isInside(real, realVault)) return { ...refuse(`${rel} is outside the vault`), leadsOn: missing.length === 0 };
   const abs = path.join(real, ...missing);
   const realRel = path.relative(realVault, abs);
 
@@ -104,7 +104,7 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   if (exists) {
     const stat = fs.statSync(abs);
     if (folder && !stat.isDirectory()) return refuse(`${rel} is not a folder`);
-    if (!folder && stat.isDirectory()) return { ...refuse(`${rel} is a folder`), isFolder: true };
+    if (!folder && stat.isDirectory()) return { ...refuse(`${rel} is a folder`), leadsOn: true };
     if (!folder && !stat.isFile()) return refuse(`${rel} is not a file`);
   } else if (fs.statSync(real).isDirectory() === false) {
     return refuse(`${path.dirname(rel)} is not a folder`);
@@ -171,7 +171,7 @@ function locateForRead(given, ctx, { folder = false } = {}) {
   const options = { vaultPath: vaultOf(ctx), projectRoot: ctx.projectRoot, anyType: true, folder };
   // As it is first, since a name can start or end with a space.
   const exact = resolveVaultFile(given, { ...options, exactName: true });
-  if (exact.isFolder || (exact.ok && exact.exists)) return exact;
+  if (exact.leadsOn || (exact.ok && exact.exists)) return exact;
   const file = resolveVaultFile(given, options);
   if (!file.ok || file.exists) return file;
   let found = '';
@@ -202,8 +202,8 @@ function locateInside(given, ctx) {
   for (let count = 1; count < parts.length; count++) {
     const file = locateForRead(parts.slice(0, count).join('/'), ctx);
     if (file.ok && file.exists) return { ...file, inner: parts.slice(count).filter(Boolean).join('/') };
-    // Nothing is below what isn't there.
-    if (!file.isFolder && count > lead) break;
+    // Nothing is below what isn't there. What is outside can link back in.
+    if (!file.leadsOn && count > lead) break;
   }
   return whole;
 }

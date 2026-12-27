@@ -873,7 +873,7 @@ describe('Office files and e-books', () => {
       'ppt/slides/slide1.xml': slide('Thanks &amp; goodbye'),
       'ppt/slides/slide2.xml': slide('Growing roses'),
       'ppt/slides/_rels/slide2.xml.rels': link('n', '../notesSlides/notesSlide1.xml'),
-      'ppt/notesSlides/notesSlide1.xml': slide('Speak slowly'),
+      'ppt/notesSlides/notesSlide1.xml': slide('Speak slowly</a:t></a:r></a:p><a:p><a:fld id="{1}" type="slidenum"><a:rPr/><a:t>1</a:t></a:fld></a:p><a:p><a:r><a:t>'),
     }));
     const result = await read({ path: 'talk.pptx' });
     expect(result.content[0].text).toMatch(/a presentation of 2 slide\(s\)/);
@@ -932,12 +932,19 @@ describe('Office files and e-books', () => {
     put('lease.odt', await archiveOf('zip', {
       mimetype: 'application/vnd.oasis.opendocument.text',
       'content.xml': `<office:body><text:p>Rent is ${comment(1, 'check')}900<office:annotation-end office:name="1"/> a month. Deposit ${comment(2, 'paid?')}500<office:annotation-end office:name="2"/> due.</text:p>`
-        + '<table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p text:style-name="P1"/></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></office:body>',
+        + '<table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p text:style-name="P1"/></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row>'
+        + '<table:table-row><table:table-cell><text:p>c</text:p></table:table-cell><table:table-cell table:number-columns-repeated="2"/><table:table-cell><text:p>d</text:p></table:table-cell></table:table-row></office:body>',
     }));
-    expect((await read({ path: 'lease.odt' })).content[1].text).toBe('Rent is  [Comment: check] 900 a month. Deposit  [Comment: paid?] 500 due.\na\t\tb');
+    expect((await read({ path: 'lease.odt' })).content[1].text).toBe('Rent is  [Comment: check] 900 a month. Deposit  [Comment: paid?] 500 due.\na\t\tb\nc\t\t\td');
     const slide = (words, notes) => `<draw:page><text:p>${words}</text:p><presentation:notes><draw:frame><text:p>${notes}</text:p></draw:frame></presentation:notes></draw:page>`;
     put('talk.odp', await archiveOf('zip', { mimetype: 'application/vnd.oasis.opendocument.presentation', 'content.xml': `<office:body>${slide('One', '')}${slide('Two', 'slowly')}</office:body>` }));
     expect((await read({ path: 'talk.odp' })).content[1].text).toBe('One\nTwo\n[Speaker notes] slowly');
+  });
+
+  test.each(['xlsx', 'xlsb', 'biff8'])('a date in Excel\'s own format keeps its century, in a book of type %s', async bookType => {
+    const cells = Object.fromEntries([9502, 46027].map((v, i) => [`A${i + 1}`, { t: 'n', v, z: 'm/d/yy' }]));
+    put('dates', XLSX.write({ SheetNames: ['S'], Sheets: { S: { ...cells, '!ref': 'A1:A2' } } }, { type: 'buffer', bookType }));
+    expect((await read({ path: 'dates' })).content[1].text).toBe('--- Sheet: S ---\n1/5/1926\n1/5/2026');
   });
 
   test('an OpenDocument spreadsheet is one under any name', async () => {
@@ -1008,6 +1015,11 @@ describe('archives', () => {
     expect(await paths({ folder: 'outer.tar.gz/mail/inner.zip' })).toEqual(['outer.tar.gz/mail/inner.zip/a', 'outer.tar.gz/mail/inner.zip/bill.pdf']);
     expect((await read({ path: 'outer.tar.gz/mail/inner.zip/bill.pdf' })).content[0].text).toMatch(/^outer\.tar\.gz\/mail\/inner\.zip\/bill\.pdf, a PDF: pages 1 to 1 of 1/);
     expect(textOf(await read({ path: 'outer.tar.gz/mail/inner.zip/a/letter.docx' }))).toMatch(/a Word document[^]*Dear Sam/);
+    // By way of a folder outside that links back in.
+    fs.mkdirSync(path.join(root, 'beside'));
+    fs.symlinkSync(path.join(root, 'beside'), path.join(vault, 'out'));
+    fs.symlinkSync(vault, path.join(root, 'beside/back'));
+    expect(textOf(await read({ path: 'out/back/outer.tar.gz/mail/inner.zip/a/letter.docx' }))).toMatch(/Dear Sam/);
     // As other tools show it, from the project's folder.
     expect(textOf(await read({ path: 'vault/outer.tar.gz/mail/inner.zip/a/letter.docx' }))).toMatch(/Dear Sam/);
   });
