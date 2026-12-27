@@ -11,7 +11,9 @@ import { getSqlColumns, getTableName } from '../src/plugin-schemas.js';
 // misreads when commander hands it the option's default as the base.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TZ = 'America/New_York';
+// A zone where it is never the same day as in UTC at the time of the run, so a
+// command that counts days from the UTC date fails here at any hour.
+const TZ = new Date().getUTCHours() >= 10 ? 'Pacific/Kiritimati' : 'Pacific/Pago_Pago';
 const localDay = offset => {
   const d = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: TZ })}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + offset);
@@ -33,7 +35,7 @@ beforeAll(() => {
     `INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`
   ).run(...Object.values(row));
 
-  for (const n of [0, 5, 12, 20]) {
+  for (const n of [0, 1, 7, 8, 14, 15]) {
     insert('tasks', { id: `t${n}`, source: 'test/default', title: `Made ${n} days ago`, status: 'open', metadata: JSON.stringify({ created_date: localDay(-n) }) });
   }
   for (const n of range(50)) {
@@ -55,7 +57,7 @@ afterAll(() => {
 function run(command, ...args) {
   return spawnSync(process.execPath, [path.join(repoRoot, 'bin', command), ...args], {
     cwd: root,
-    env: { ...process.env, CONFIG_PATH: path.join(root, 'config.toml'), TZ, NO_COLOR: '1', NODE_OPTIONS: '', DOTENV_PUBLIC_KEY: 'none' },
+    env: { ...process.env, TODAY_CONFIG: path.join(root, 'config.toml'), TZ, NO_COLOR: '1', NODE_OPTIONS: '', DOTENV_PUBLIC_KEY: 'none' },
     encoding: 'utf8',
   });
 }
@@ -70,10 +72,10 @@ const count = (text, pattern) => (text.match(pattern) || []).length;
 
 test('bin/tasks recent --days', () => {
   const made = text => [...text.matchAll(/Made (\d+) days ago/g)].map(m => Number(m[1]));
-  expect(made(output('tasks', 'recent', '--days', '7'))).toEqual([0, 5]);
-  expect(made(output('tasks', 'recent', '--days', '14'))).toEqual([0, 5, 12]);
+  expect(made(output('tasks', 'recent', '--days', '7'))).toEqual([0, 1, 7]);
+  expect(made(output('tasks', 'recent', '--days', '14'))).toEqual([0, 1, 7, 8, 14]);
   expect(made(output('tasks', 'recent', '-d', '0'))).toEqual([0]);
-  expect(made(output('tasks', 'recent'))).toEqual([0, 5]);
+  expect(made(output('tasks', 'recent'))).toEqual([0, 1, 7]);
 });
 
 test('bin/tasks list and search --limit', () => {
