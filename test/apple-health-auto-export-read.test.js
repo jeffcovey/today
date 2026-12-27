@@ -201,4 +201,38 @@ describe('apple-health-auto-export read', () => {
     expect(output.entries).toEqual([]);
     expect(output.metadata.warnings).toEqual(['The exports have no readings from the last 30 days']);
   });
+
+  /** A .json export with these readings of one metric, by days from today. */
+  function writeReadings(name, metric, readings) {
+    fs.writeFileSync(path.join(logs, name), JSON.stringify({
+      data: { metrics: [{ name: metric, units: 'count/min', data: Object.entries(readings).map(([offset, r]) => ({ date: `${day(Number(offset))} 00:00:00 -0500`, source: 'Watch', ...r })) }] },
+    }));
+  }
+
+  test('a reading with Avg, Min and Max keeps all three', () => {
+    writeReadings(jsonName(-2, -1), 'heart_rate', { '-2': { Avg: 71.5, Min: 50, Max: 133 }, '-1': { Avg: 70 } });
+
+    const [yesterday, before] = read().entries;
+    expect(before).toMatchObject({ metric_name: 'heart_rate', value: 71.5, units: 'count/min' });
+    expect(JSON.parse(before.metadata)).toEqual({ source_app: 'Watch', min: 50, max: 133 });
+    expect(yesterday.value).toBe(70);
+    expect(JSON.parse(yesterday.metadata)).toEqual({ source_app: 'Watch' });
+  });
+
+  test('a reading with no value is named and left out, and a real 0 is kept', () => {
+    writeReadings(jsonName(-5, -3), 'blood_pressure', { '-3': { qty: 5 } });
+    writeReadings(jsonName(-3, -1), 'blood_pressure', { '-3': { systolic: 1 }, '-2': { systolic: 1, diastolic: 1 }, '-1': { qty: 0 } });
+
+    const output = read();
+    expect(output.entries.map(e => [e.date, e.value])).toEqual([[day(-1), 0], [day(-3), 5]]);
+    expect(output.metadata.warnings).toEqual(['blood_pressure has no value that can be read on 1 day, so nothing was loaded for it']);
+  });
+
+  test('sleep uses the total, and a night without one is left out', () => {
+    writeReadings(jsonName(-3, -1), 'sleep_analysis', { '-3': { totalSleep: 7.5, rem: 1.5 }, '-2': { totalSleep: 0 }, '-1': { inBed: 8 } });
+
+    const output = read();
+    expect(output.entries.map(e => [e.date, e.value])).toEqual([[day(-2), 0], [day(-3), 7.5]]);
+    expect(output.metadata.warnings).toHaveLength(1);
+  });
 });

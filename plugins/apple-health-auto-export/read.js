@@ -112,9 +112,18 @@ function generateId(metricName, date) {
 }
 
 /**
- * Process a single metric and return entries
+ * The first of these that is a number, or null. The app leaves out what it
+ * doesn't have, which must not turn into a reading of 0.
  */
-function processMetric(metric, cutoffDate) {
+function firstNumber(...candidates) {
+  return candidates.map(parseFloat).find(Number.isFinite) ?? null;
+}
+
+/**
+ * Process a single metric and return entries. The IDs of readings with no value
+ * go into noValue.
+ */
+function processMetric(metric, cutoffDate, noValue) {
   const entries = [];
   const { name: metricName, units, data } = metric;
 
@@ -133,18 +142,22 @@ function processMetric(metric, cutoffDate) {
       continue;
     }
 
-    // For most metrics, qty is the value
-    let value = reading.qty;
+    // For most metrics, qty is the value. Heart rate has the day's Avg, Min and
+    // Max instead.
+    let value = firstNumber(reading.qty, reading.Avg);
 
     // Build metadata object
     const metadata = {};
     if (reading.source) {
       metadata.source_app = reading.source;
     }
+    const min = firstNumber(reading.Min);
+    const max = firstNumber(reading.Max);
+    if (min !== null && max !== null) Object.assign(metadata, { min, max });
 
     // Special handling for sleep_analysis - has additional fields
     if (metricName === 'sleep_analysis') {
-      value = reading.totalSleep || reading.qty || 0;
+      value = firstNumber(reading.totalSleep, reading.qty);
       if (reading.rem !== undefined) metadata.rem = reading.rem;
       if (reading.deep !== undefined) metadata.deep = reading.deep;
       if (reading.core !== undefined) metadata.core = reading.core;
@@ -154,11 +167,17 @@ function processMetric(metric, cutoffDate) {
       if (reading.sleepEnd) metadata.sleepEnd = reading.sleepEnd;
     }
 
+    const id = generateId(metricName, date);
+    if (value === null) {
+      noValue.add(id);
+      continue;
+    }
+
     entries.push({
-      id: generateId(metricName, date),
+      id,
       date,
       metric_name: metricName,
-      value: typeof value === 'number' ? value : parseFloat(value) || 0,
+      value,
       units: units || null,
       metadata: Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : null
     });
@@ -184,6 +203,7 @@ function main() {
   // Newest first, and the first reading for a day stays: the last day in an
   // export is only part of a day.
   const byId = new Map();
+  const noValue = new Set();
   const loaded = [];
   let unreadable = false;
   for (const file of recent) {
@@ -193,7 +213,7 @@ function main() {
         warnings.push(`${file.name} was not loaded: it has no health metrics`);
         continue;
       }
-      const entries = metrics.flatMap(metric => processMetric(metric, cutoffDate));
+      const entries = metrics.flatMap(metric => processMetric(metric, cutoffDate, noValue));
       for (const [id, entry] of new Map(entries.map(entry => [entry.id, entry]))) {
         if (!byId.has(id)) byId.set(id, entry);
       }
@@ -225,6 +245,12 @@ function main() {
 
   const metricCounts = {};
   for (const { metric_name: name } of allEntries) metricCounts[name] = (metricCounts[name] || 0) + 1;
+
+  const noValueNames = [...noValue].filter(id => !byId.has(id)).map(id => id.slice(0, id.lastIndexOf(':')));
+  for (const name of new Set(noValueNames)) {
+    const days = noValueNames.filter(other => other === name).length;
+    warnings.push(`${name} has no value that can be read on ${days} ${days === 1 ? 'day' : 'days'}, so nothing was loaded for ${days === 1 ? 'it' : 'them'}`);
+  }
 
   // .zip files stay: they also have workout routes, which aren't loaded.
   const deletedFiles = [];

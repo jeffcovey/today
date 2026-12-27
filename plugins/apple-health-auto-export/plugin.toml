@@ -48,7 +48,7 @@ Health data is synced to the health_metrics table. Query with SQL or use bin/hea
 
 Common metric names in the database:
 - Activity: step_count, distance_walking_running, active_energy, flights_climbed
-- Heart: heart_rate, heart_rate_variability_sdnn, resting_heart_rate
+- Heart: heart_rate (the day's average; metadata has min and max), heart_rate_variability_sdnn, resting_heart_rate
 - Body: weight_body_mass, body_mass_index
 - Sleep: sleep_analysis (metadata has stages: rem, deep, core, awake)
 - Vitals: respiratory_rate, blood_oxygen_saturation

@@ -813,7 +813,7 @@ SQL: SELECT metric_name, value, units, date FROM health_metrics WHERE date = DAT
 
 Common metric names:
 - Activity: step_count, distance_walking_running, active_energy, flights_climbed
-- Heart: heart_rate, heart_rate_variability_sdnn, resting_heart_rate
+- Heart: heart_rate (the day's average; metadata has min and max), heart_rate_variability_sdnn, resting_heart_rate
 - Body: weight_body_mass, body_mass_index, body_fat_percentage
 - Sleep: sleep_analysis (metadata has stages: asleep, inBed, awake, REM, deep, core)
 - Vitals: respiratory_rate, blood_oxygen_saturation, body_temperature
@@ -859,7 +859,7 @@ Common metric names:
         sqlType: 'TEXT',
         jsType: 'string',
         required: false,
-        description: 'JSON blob for source-specific data (source_app, timezone, sleep_stages, etc.)'
+        description: 'JSON blob for source-specific data (source_app, timezone, sleep_stages, etc.). min and max: the lowest and highest measurement behind a value that is an average'
       },
       created_at: {
         sqlType: 'DATETIME DEFAULT CURRENT_TIMESTAMP',
