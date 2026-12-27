@@ -184,8 +184,8 @@ async function readZip(file) {
   const paths = archive.entries.filter(entry => !entry.isFolder).map(entry => entry.given);
   const kind = zippedKind(paths, names[0]);
   if (paths.includes('encrypted-package') || (kind && archive.entries.some(entry => entry.encrypted))) return { error: 'needs a password, so it can\'t be opened here' };
-  if (kind === 'sheet') {
-    // What reads these unpacks them by itself, and looks at neither.
+  if (kind === 'sheet' || kind === 'open') {
+    // What reads spreadsheets unpacks them by itself, and looks at neither. Any OpenDocument file may be one.
     if (archive.entries.reduce((sum, entry) => sum + (entry.size ?? 0), 0) > MAX_UNPACKED) return { error: tooLargeText };
     await checkArchive(source, names[0]);
   }
@@ -197,13 +197,13 @@ async function readZip(file) {
     open: () => readOpenDocument(source, names[0]),
   }[kind];
   const document = await read?.();
-  if (!document) return describeArchive(file, archive);
+  if (!document) return describeArchive(file, archive, kind ? ['It looks like a document, but couldn\'t be read as one.'] : []);
   const media = paths.filter(path => /(^|\/)(media|embeddings|pictures|images?)\/[^/]+$/i.test(path));
   return say(file, { ...document, inside: media });
 }
 
 /** An archive read as a file: what is in it, a line for each. */
-function describeArchive(file, archive) {
+function describeArchive(file, archive, notes = []) {
   if (archive.damaged) setDamaged();
   const { name } = file;
   // Once each, as a tar can hold one again after it changed.
@@ -211,7 +211,7 @@ function describeArchive(file, archive) {
   const visible = files.filter(({ path }) => !isHidden(path));
   if (visible.length === 0) return { error: `is an archive (${archive.type}) with ${files.length === 0 ? 'nothing' : 'only hidden files'} in it` };
   const text = visible.map(({ path, size }) => `${path}${size === null ? '' : `  (${sizeText(size)})`}`).join('\n');
-  const notes = [`These are the names of the ${visible.length} file(s) in it. Read one with its path after this one's, as in "${name}/${visible[0].path}".`];
+  notes = [...notes, `These are the names of the ${visible.length} file(s) in it. Read one with its path after this one's, as in "${name}/${visible[0].path}".`];
   if (visible.length < files.length) notes.push(`Not listed: ${files.length - visible.length} hidden.`);
   return say(file, { text, what: `an archive (${archive.type})`, notes });
 }

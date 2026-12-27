@@ -7,6 +7,7 @@ const BLOCKS = new Set(('address article aside blockquote caption center dd deta
 const CELLS = new Set(['td', 'th']);
 // The head holds a title that the page has again, and none of the others show anything. The last three are a drawing's.
 const UNSEEN = new Set(['head', 'script', 'style', 'template', 'iframe', 'title', 'desc', 'metadata']);
+const BROWSER_EXTENSIONS = new Set(['', 'http://www.w3.org/1999/xhtml', 'http://www.w3.org/1998/Math/MathML']);
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
 
 /** @returns {Promise<string>} One line for each block and row, with a tab between cells. */
@@ -80,7 +81,7 @@ export async function pageText(markup) {
   // Some drawings ask for a program's own extension. A browser has only those for pages and formulas.
   const isShown = child => {
     const needs = child.attribs?.requiredExtensions ?? child.attribs?.requiredextensions ?? '';
-    return child.type === 'tag' && /^\s*(http:\/\/www\.w3\.org\/\S*\s*)*$/.test(needs) && hasText(child);
+    return child.type === 'tag' && needs.split(/\s+/).every(need => BROWSER_EXTENSIONS.has(need)) && hasText(child);
   };
 
   // By hand rather than by recursion, as old pages can be thousands of elements deep.

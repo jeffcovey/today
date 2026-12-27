@@ -286,7 +286,7 @@ const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 /** The text of a piece of OpenDocument, with its comments and footnotes marked as such. */
 function openDocumentText(markup) {
   const inside = piece => escapeXml(neat(markupText(piece, ODF_TEXT)).replace(/\s+/g, ' ').trim());
-  let marked = markup.replace(/<text:s(\s[^>]*)?\/>/g, ' ');
+  let marked = markup.replace(/<text:s(?:\s[^>]*)?\/>/g, tag => ' '.repeat(Math.min(1000, Number(attribute(tag, 'text:c')) || 1)));
   marked = without(marked, 'office:annotation', comment => {
     const who = /<dc:creator>([^<]*)</.exec(comment)?.[1];
     const said = inside(comment.replace(/<(dc:creator|dc:date|dc:initials|meta:[\w-]+)\b[^>]*>[^<]*<\/\1>/g, ''));
@@ -302,8 +302,10 @@ function openDocumentText(markup) {
 
 /** An OpenDocument text or presentation. */
 export async function readOpenDocument(source, name) {
-  const files = await unpackSome(source, name, ['content.xml', 'styles.xml', 'META-INF/manifest.xml']);
+  const files = await unpackSome(source, name, ['mimetype', 'content.xml', 'styles.xml', 'META-INF/manifest.xml']);
   if (!files?.has('content.xml')) return null;
+  // Whatever its name says.
+  if (files.get('mimetype')?.includes('spreadsheet')) return readSheets(source);
   const read = each => files.get(each)?.toString('utf8') ?? '';
   if (/<manifest:encryption-data\b/.test(read('META-INF/manifest.xml'))) return LOCKED;
   const edges = new Set([...read('styles.xml').matchAll(/<style:(header|footer)(-left|-first)?\b[^>]*>([^]*?)<\/style:\1\2>/g)].map(([, , , piece]) => openDocumentText(piece)).filter(Boolean));

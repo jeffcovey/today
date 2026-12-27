@@ -900,9 +900,9 @@ describe('Office files and e-books', () => {
   test('OpenDocument files and e-books', async () => {
     put('note.odt', await archiveOf('zip', {
       mimetype: 'application/vnd.oasis.opendocument.text',
-      'content.xml': '<office:body><text:h>Title</text:h><text:p>One<text:tab/>two</text:p></office:body>',
+      'content.xml': '<office:body><text:h>Title</text:h><text:p>One<text:tab/>two<text:s text:c="3"/>three</text:p></office:body>',
     }));
-    expect((await read({ path: 'note.odt' })).content[1].text).toBe('Title\nOne\ttwo');
+    expect((await read({ path: 'note.odt' })).content[1].text).toBe('Title\nOne\ttwo   three');
     put('book.epub', await archiveOf('zip', {
       mimetype: 'application/epub+zip',
       'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book/content.opf"/></rootfiles></container>',
@@ -937,6 +937,12 @@ describe('Office files and e-books', () => {
     const slide = (words, notes) => `<draw:page><text:p>${words}</text:p><presentation:notes><draw:frame><text:p>${notes}</text:p></draw:frame></presentation:notes></draw:page>`;
     put('talk.odp', await archiveOf('zip', { mimetype: 'application/vnd.oasis.opendocument.presentation', 'content.xml': `<office:body>${slide('One', '')}${slide('Two', 'slowly')}</office:body>` }));
     expect((await read({ path: 'talk.odp' })).content[1].text).toBe('One\nTwo\n[Speaker notes] slowly');
+  });
+
+  test('an OpenDocument spreadsheet is one under any name', async () => {
+    const sheet = XLSX.write({ SheetNames: ['S'], Sheets: { S: XLSX.utils.aoa_to_sheet([['a', null, null, 'b']]) } }, { type: 'buffer', bookType: 'ods' });
+    put('sheet', sheet);
+    expect((await read({ path: 'sheet' })).content[1].text).toBe('--- Sheet: S ---\na,,,b');
   });
 
   test('a locked one is called that, not given as gibberish', async () => {
