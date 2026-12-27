@@ -39,7 +39,7 @@ import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 import { convertEmojisToIcons } from './emoji-mappings.js';
 import { getMarkdownFileCache } from './markdown-file-cache.js';
 import { getAbsoluteVaultPath, getAppDirectory, getConfig, getFocusPresets, getPublicBaseUrl, getVaultPath } from './config.js';
-import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-utils.js';
+import { formatDate, formatDisplayDate, getDayName, getTodayDate, parseLocalDate } from './date-utils.js';
 import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
 import { EDITABLE_TASK_LINE, TASK_STATUSES, checkboxForStatus, closingDateToken, requestedTaskStatus, taskStatusOfLine } from './task-status.js';
 import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
@@ -3574,7 +3574,7 @@ class DataviewAPI {
 
   // Parse date string and return a date with duration methods
   date(dateStr) {
-    const d = dateStr === 'today' ? new Date() : new Date(dateStr);
+    const d = dateStr === 'today' ? new Date() : parseLocalDate(dateStr);
 
     // Add duration methods like Luxon DateTime
     d.minus = function(duration) {
@@ -4587,7 +4587,7 @@ async function executeTasksQuery(query, queryContext = {}) {
     const metadata = row.metadata ? JSON.parse(row.metadata) : {};
     const scheduledDate = metadata.scheduled_date ? new Date(metadata.scheduled_date + 'T00:00:00') : null;
     const dueDate = row.due_date ? new Date(row.due_date + 'T00:00:00') : null;
-    const doneDate = row.completed_at ? new Date(row.completed_at) : null;
+    const doneDate = row.completed_at ? parseLocalDate(row.completed_at) : null;
     const createdDate = metadata.created_date ? new Date(metadata.created_date + 'T00:00:00') : null;
 
     // Get vault-relative file path from metadata
@@ -8843,7 +8843,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
       createdAt: task.created_at ? new Date(task.created_at).toLocaleString() : 'N/A',
       updatedAt: task.updated_at ? new Date(task.updated_at).toLocaleString() : 'N/A',
       completedAtSection: task.completed_at
-        ? `<div class="mb-2"><strong>Completed:</strong> ${new Date(task.completed_at).toLocaleString()}</div>`
+        ? `<div class="mb-2"><strong>Completed:</strong> ${parseLocalDate(task.completed_at).toLocaleString()}</div>`
         : '',
       taskTitleJson: JSON.stringify(task.title),
       editFormScript,
