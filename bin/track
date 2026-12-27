@@ -26,6 +26,7 @@ import {
 } from '../src/duration-utils.js';
 import {
   colors,
+  parseDays,
   showSourceError,
   showSourceFilterError
 } from '../src/cli-utils.js';
@@ -1655,7 +1656,7 @@ program
   .command('audit')
   .description('Check for problematic time entries')
   .option('--all', 'Check all entries (not just recent)')
-  .option('--days <days>', 'Check last N days (default: 30)', parseInt)
+  .option('--days <days>', 'Check last N days (default: 30)', parseDays)
   .option('--daily', 'Perform daily sanity check (last 7 days, major issues only)')
   .option('--force', 'Force daily check even if already done today (requires --daily)')
   .option('--verbose', 'Show output even when no problems found (with --daily)')
@@ -1666,7 +1667,7 @@ program
 program
   .command('fix')
   .description('Suggest and apply fixes for problematic time entries')
-  .option('--days <days>', 'Check last N days (default: 30)', parseInt)
+  .option('--days <days>', 'Check last N days (default: 30)', parseDays)
   .option('--dry-run', 'Show what would be fixed without making changes')
   .action(async (options) => {
     await cmdFix(options);

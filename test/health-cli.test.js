@@ -96,7 +96,7 @@ describe('bin/health', () => {
     for (const bad of ['week', '0', '7d', '1.5', '100000']) {
       const result = run('summary', '--days', bad);
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain('It must be a whole number from 1 to 99999.');
+      expect(result.stderr).toContain('It must be a whole number, from 1 to 99999.');
     }
   });
 });

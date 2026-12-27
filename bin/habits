@@ -4,7 +4,7 @@ import { getDatabase } from '../src/database-service.js';
 import { ensureSyncForType, getSyncStatusMessage } from '../src/plugin-loader.js';
 import { getTodayDate } from '../src/date-utils.js';
 import { program } from 'commander';
-import { colors } from '../src/cli-utils.js';
+import { colors, parseDays } from '../src/cli-utils.js';
 import { limitMeaning } from '../src/mcp-tools/day-reads.js';
 import { execSync } from 'child_process';
 
@@ -295,7 +295,7 @@ program
 program
   .command('history <habit>')
   .description('Show history for a specific habit')
-  .option('-d, --days <days>', 'Number of days to show', parseInt, 14)
+  .option('-d, --days <days>', 'Number of days to show', parseDays, 14)
   .option('--source <source>', 'Filter by plugin source')
   .action(async (habitName, options) => {
     const db = getDatabase();

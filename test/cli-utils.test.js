@@ -8,6 +8,9 @@ import {
   printHeader,
   showSourceError,
   showSourceFilterError,
+  wholeNumber,
+  parseDays,
+  parseLimit,
 } from '../src/cli-utils.js';
 
 describe('cli-utils', () => {
@@ -185,6 +188,26 @@ describe('cli-utils', () => {
       showSourceFilterError('src', 'tasks', [], { configCommand: 'custom-setup' });
       const allOutput = consoleLogSpy.mock.calls.map(c => c[0]).join('\n');
       expect(allOutput).toContain('custom-setup');
+    });
+  });
+
+  describe('option parsers', () => {
+    test('read a decimal number, whatever commander passes with it', () => {
+      // Commander calls parser(value, default).
+      expect(parseDays('7', 7)).toBe(7);
+      expect(parseDays('14', 7)).toBe(14);
+      expect(parseDays('030', 14)).toBe(30);
+      expect(parseLimit('50', 20)).toBe(50);
+      expect(parseLimit('1000000')).toBe(1000000);
+    });
+
+    test('refuse what is not a whole number in range', () => {
+      for (const bad of ['', 'x', '7d', '1.5', '-1', '1e3', '0', '100000']) {
+        expect(() => parseDays(bad)).toThrow('It must be a whole number, from 1 to 99999.');
+      }
+      expect(() => parseLimit('0')).toThrow('It must be a whole number, 1 or more.');
+      expect(() => parseLimit('99999999999999999999')).toThrow('whole number');
+      expect(wholeNumber({ min: 0 })('0')).toBe(0);
     });
   });
 });
