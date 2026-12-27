@@ -228,7 +228,7 @@ describe('bin/calendar sync-time-tracking', () => {
     setup({ entries: [], events: [['a', 5, 4, '⏱️ Sample']] });
     const result = sync();
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('no finished entries for these days');
+    expect(result.stderr).toContain('The time log has no entries at all');
     expect(fs.existsSync(file('writes'))).toBe(false);
   });
 
@@ -277,12 +277,20 @@ describe('bin/calendar sync-time-tracking', () => {
     });
 
     test('nothing is changed when its folder is missing', () => {
-      setup({ entries: [[480, 479, 'Weeks ago']], events: [['a', 5, 4, '⏱️ Sample']] });
+      setup({ entries: [[5, 4, 'Sample']], events: [['a', 5, 4, '⏱️ Sample'], ['b', 3, 2, '⏱️ Not stored here']] });
       useReader();
       const result = sync();
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain('no finished entries for these days');
+      expect(result.stderr).toContain('Could not read the time log (markdown-time-tracking/local)');
       expect(fs.existsSync(file('writes'))).toBe(false);
+    });
+
+    test('an entry deleted from it loses its event, though no other is in the range', () => {
+      setup({ entries: [], events: [['a', 5, 4, '⏱️ Started by mistake']] });
+      useReader();
+      writeLog(line(480, 479, 'Weeks ago'));
+      expect(sync().status).toBe(0);
+      expect(calendar()).toEqual([]);
     });
 
     test('a skipped entry is named by its file and line', () => {

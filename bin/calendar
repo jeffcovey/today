@@ -7,8 +7,10 @@ autoDotenvx();
 
 import { execSync } from 'child_process';
 import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { getDatabase } from '../src/database-service.js';
-import { discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getStaleSourcesForType, getSyncStatusMessage } from '../src/plugin-loader.js';
+import { applyPluginSettingsDefaults, discoverPlugins, getPluginSources, getPluginAccess, injectDecryptedSettings, ensureSyncForType, getStaleSourcesForType, getSyncStatusMessage } from '../src/plugin-loader.js';
 import { addDaysToDate, getConfiguredTimezone, formatDate, formatTime, getStartOfDay, getEndOfDay, getTodayDate, parseLocalDate, wallTimeInZone } from '../src/date-utils.js';
 import { planTimeTrackingSync, timeTrackingTitle } from '../src/time-tracking-calendar.js';
 import { isOverBefore } from '../src/calendar-dates.js';
@@ -28,6 +30,8 @@ function getLocalDateKey(startTime, timezone) {
   return format(tzDate, 'yyyy-MM-dd');
 }
 import { program } from 'commander';
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Get configured timezone
 const TIMEZONE = getConfiguredTimezone();
@@ -658,7 +662,12 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
   const syncBegan = Math.floor(Date.now() / 1000) * 1000;
   await ensureSyncForType(db, 'time-logs');
   const unread = getStaleSourcesForType(db, 'time-logs', { staleMinutes: 0 })
-    .filter(({ lastSync }) => !(lastSync?.getTime() >= syncBegan));
+    .filter(({ plugin, config, lastSync }) => {
+      // A reader answers "no changes" when its folder is missing
+      const { directory } = applyPluginSettingsDefaults(plugin, config);
+      const isMissing = directory && !fs.existsSync(path.join(PROJECT_ROOT, directory));
+      return isMissing || !(lastSync?.getTime() >= syncBegan);
+    });
   if (unread.length > 0) {
     const names = unread.map(({ plugin, sourceName }) => `${plugin.name}/${sourceName}`).join(', ');
     console.error(`❌ Could not read the time log (${names}). Nothing was changed. Run this again.`);
@@ -688,7 +697,7 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
     events.push(...(data.entries || []));
   }
 
-  const { matchable, toAdd, toRemove, kept, invalid } = planTimeTrackingSync({ entries, events, from, now, timezone: TIMEZONE });
+  const { toAdd, toRemove, kept, invalid } = planTimeTrackingSync({ entries, events, from, now, timezone: TIMEZONE });
   for (const entry of invalid) {
     // An entry's ID ends in its file and line, counted from 0
     const [, file, line] = /([^/]+\.md):(\d+)$/.exec(entry.id) || [];
@@ -700,9 +709,9 @@ async function cmdSyncTimeTracking(sourceArg, daysBack = 2) {
   }
   console.log(`   ${toAdd.length} entries to add, ${toRemove.length} events to remove`);
 
-  if (matchable === 0 && toRemove.length > 0) {
-    // More likely a time log that has moved or is behind than days with none
-    console.error('❌ The time log has no finished entries for these days, but the calendar does. Nothing was changed.');
+  if (entries.length === 0 && toRemove.length > 0) {
+    // More likely a time log that has moved than one with nothing in it
+    console.error('❌ The time log has no entries at all, but the calendar does. Nothing was changed.');
     process.exit(1);
   }
 
