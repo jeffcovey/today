@@ -12,8 +12,9 @@ import {
 
 // Commander calls an option's parser with the previous value, or the default, as
 // its second argument, which a bare parseInt would take as the number's base.
+// Five digits is 273 years, and keeps the first day inside SQLite's dates.
 function parseDays(value) {
-  if (!/^[1-9]\d*$/.test(value)) throw new InvalidArgumentError('It must be a whole number, 1 or more.');
+  if (!/^[1-9]\d{0,4}$/.test(value)) throw new InvalidArgumentError('It must be a whole number from 1 to 99999.');
   return Number(value);
 }
 

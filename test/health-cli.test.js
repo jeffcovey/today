@@ -33,6 +33,7 @@ beforeAll(() => {
   add('resting_heart_rate', 0, 58, 'count/min');
   add('heart_rate_variability', 0, 41, 'ms');
   add('heart_rate_variability_sdnn', -1, 44, 'ms');
+  for (let i = 0; i < 16; i++) add('flights_climbed', -i, 100 + i, 'count');
   add('made_up_metric', 0, 3, 'widgets', { min: 1, max: 5 });
   db.close();
 });
@@ -87,15 +88,15 @@ describe('bin/health', () => {
   test('--days is read as a decimal number', () => {
     expect(health('summary', '--days', '7')).toMatch(/7-Day Health Summary[\s\S]*Heart Rate:\s+avg: 74 bpm/);
     expect(health('summary', '--days', '10')).toMatch(/10-Day Health Summary[\s\S]*Heart Rate:\s+avg: 79 bpm/);
-    expect(health('metric', 'heart_rate', '--days', '1').match(/ bpm \(/g)).toHaveLength(1);
-    expect(health('metric', 'heart_rate', '--days', '2')).not.toContain('90 bpm');
+    expect(health('metric', 'flights_climbed', '--days', '10').match(/^ +\d{4}-\d\d-\d\d /gm)).toHaveLength(10);
+    expect(health('summary', '--days', '99999')).toContain('Heart Rate:');
   });
 
   test('--days refuses anything but a whole number of days', () => {
-    for (const bad of ['week', '0', '7d', '1.5']) {
+    for (const bad of ['week', '0', '7d', '1.5', '100000']) {
       const result = run('summary', '--days', bad);
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain('It must be a whole number, 1 or more.');
+      expect(result.stderr).toContain('It must be a whole number from 1 to 99999.');
     }
   });
 });
