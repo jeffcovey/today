@@ -3,7 +3,7 @@
 import path from 'path';
 import { createRequire } from 'module';
 import { loadPackage } from './packages.js';
-import { encode, MAX_EDGE } from './pictures.js';
+import { canvasPackage, encode, MAX_EDGE } from './pictures.js';
 import { cutToBytes, READ_MAX_BYTES, trimLines } from './text.js';
 
 // A page with less text than this may be a scan with only a stamp or a page
@@ -101,6 +101,8 @@ export async function openPdf(source, { fromPage, fromCharacter, asImages, maxIm
       if (skip + part.text.length < text.length) part.cut = part.text.length;
       if (asImages || letters < ALMOST_NO_TEXT || (letters < LITTLE_TEXT && await hasPicture(page))) {
         part.image = await renderPage(page).catch(() => null);
+        // Without that package no picture can be made, whatever the PDF is like.
+        if (!part.image && !text) await canvasPackage();
         part.failed = !part.image;
       }
       if (!annotations) part.failed = true;

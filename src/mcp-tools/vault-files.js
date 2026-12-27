@@ -104,7 +104,7 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   if (exists) {
     const stat = fs.statSync(abs);
     if (folder && !stat.isDirectory()) return refuse(`${rel} is not a folder`);
-    if (!folder && stat.isDirectory()) return refuse(`${rel} is a folder`);
+    if (!folder && stat.isDirectory()) return { ...refuse(`${rel} is a folder`), isFolder: true };
     if (!folder && !stat.isFile()) return refuse(`${rel} is not a file`);
   } else if (fs.statSync(real).isDirectory() === false) {
     return refuse(`${path.dirname(rel)} is not a folder`);
@@ -171,7 +171,7 @@ function locateForRead(given, ctx, { folder = false } = {}) {
   const options = { vaultPath: vaultOf(ctx), projectRoot: ctx.projectRoot, anyType: true, folder };
   // As it is first, since a name can start or end with a space.
   const exact = resolveVaultFile(given, { ...options, exactName: true });
-  if (exact.ok && exact.exists) return exact;
+  if (exact.isFolder || (exact.ok && exact.exists)) return exact;
   const file = resolveVaultFile(given, options);
   if (!file.ok || file.exists) return file;
   let found = '';
@@ -197,11 +197,13 @@ function locateInside(given, ctx) {
   const whole = locateForRead(given, ctx);
   if (whole.ok && whole.exists) return { ...whole, inner: '' };
   const parts = String(given ?? '').split('/');
-  // No path is as long as that.
-  if (parts.length > MAX_READ_PATH_BYTES) return whole;
-  for (let count = parts.length - 1; count > 0; count--) {
+  // A path may start with where the vault is in the project, which isn't a folder in the vault.
+  const lead = path.relative(ctx.projectRoot ?? PROJECT_ROOT, vaultOf(ctx)).split('/').length;
+  for (let count = 1; count < parts.length; count++) {
     const file = locateForRead(parts.slice(0, count).join('/'), ctx);
     if (file.ok && file.exists) return { ...file, inner: parts.slice(count).filter(Boolean).join('/') };
+    // Nothing is below what isn't there.
+    if (!file.isFolder && count > lead) break;
   }
   return whole;
 }

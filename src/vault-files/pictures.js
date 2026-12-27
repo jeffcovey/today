@@ -8,7 +8,7 @@ import { wholeOf } from './text.js';
 export const MAX_EDGE = 2000;
 const JPEG_QUALITIES = [80, 65, 50];
 
-const canvasPackage = () => loadPackage('@napi-rs/canvas');
+export const canvasPackage = () => loadPackage('@napi-rs/canvas');
 
 /** A canvas as a picture of at most maxChars of base64, smaller if it must be. */
 export async function encode(canvas, maxChars, { lossless = false } = {}) {

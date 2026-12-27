@@ -1008,6 +1008,8 @@ describe('archives', () => {
     expect(await paths({ folder: 'outer.tar.gz/mail/inner.zip' })).toEqual(['outer.tar.gz/mail/inner.zip/a', 'outer.tar.gz/mail/inner.zip/bill.pdf']);
     expect((await read({ path: 'outer.tar.gz/mail/inner.zip/bill.pdf' })).content[0].text).toMatch(/^outer\.tar\.gz\/mail\/inner\.zip\/bill\.pdf, a PDF: pages 1 to 1 of 1/);
     expect(textOf(await read({ path: 'outer.tar.gz/mail/inner.zip/a/letter.docx' }))).toMatch(/a Word document[^]*Dear Sam/);
+    // As other tools show it, from the project's folder.
+    expect(textOf(await read({ path: 'vault/outer.tar.gz/mail/inner.zip/a/letter.docx' }))).toMatch(/Dear Sam/);
   });
 
   test('a single compressed file is read as what it is', async () => {
@@ -1017,9 +1019,8 @@ describe('archives', () => {
     for (const name of ['log.txt.gz', 'log.br']) expect((await read({ path: name })).content.map(c => c.text)).toEqual([`${name}, lines 1 to 3 of 3.`, 'one\ntwo\n']);
     expect((await read({ path: 'scan.pdf.gz' })).content[0].text).toMatch(/^scan\.pdf\.gz, a PDF/);
     // So short that hardly a byte in it isn't a letter.
-    put('note.zst', Buffer.from('KLUv/SAOcQAATWlsayBhbmQgZWdncwo=', 'base64'));
-    expect(textOf(await read({ path: 'note.zst' }))).toMatch(/Milk and eggs/);
-    expect(textOf(await read({ path: 'note.zst' }))).toMatch(/^note\.zst, lines/);
+    put('note.zst', Buffer.from('KLUv/SAJSQAATWlsayBlZ2cK', 'base64'));
+    expect((await read({ path: 'note.zst' })).content[1].text).toBe('Milk egg\n');
     expect((await list({ folder: 'log.txt.gz' })).error).toMatch(/one compressed file, not a folder/);
   });
 
