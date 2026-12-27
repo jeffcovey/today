@@ -14,16 +14,16 @@ const TZ = 'America/New_York';
 
 describe('planTimeTrackingSync', () => {
   const plan = (entries, events) => {
-    const { toAdd, toRemove, invalid } = planTimeTrackingSync({
+    const { toAdd, toRemove, kept, invalid } = planTimeTrackingSync({
       entries: entries.map(([start_time, end_time, description]) => ({ start_time, end_time, description })),
       events: events.map(([id, start_date, end_date, title]) => ({ id, start_date, end_date, title })),
       from: new Date('2026-12-24T05:00:00Z'), // midnight in New York
       now: new Date('2026-12-26T22:00:00Z'),
       timezone: TZ,
     });
-    return { add: toAdd.map(e => e.description), remove: toRemove.map(e => e.id), invalid: invalid.map(e => e.description) };
+    return { add: toAdd.map(e => e.description), remove: toRemove.map(e => e.id), kept: kept.map(e => e.id), invalid: invalid.map(e => e.description) };
   };
-  const nothing = { add: [], remove: [], invalid: [] };
+  const nothing = { add: [], remove: [], kept: [], invalid: [] };
 
   test('an entry and its event match though one is in local time and one in UTC', () => {
     expect(plan(
@@ -36,7 +36,7 @@ describe('planTimeTrackingSync', () => {
     expect(plan(
       [['2026-12-25T10:00:00-05:00', '2026-12-25T11:30:00-05:00', 'Sample']],
       [['a', '2026-12-25T15:00:00Z', '2026-12-25T16:00:00Z', '⏱️ Sample']],
-    )).toEqual({ add: ['Sample'], remove: ['a'], invalid: [] });
+    )).toEqual({ add: ['Sample'], remove: ['a'], kept: [], invalid: [] });
   });
 
   test('events starting outside the range are left alone, though a day\'s read returns them', () => {
@@ -57,20 +57,53 @@ describe('planTimeTrackingSync', () => {
     const event = id => [id, '2026-12-25T04:00:00Z', '2026-12-25T06:00:00Z', '⏱️ Sample'];
     const entry = ['2026-12-24T23:00:00-05:00', '2026-12-25T01:00:00-05:00', 'Sample'];
     expect(plan([entry, entry], [event('a'), event('a')])).toEqual(nothing);
-    expect(plan([entry], [event('a'), event('b')])).toEqual({ add: [], remove: ['b'], invalid: [] });
+    expect(plan([entry], [event('a'), event('b')])).toEqual({ add: [], remove: ['b'], kept: [], invalid: [] });
   });
 
-  test('an entry that ends before it starts is set aside', () => {
-    expect(plan([['2026-12-25T10:00:00-05:00', '2026-12-25T09:00:00-05:00', 'Backwards']], []))
-      .toEqual({ add: [], remove: [], invalid: ['Backwards'] });
+  describe('an unmatched event', () => {
+    const old = ['old', '2026-12-25T15:00:00Z', '2026-12-25T16:00:00Z', '⏱️ Sample'];
+    const other = ['other', '2026-12-25T18:00:00Z', '2026-12-25T19:00:00Z', '⏱️ Deleted'];
+    const kept = { add: [], remove: ['other'], kept: ['old'] };
+
+    test('stays when its entry has times that can\'t be used, and others still go', () => {
+      for (const [start, end] of [
+        ['2026-12-25T10:00:00-05:00', '2026-12-25T09:00:00-05:00'], // ends before it starts
+        ['2026-12-25T1O:00:00-05:00', '2026-12-25T11:00:00-05:00'],
+        ['2026-12-25T10:00:00-05:00', 'soon'],
+        ['garbled', null],
+      ]) {
+        expect(plan([[start, end, 'Sample']], [old, other])).toEqual({ ...kept, invalid: ['Sample'] });
+      }
+    });
+
+    test('stays when its entry has no end', () => {
+      expect(plan([['2026-12-25T10:00:00-05:00', null, 'Renamed']], [old, other])).toEqual({ ...kept, invalid: [] });
+    });
+
+    test('stays when its entry now starts before the range', () => {
+      const early = ['early', '2026-12-24T05:12:00Z', '2026-12-24T06:00:00Z', '⏱️ Late one'];
+      expect(plan([['2026-12-23T23:48:00-05:00', '2026-12-24T01:00:00-05:00', 'Late one']], [early, other]))
+        .toEqual({ add: [], remove: ['other'], kept: ['early'], invalid: [] });
+    });
+
+    test('goes when an entry before the range only shares its title', () => {
+      expect(plan([['2026-12-23T10:00:00-05:00', '2026-12-23T11:00:00-05:00', 'Sample']], [old]))
+        .toEqual({ add: [], remove: ['old'], kept: [], invalid: [] });
+    });
+  });
+
+  test('an unreadable entry from before the range is not reported on every run', () => {
+    expect(plan([['garbled', '2020-01-01T10:00:00-05:00', 'Long ago']], [])).toEqual(nothing);
   });
 });
 
 describe('bin/calendar sync-time-tracking', () => {
   let root;
   const file = name => path.join(root, name);
-  // Hours ago, to the second, in New York's offset as the time log writes it
-  const at = hours => new Date(Math.floor(Date.now() / 1000) * 1000 - hours * 3600000);
+  // Hours before the tests began, to the second. The time log writes New York's
+  // offset.
+  const begun = Math.floor(Date.now() / 1000) * 1000;
+  const at = hours => new Date(begun - hours * 3600000);
   const local = date => new Date(date.getTime() - 5 * 3600000).toISOString().slice(0, 19) + '-05:00';
   const utc = date => date.toISOString().slice(0, 19) + 'Z';
   const calendar = () => JSON.parse(fs.readFileSync(file('calendar.json'), 'utf8'));
@@ -141,8 +174,8 @@ describe('bin/calendar sync-time-tracking', () => {
   test('an event from early on the first day stays', () => {
     // Just inside the first day, so more than 48 hours ago at any time of day
     // but the first minutes after midnight, where it is about 48
-    const midnight = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: TZ })}T05:00:00Z`);
-    const start = (Date.now() - midnight.getTime()) / 3600000 + 48 - 1 / 60;
+    const midnight = new Date(`${new Date(begun).toLocaleDateString('en-CA', { timeZone: TZ })}T05:00:00Z`);
+    const start = (begun - midnight.getTime()) / 3600000 + 48 - 1 / 60;
     setup({ entries: [[start, start - 0.01, 'Early']], events: [['a', start, start - 0.01, '⏱️ Early']] });
     expect(sync().status).toBe(0);
     expect(calendar().map(e => e.id)).toEqual(['a']);
@@ -165,12 +198,30 @@ describe('bin/calendar sync-time-tracking', () => {
     expect(calendar().some(e => e.id === 'old')).toBe(false);
   });
 
-  test('an entry that ends before it starts doesn\'t cost its old event', () => {
-    setup({ entries: [[3, 4, 'Mistyped']], events: [['old', 3, 2, '⏱️ Mistyped']] });
+  test('an entry with unusable times keeps its event, without holding up the rest', () => {
+    setup({
+      entries: [[6, 7, 'Mistyped'], [3, 1, 'Moved']],
+      events: [['typo', 6, 5, '⏱️ Mistyped'], ['old', 3, 2, '⏱️ Moved']],
+    });
     const result = sync();
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Skipped "Mistyped"');
-    expect(calendar().map(e => e.id)).toEqual(['old']);
+    expect(result.stderr).toContain('Added 1, removed 1. Correct the skipped entries');
+    expect(titles()).toEqual(['⏱️ Mistyped', '⏱️ Moved']);
+    expect(calendar().map(e => e.id)).not.toContain('old');
+  });
+
+  test('an unfinished entry and one with an unreadable start keep their events', () => {
+    setup({
+      entries: [[6, 5, 'No end'], [3, 2, 'Bad start']],
+      events: [['a', 6, 5, '⏱️ No end'], ['b', 3, 2, '⏱️ Bad start'], ['c', 9, 8, '⏱️ Deleted']],
+    });
+    const db = new Database(file('.data/today.db'));
+    db.exec("UPDATE time_logs SET end_time = NULL WHERE description = 'No end'");
+    db.exec("UPDATE time_logs SET start_time = 'x' || start_time WHERE description = 'Bad start'");
+    db.close();
+    expect(sync().stderr).toContain('Skipped "Bad start"');
+    expect(calendar().map(e => e.id)).toEqual(['a', 'b']);
   });
 
   test('when the calendar can\'t be read, nothing is changed', () => {
