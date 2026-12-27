@@ -403,7 +403,7 @@ async function listVaultFiles(args = {}, ctx = {}) {
   }
   if (left.closed > 0) notes.push(`${left.closed} folder(s) couldn't be opened.`);
   notes.push(...archiveNotes);
-  if (isArchive && shown.some(entry => entry.modified)) notes.push('Times are in UTC or, in some zips, in the zone of the computer that made them.');
+  if (isArchive && shown.some(entry => entry.modified)) notes.push('Times are in UTC or, in some archives, in the zone of the computer that made them.');
   return jsonResult(shown.map(({ rel, isFolder, size, modified }) => ({
     path: rel,
     ...(isFolder ? { type: 'folder' } : { type: 'file', size: size === null ? null : sizeText(size) }),

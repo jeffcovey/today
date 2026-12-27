@@ -6,6 +6,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createRequire } from 'module';
 import zlib from 'zlib';
 import SevenZip from '7z-wasm';
 import UTIF from 'utif2';
@@ -779,10 +780,10 @@ describe('Office files and e-books', () => {
     const stops = '<w:pPr><w:tabs><w:tab w:val="left"/><w:tab w:val="right"/></w:tabs></w:pPr>';
     put('a.docx', await docxOf([], {
       'word/document.xml': `<w:document><w:body><w:p>${run('First')}</w:p><w:p>${stops}${run('Chapter 1')}<w:r><w:tab/><w:t>5</w:t></w:r></w:p>`
-        + `<w:p>${run('B')}<w:del><w:r><w:tab/><w:br/><w:delText>gone</w:delText></w:r><w:r>${box.replace('In', 'Not in')}</w:r></w:del>${run('C')}</w:p>`
+        + `<w:p>${run('B')}<w:r><w:sym w:font="Wingdings" w:char="F0FE"/><w:sym w:font="Symbol" w:char="F053"/><w:sym w:font="Other" w:char="F053"/></w:r><w:del><w:r><w:tab/><w:br/><w:delText>gone</w:delText></w:r><w:r>${box.replace('In', 'Not in')}</w:r></w:del>${run('C')}</w:p>`
         + `<w:p>${run('before ')}<w:r><mc:AlternateContent><mc:Choice>${box}</mc:Choice><mc:Fallback>${box}</mc:Fallback></mc:AlternateContent></w:r>${run('after')}</w:p></w:body></w:document>`,
     }));
-    expect((await read({ path: 'a.docx' })).content[1].text).toBe('First\nChapter 1\t5\nBC\nbefore after\n\n--- Text boxes ---\nIn a box');
+    expect((await read({ path: 'a.docx' })).content[1].text).toBe('First\nChapter 1\t5\nB☑Σ\ufffdC\nbefore after\n\n--- Text boxes ---\nIn a box');
   });
 
   test('what a spreadsheet leaves out is said', async () => {
@@ -796,6 +797,10 @@ describe('Office files and e-books', () => {
     const sheet = { '!ref': 'A1:A1', A1: { t: 'n', v: 45000, z: 'd-mmm-yyyy' } };
     put('dates.wk1', XLSX.write({ SheetNames: ['S'], Sheets: { S: sheet } }, { type: 'buffer', bookType: 'wk1' }));
     expect((await read({ path: 'dates.wk1' })).content[1].text).toMatch(/15-Mar-(20)?23/);
+    const numbers = createRequire(import.meta.url)('@e965/xlsx/dist/xlsx.zahl.js');
+    const times = { '!ref': 'A1:A2', A1: { t: 'd', v: new Date(Date.UTC(2023, 2, 15)) }, A2: { t: 'd', v: new Date(Date.UTC(2023, 2, 15, 14, 30)) } };
+    put('dates.numbers', XLSX.write({ SheetNames: ['S'], Sheets: { S: times } }, { type: 'buffer', bookType: 'numbers', numbers, UTC: true }));
+    expect((await read({ path: 'dates.numbers' })).content[1].text).toMatch(/3\/15\/23\n3\/15\/23 14:30/);
   });
 
   test('old spreadsheets in the letters of their time', async () => {
@@ -920,10 +925,10 @@ describe('Office files and e-books', () => {
       'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
       'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
       'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
-      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td><td>d</td></table><h2>Five</h2></body></html>',
+      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td>\n  <td>d\n e</td><tr><td>f</td><td></table><h2>Five</h2><pre>1\n  2</pre></body></html>',
     });
     put('open.epub', await book('OPS/fonts/a.otf'));
-    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td\nFive');
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td e\nf\nFive\n1\n  2');
     put('lent.epub', await book('OPS/package/two.xhtml'));
     expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
   });

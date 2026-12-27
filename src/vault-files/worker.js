@@ -206,7 +206,8 @@ async function readZip(file) {
 function describeArchive(file, archive) {
   if (archive.damaged) setDamaged();
   const { name } = file;
-  const files = archive.entries.filter(entry => !entry.isFolder);
+  // Once each, as a tar can hold one again after it changed.
+  const files = [...new Map(archive.entries.filter(entry => !entry.isFolder).map(entry => [entry.path, entry])).values()];
   const visible = files.filter(({ path }) => !isHidden(path));
   if (visible.length === 0) return { error: `is an archive (${archive.type}) with ${files.length === 0 ? 'nothing' : 'only hidden files'} in it` };
   const text = visible.map(({ path, size }) => `${path}${size === null ? '' : `  (${sizeText(size)})`}`).join('\n');

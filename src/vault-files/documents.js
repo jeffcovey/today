@@ -42,11 +42,11 @@ const unescapeXml = text => text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+)
 /**
  * The text in XML or XHTML, with a line break after some elements and a tab
  * after others.
- * @param {{line: RegExp, tab?: RegExp, only?: RegExp, skip?: RegExp, startsLine?: boolean}} names
+ * @param {{line: RegExp, tab?: RegExp, only?: RegExp, skip?: RegExp, isPage?: boolean}} names
  *   Tested on element names; `only` keeps text to what is directly in such
- *   elements, and with `startsLine` a line breaks before those of `line`, too.
+ *   elements, and with `isPage` line breaks and spaces are taken as in a browser.
  */
-export function markupText(markup, { line, tab = null, only = null, skip = null, startsLine = false }) {
+export function markupText(markup, { line, tab = null, only = null, skip = null, isPage = false }) {
   let out = '';
   // Kept apart, since looking at the end of a text that is still growing is slow.
   let last = '\n';
@@ -58,6 +58,7 @@ export function markupText(markup, { line, tab = null, only = null, skip = null,
   const open = [];
   let skipping = 0;
   let inCell = false;
+  let inPre = false;
   for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+)/g)) {
     if (comment) continue;
     if (tag !== undefined) {
@@ -67,15 +68,24 @@ export function markupText(markup, { line, tab = null, only = null, skip = null,
       if (skip?.test(name) && !single) skipping = Math.max(0, skipping + (closes ? -1 : 1));
       if (closes) open.pop();
       else if (!single) open.push(name);
+      // Neither a row nor a cell has to be closed.
+      if (/^(tr|table)$/i.test(name)) inCell = false;
+      if (/^pre$/i.test(name)) inPre = !closes && !single;
       // One that comes before the last was closed, as old pages have them.
-      if (startsLine && !closes && !single && !skipping && line.test(name) && last !== '\n' && !(inCell && last === '\t')) add('\n');
+      if (isPage && !closes && !single && !skipping && line.test(name) && last !== '\n' && !(inCell && last === '\t')) add('\n');
       if (tab?.test(name)) inCell = !closes && !single;
       if ((closes || single) && !skipping) {
         if (line.test(name)) add('\n');
         else if (tab?.test(name)) add('\t');
       }
     } else if (!skipping && (!only || only.test(open.at(-1) ?? ''))) {
-      add(cdata ?? unescapeXml(plain));
+      let text = cdata ?? unescapeXml(plain);
+      if (isPage && !inPre) {
+        // On a page, a line break or many spaces are one space, and none at the start of a line.
+        text = text.replace(/[ \t\r\n\f]+/g, ' ');
+        if (/[\n\t ]/.test(last)) text = text.replace(/^ /, '');
+      }
+      add(text);
     }
   }
   return out;
@@ -127,8 +137,21 @@ export function zippedKind(paths, name) {
 const sectioned = sections => sections.map(([title, text]) => [title, neat(text ?? '')]).filter(([, text]) => text)
   .map(([title, text]) => (title ? `--- ${title} ---\n${text}` : text)).join('\n\n');
 
-// Tick boxes and the like, from the font Wingdings.
-const WORD_SYMBOLS = { F0FE: '☑', F052: '☑', F0FD: '☒', F053: '☒', F0A8: '☐', F06F: '☐', F071: '☐', F0FC: '✓', F0FB: '✗', F0E0: '→', F0A7: '▪', F0D8: '➢' };
+// Tick boxes and the like, and Greek and math, by the fonts that Word takes
+// them from. A code stands for something else in each.
+const placed = (from, letters) => Object.fromEntries([...letters].map((letter, i) => [from + i, letter]));
+const WORD_SYMBOLS = {
+  wingdings: { 0x6f: '☐', 0x71: '☐', 0xa7: '▪', 0xa8: '☐', 0xd8: '➢', 0xe0: '→', 0xfb: '✗', 0xfc: '✓', 0xfd: '☒', 0xfe: '☑' },
+  'wingdings 2': { 0x4f: '✗', 0x50: '✓', 0x51: '☒', 0x52: '☑', 0x53: '☒', 0xa3: '☐' },
+  symbol: {
+    ...placed(0x41, 'ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ'), ...placed(0x61, 'αβχδεφγηιϕκλμνοπθρστυϖωξψζ'),
+    0xa3: '≤', 0xa5: '∞', 0xac: '←', 0xae: '→', 0xb0: '°', 0xb1: '±', 0xb3: '≥', 0xb4: '×', 0xb7: '•', 0xb8: '÷', 0xb9: '≠', 0xbb: '≈', 0xd6: '√', 0xd8: '¬', 0xe5: '∑', 0xf2: '∫',
+  },
+};
+function wordSymbol(tag) {
+  const code = parseInt(attribute(tag, 'w:char')?.slice(-2), 16);
+  return `<w:t>${WORD_SYMBOLS[attribute(tag, 'w:font')?.toLowerCase()]?.[code] ?? '\ufffd'}</w:t>`;
+}
 
 /** A .docx, its templates and those with macros. */
 export async function readWord(source, name, paths) {
@@ -140,7 +163,7 @@ export async function readWord(source, name, paths) {
     // The last line of a table's cell ends with the cell.
     .replace(/<(?:\/w:p|w:p(?:\s[^>]*)?\/)>\s*<\/w:tc>/g, '</w:tc>')
     .replace(/<w:noBreakHyphen\/>/g, '<w:t>-</w:t>')
-    .replace(/<w:sym\s[^>]*?w:char="(\w+)"[^>]*>/g, (_all, code) => `<w:t>${WORD_SYMBOLS[code.toUpperCase()] ?? '\ufffd'}</w:t>`)
+    .replace(/<w:sym\s[^>]*>/g, wordSymbol)
     .replace(/<w:comment\s[^>]*?w:author="([^"]*)"[^>]*>/g, '$&<w:t>$1: </w:t>'),
   { line: /^w:(p|br|cr|tr)$/, tab: /^w:(tab|tc)$/, only: /:t$/, skip: /^w:tabs$/ }));
   const textOf = kind => {
@@ -205,7 +228,13 @@ export async function readSheets(source) {
       if (address.startsWith('!')) continue;
       // A plain number in full, where a cell on the screen would round it: it may be an account's.
       const isPlain = cell.t === 'n' && (cell.z === 'General' || (!cell.z && cell.w === undefined));
-      const shown = isPlain ? String(Number.isSafeInteger(cell.v) ? cell.v : Number(cell.v.toPrecision(15))) : XLSX.utils.format_cell(cell);
+      // A date in Numbers comes without its time of day, if it has one.
+      if (book.bookType === 'numbers' && cell.z === 'm/d/yy' && !Number.isInteger(cell.v)) cell.z = 'm/d/yy h:mm';
+      let shown;
+      if (isPlain) shown = String(Number.isSafeInteger(cell.v) ? cell.v : Number(cell.v.toPrecision(15)));
+      // Numbers counts days from 1904, which format_cell doesn't know.
+      else if (cell.t === 'n' && cell.z && cell.w === undefined) shown = XLSX.SSF.format(cell.z, cell.v, { date1904: book.Workbook?.WBProps?.date1904 });
+      else shown = XLSX.utils.format_cell(cell);
       if (shown !== '') {
         const { r, c } = XLSX.utils.decode_cell(address);
         if (!rows.has(r)) rows.set(r, []);
@@ -294,7 +323,7 @@ export async function readOpenDocument(source, name) {
   return { text, what: 'an OpenDocument file', notes: [ONLY_TEXT] };
 }
 
-const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i, startsLine: true };
+const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i, isPage: true };
 // What a script holds can look like tags.
 const pageText = markup => neat(markupText(markup
   .replace(/<!--[^]*?-->|<(script|style)(?:\s(?:[^>]*[^>/])?)?>[^]*?<\/\1\s*>/gi, '')
