@@ -812,12 +812,12 @@ and sleep quality. Look for trends over time rather than single data points.`,
 SQL: SELECT metric_name, value, units, date FROM health_metrics WHERE date = DATE('now', 'localtime') ORDER BY metric_name
 
 Common metric names:
-- Activity: step_count, distance_walking_running, active_energy, flights_climbed
-- Heart: heart_rate (the day's average; metadata has min and max), heart_rate_variability_sdnn, resting_heart_rate
+- Activity: step_count, walking_running_distance, active_energy, flights_climbed
+- Heart: heart_rate (the day's average; metadata has min and max), heart_rate_variability, resting_heart_rate
 - Body: weight_body_mass, body_mass_index, body_fat_percentage
 - Sleep: sleep_analysis (metadata has stages: asleep, inBed, awake, REM, deep, core)
 - Vitals: respiratory_rate, blood_oxygen_saturation, body_temperature
-- Nutrition: dietary_water, dietary_caffeine, number_of_alcoholic_beverages`
+- Nutrition: dietary_water, dietary_caffeine, alcohol_consumption`
     },
     fields: {
       id: {

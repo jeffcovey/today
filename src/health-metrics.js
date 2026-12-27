@@ -98,6 +98,9 @@ export const KEY_METRICS = [
   'weight_body_mass',
   'resting_heart_rate',
   'heart_rate',
+  // Two names for HRV: Health Auto Export writes the first, HealthKit's own
+  // name for it ends in SDNN.
+  'heart_rate_variability',
   'heart_rate_variability_sdnn',
 ];
 
