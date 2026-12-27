@@ -69,8 +69,8 @@ async function unpackSingle({ source, name, names }) {
   if (names.some(each => /\.br$/i.test(each))) {
     try {
       return { source: bufferSource(zlib.brotliDecompressSync(wholeOf(source), { maxOutputLength: MAX_UNPACKED })), name, names: inside };
-    } catch {
-      return { error: 'can\'t be unpacked; it may be damaged' };
+    } catch (error) {
+      return { error: error.code === 'ERR_BUFFER_TOO_LARGE' ? tooLargeText : 'can\'t be unpacked; it may be damaged' };
     }
   }
   const result = await unpack(source, names[0]);
@@ -191,7 +191,7 @@ async function readZip(file) {
   }
   const read = {
     word: () => readWord(source, names[0], paths),
-    sheet: () => readSheets(source),
+    sheet: () => readSheets(source, archive.entries),
     slides: () => readSlides(source, names[0], paths),
     epub: () => readEpub(source, names[0], paths),
     open: () => readOpenDocument(source, names[0]),
@@ -261,7 +261,12 @@ async function read(file) {
     if (text) return text;
   }
   if (kind === 'picture') return readPicture(source, format, options.maxImageChars);
-  if (kind === 'pdf') return readPages(file, await openPdf(source, options));
+  if (kind === 'pdf') {
+    const opened = await openPdf(source, options);
+    // A text can start with the very letters that a PDF does.
+    const text = opened.error && !names.some(each => /\.pdf$/i.test(each)) && readTextPart(source, { name, fromLine, fromCharacter });
+    return text || readPages(file, opened);
+  }
   if (kind === 'tiff') return readPages(file, await openTiff(source, options.maxImageChars));
   if (kind === 'sound or video') return { error: `(${sizeText(source.size)}) is sound or video, and a tool can hand over only text and pictures` };
   if (kind === 'packed') {
@@ -275,7 +280,7 @@ async function read(file) {
     return zip ?? { error: 'can\'t be opened as an archive; it may be damaged, or cut short' };
   }
   if (kind === 'mobi') {
-    const book = readMobi(source);
+    const book = await readMobi(source);
     if (book) return say(file, book);
   }
   if (kind === 'old office') {
@@ -299,7 +304,7 @@ async function read(file) {
     if (!picture.error) return picture;
   }
   const encoding = wideEncoding(source);
-  if (encoding) return readTextPart(source, { name, encoding, fromLine, fromCharacter });
+  if (encoding) return readTextPart(source, { name, encoding, notes: ['It doesn\'t say how its letters are stored, and was read as UTF-16.'], fromLine, fromCharacter });
   const words = wordsIn(source);
   if (words) {
     return say(file, {

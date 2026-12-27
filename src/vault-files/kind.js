@@ -51,7 +51,8 @@ export function fileKind(bytes, names) {
   if (names.some(name => name.endsWith('.md')) && (!isBinary || startsAsUtf8(bytes))) return { kind: 'text' };
   const head = bytes.toString('latin1');
   const picture = PICTURES.find(([, matches]) => matches(head));
-  if (picture) return { kind: 'picture', format: picture[0] };
+  // GIF and BMP start with letters, as a text can, too.
+  if (picture && (isBinary || !startsAsUtf8(bytes))) return { kind: 'picture', format: picture[0] };
   const start = head.slice(0, 1024);
   if (PDF_RE.test(start) || (names.some(name => /\.pdf$/i.test(name)) && PDF_LINE_RE.test(start))) return { kind: 'pdf' };
   if (/^(II\*\0|MM\0\*)/.test(head)) return { kind: 'tiff' };

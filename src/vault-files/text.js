@@ -193,9 +193,12 @@ export function wideEncoding(source) {
   const zeros = [0, 0];
   for (let i = 0; i < pairs * 2; i++) if (head[i] === 0) zeros[i % 2]++;
   if (pairs < 4 || source.size % 2 !== 0) return null;
-  if (zeros[1] > pairs * 0.7 && zeros[0] === 0) return 'utf-16le';
-  if (zeros[0] > pairs * 0.7 && zeros[1] === 0) return 'utf-16be';
-  return null;
+  const encoding = zeros[1] > zeros[0] ? 'utf-16le' : 'utf-16be';
+  if (Math.max(...zeros) < pairs * 0.7 || Math.min(...zeros) > 0) return null;
+  // The rest of it may be something else.
+  let wrong = 0;
+  for (const text of decoded(source, encoding)) wrong += text.match(/[\0-\x06\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufffd]/g)?.length ?? 0;
+  return tooMany(wrong, source.size / 2) ? null : encoding;
 }
 
 /**

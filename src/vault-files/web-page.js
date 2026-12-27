@@ -1,0 +1,74 @@
+/** The text of a page in HTML, such as a chapter of an e-book, laid out in lines as a browser would. */
+
+import { loadPackage } from './packages.js';
+
+const BLOCKS = new Set(('address article aside blockquote caption center dd details dialog dir div dl dt fieldset figcaption figure footer form '
+  + 'h1 h2 h3 h4 h5 h6 header hr legend li main menu nav ol p pre section summary table tr ul').split(' '));
+const CELLS = new Set(['td', 'th']);
+// The head holds a title that the page has again, and none of the others show anything.
+const UNSEEN = new Set(['head', 'script', 'style', 'template', 'noscript', 'svg', 'object', 'iframe']);
+const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
+
+/** @returns {Promise<string>} One line for each block and row, with a tab between cells. */
+export async function pageText(markup) {
+  const { load } = await loadPackage('cheerio');
+  // <a/> is a whole element in an e-book, and only the start of one in a browser.
+  const page = load(markup.replace(/<([a-z][\w:-]*)((?:\s(?:[^<>"']|"[^"<]*"|'[^'<]*')*)?)\/>/gi, (all, name, attributes) => (VOID.test(name) ? all : `<${name}${attributes}></${name}>`)));
+
+  const out = [];
+  let last = '';
+  let breaks = false; // Whether a new line starts before what comes next.
+  let pre = 0;
+  const put = text => {
+    if (breaks && out.length > 0) out.push('\n');
+    breaks = false;
+    out.push(text);
+    last = text.at(-1);
+  };
+  const say = text => {
+    const plain = pre > 0 ? text : text.replace(/[ \t\r\n\f]+/g, ' ');
+    const kept = pre === 0 && (breaks || out.length === 0 || /\s/.test(last)) ? plain.replace(/^ /, '') : plain;
+    if (kept) put(kept);
+  };
+  // The start of a block in a cell stays in the row.
+  const endLine = () => { if (last !== '\t') breaks = true; };
+
+  const enter = node => {
+    if (node.name === 'br') {
+      if (breaks) put('');
+      breaks = last !== '\t';
+    } else if (CELLS.has(node.name)) {
+      let before = node.prev;
+      while (before && !CELLS.has(before.name)) before = before.prev;
+      if (before) {
+        breaks = false;
+        if (last === ' ') out.push(out.pop().slice(0, -1));
+        put('\t');
+      }
+    } else if (BLOCKS.has(node.name)) {
+      endLine();
+    }
+    if (node.name === 'pre') pre++;
+  };
+  const leave = node => {
+    if (node.name === 'pre') pre--;
+    if (node.name === 'tr' || node.name === 'table') breaks = true;
+    else if (BLOCKS.has(node.name)) endLine();
+  };
+
+  // By hand rather than by recursion, as old pages can be thousands of elements deep.
+  const todo = [{ node: page.root()[0] }];
+  while (todo.length > 0) {
+    const { node, isDone } = todo.pop();
+    if (isDone) {
+      leave(node);
+    } else if (node.type === 'text') {
+      say(node.data);
+    } else if (node.children && !UNSEEN.has(node.name)) {
+      enter(node);
+      todo.push({ node, isDone: true });
+      for (let i = node.children.length - 1; i >= 0; i--) todo.push({ node: node.children[i] });
+    }
+  }
+  return out.join('');
+}

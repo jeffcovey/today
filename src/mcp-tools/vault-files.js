@@ -197,6 +197,8 @@ function locateInside(given, ctx) {
   const whole = locateForRead(given, ctx);
   if (whole.ok && whole.exists) return { ...whole, inner: '' };
   const parts = String(given ?? '').split('/');
+  // No path is as long as that.
+  if (parts.length > MAX_READ_PATH_BYTES) return whole;
   for (let count = parts.length - 1; count > 0; count--) {
     const file = locateForRead(parts.slice(0, count).join('/'), ctx);
     if (file.ok && file.exists) return { ...file, inner: parts.slice(count).filter(Boolean).join('/') };

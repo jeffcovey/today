@@ -4,97 +4,52 @@
  * where the file turns out to be something else.
  */
 
+import { constants } from 'buffer';
 import path from 'path';
 import { unpackSome } from './archive.js';
 import { loadPackage } from './packages.js';
 import { trimLines, wholeOf } from './text.js';
+import { pageText } from './web-page.js';
 
+const { MAX_STRING_LENGTH } = constants;
 const LOCKED = { error: 'needs a password, so it can\'t be opened here' };
 const PROTECTED = { error: 'is a copy-protected e-book, so its text can\'t be read here' };
 const ONLY_TEXT = 'This is the text alone: pictures, charts and layout are left out.';
 
-// The named characters of HTML 4, those of Latin-1 and Greek by their place there.
-const inOrder = (from, names) => names.split(' ').map((name, i) => [name, String.fromCharCode(from + i)]);
-const ENTITIES = new Map([
-  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', '\''],
-  ...inOrder(160, 'nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest '
-    + 'Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig '
-    + 'agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml'),
-  ...inOrder(913, 'Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho'),
-  ...inOrder(931, 'Sigma Tau Upsilon Phi Chi Psi Omega'),
-  ...inOrder(945, 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf sigma tau upsilon phi chi psi omega'),
-  ...inOrder(8592, 'larr uarr rarr darr harr'),
-  ...Object.entries({
-    OElig: 'Œ', oelig: 'œ', Scaron: 'Š', scaron: 'š', Yuml: 'Ÿ', fnof: 'ƒ', circ: 'ˆ', tilde: '˜', ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009', zwnj: '\u200c', zwj: '\u200d', lrm: '\u200e', rlm: '\u200f',
-    ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', sbquo: '‚', ldquo: '“', rdquo: '”', bdquo: '„', dagger: '†', Dagger: '‡', bull: '•', hellip: '…', permil: '‰', prime: '′', Prime: '″', lsaquo: '‹', rsaquo: '›',
-    oline: '‾', frasl: '⁄', euro: '€', image: 'ℑ', weierp: '℘', real: 'ℜ', trade: '™', alefsym: 'ℵ', crarr: '↵', lArr: '⇐', uArr: '⇑', rArr: '⇒', dArr: '⇓', hArr: '⇔', forall: '∀', part: '∂', exist: '∃', empty: '∅',
-    nabla: '∇', isin: '∈', notin: '∉', ni: '∋', prod: '∏', sum: '∑', minus: '−', lowast: '∗', radic: '√', prop: '∝', infin: '∞', ang: '∠', and: '∧', or: '∨', cap: '∩', cup: '∪', int: '∫', there4: '∴', sim: '∼', cong: '≅',
-    asymp: '≈', ne: '≠', equiv: '≡', le: '≤', ge: '≥', sub: '⊂', sup: '⊃', nsub: '⊄', sube: '⊆', supe: '⊇', oplus: '⊕', otimes: '⊗', perp: '⊥', sdot: '⋅', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋', lang: '〈', rang: '〉',
-    loz: '◊', spades: '♠', clubs: '♣', hearts: '♥', diams: '♦', thetasym: 'ϑ', upsih: 'ϒ', piv: 'ϖ',
-  }),
-]);
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'' };
 const unescapeXml = text => text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+));/gi, (all, hex, decimal, name) => {
-  if (name) return ENTITIES.get(name) ?? all;
+  if (name) return ENTITIES[name] ?? all;
   const code = hex ? parseInt(hex, 16) : Number(decimal);
   return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
 });
 
 /**
- * The text in XML or XHTML, with a line break after some elements and a tab
- * after others.
- * @param {{line: RegExp, tab?: RegExp, only?: RegExp, skip?: RegExp, isPage?: boolean}} names
- *   Tested on element names; `only` keeps text to what is directly in such
- *   elements, and with `isPage` line breaks and spaces are taken as in a browser.
+ * The text in XML, with a line break after some elements and a tab after others.
+ * @param {{line: RegExp, tab?: RegExp, only?: RegExp, skip?: RegExp}} names Tested
+ *   on element names; `only` keeps text to what is directly in such elements.
  */
-export function markupText(markup, { line, tab = null, only = null, skip = null, isPage = false }) {
-  let out = '';
-  // Kept apart, since looking at the end of a text that is still growing is slow.
-  let last = '\n';
-  const add = text => {
-    if (!text) return;
-    out += text;
-    last = text.at(-1);
-  };
+function markupText(markup, { line, tab = null, only = null, skip = null }) {
+  const out = [];
   const open = [];
   let skipping = 0;
-  // Whether a cell is open, for each table that the text is in.
-  const cells = [false];
-  let inPre = false;
-  for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<(?=[/\p{L}_])((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+|<)/gu)) {
+  for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+)/g)) {
     if (comment) continue;
     if (tag !== undefined) {
       const name = /^\/?\s*([^\s/>]+)/.exec(tag)?.[1] ?? '';
       const closes = tag.startsWith('/');
-      const single = tag.endsWith('/') || /^(br|hr|img|meta|link|input)$/i.test(name);
+      const single = tag.endsWith('/');
       if (skip?.test(name) && !single) skipping = Math.max(0, skipping + (closes ? -1 : 1));
       if (closes) open.pop();
       else if (!single) open.push(name);
-      if (/^table$/i.test(name) && !single) {
-        if (!closes) cells.push(false);
-        else if (cells.length > 1) cells.pop();
-      }
-      // Neither a row nor a cell has to be closed.
-      if (/^tr$/i.test(name)) cells[cells.length - 1] = false;
-      if (isPage && tab?.test(name) && !closes && cells.at(-1) && !/[\n\t]/.test(last)) add('\t');
-      if (/^pre$/i.test(name)) inPre = !closes && !single;
-      // One that comes before the last was closed, as old pages have them.
-      if (isPage && !closes && !single && !skipping && line.test(name) && last !== '\n' && !(last === '\t' && cells.includes(true))) add('\n');
-      if (tab?.test(name)) cells[cells.length - 1] = !closes && !single;
       if ((closes || single) && !skipping) {
-        if (line.test(name)) add('\n');
-        else if (tab?.test(name)) add('\t');
+        if (line.test(name)) out.push('\n');
+        else if (tab?.test(name)) out.push('\t');
       }
     } else if (!skipping && (!only || only.test(open.at(-1) ?? ''))) {
-      let text = cdata ?? unescapeXml(plain);
-      if (isPage && !inPre) {
-        // On a page, a line break or many spaces are one space, and none at the start of a line.
-        text = text.replace(/[ \t\r\n\f]+/g, ' ');
-        if (/[\n\t ]/.test(last)) text = text.replace(/^ /, '');
-      }
-      add(text);
+      out.push(cdata ?? unescapeXml(plain));
     }
   }
-  return out;
+  return out.join('');
 }
 
 /**
@@ -215,20 +170,23 @@ const sheetPackage = () => loadPackage('@e965/xlsx', { old: true });
 
 /** A date in Numbers, which are all marked alike: in days from 1904, and maybe with a time of day. */
 function numbersDate(days) {
-  const text = new Date(Date.UTC(1904, 0, 1) + Math.round(days * 24 * 60) * 60 * 1000).toISOString();
-  return text.endsWith('T00:00:00.000Z') ? text.slice(0, 10) : text.slice(0, 16).replace('T', ' ');
+  const text = new Date(Date.UTC(1904, 0, 1) + Math.round(days * 24 * 60 * 60) * 1000).toISOString();
+  return text.slice(0, 19).replace('T', ' ').replace(/ 00:00:00$|:00$/, '');
 }
 
 /** A number in a format that the package didn't take, as for £ or with dots in a date, once those are marked as plain letters. */
 function inOddFormat(XLSX, cell, date1904) {
+  // What is in quotes or brackets, or marked already, is left as it is.
+  const format = cell.z.replace(/"[^"]*"|\[[^\]]*\]|\\[^]|[^\x20-\x7e]|(?<=[dmy])\./gi, found => (found.length > 1 ? found : `\\${found}`));
   try {
-    return XLSX.SSF.format(cell.z.replace(/[^\x20-\x7e]|(?<=[a-z])\.(?=[a-z])/gi, '\\$&'), cell.v, { date1904 });
+    return XLSX.SSF.format(format, cell.v, { date1904 });
   } catch {
     return XLSX.utils.format_cell(cell);
   }
 }
 
-export async function readSheets(source) {
+/** @param {Array<{path, size}>} [entries] What is in the file, if it is a zip. */
+export async function readSheets(source, entries = []) {
   const XLSX = await sheetPackage();
   let book;
   try {
@@ -238,7 +196,6 @@ export async function readSheets(source) {
     return /password|encrypt/i.test(error.message) ? LOCKED : null;
   }
   let unknown = 0;
-  let hasEmpty = false;
   const text = book.SheetNames.map((name, i) => {
     const sheet = book.Sheets[name];
     const notes = [];
@@ -264,19 +221,13 @@ export async function readSheets(source) {
       for (const { t } of cell.c ?? []) if (t?.trim()) notes.push(`[Note on ${address}] ${t.trim()}`);
     }
     const hidden = book.Workbook?.Sheets?.[i]?.Hidden ? ' (hidden)' : '';
-    hasEmpty ||= rows.size === 0;
     const lines = [...rows.keys()].sort((a, b) => a - b).map(row => rows.get(row).slice(first).join(','));
     return [`--- Sheet: ${name}${hidden} ---`, lines.join('\n'), ...notes].filter(Boolean).join('\n');
   }).join('\n\n');
   const notes = ['Each sheet is given as CSV, with the values its cells show, not their formulas. Empty rows and first columns, charts and pictures are left out.'];
-  if (hasEmpty) {
-    // A sheet it can't take, such as one over 512 MB, comes out empty, unless it is told to say so.
-    try {
-      XLSX.read(wholeOf(source), { type: 'buffer', cellHTML: false, WTF: true });
-    } catch {
-      notes.push('Something in the file was too much for the reader, so a sheet that is empty here may not be.');
-    }
-  }
+  // One over the length that a text can have in JavaScript comes out empty.
+  const tooLong = entries.filter(({ path: each, size }) => /^xl\/worksheets\/|^content\.xml$/.test(each) && size > MAX_STRING_LENGTH);
+  if (tooLong.length > 0) notes.push(`${tooLong.length} sheet(s) are too large to be read here (over ${Math.round(MAX_STRING_LENGTH / 1024 / 1024)} MB each) and are empty above.`);
   if (unknown > 0) notes.push(`${unknown} cell(s) hold a formula whose value isn't in the file, and are blank here.`);
   return { text, what: 'a spreadsheet', notes };
 }
@@ -342,13 +293,6 @@ export async function readOpenDocument(source, name) {
   return { text, what: 'an OpenDocument file', notes: [ONLY_TEXT] };
 }
 
-const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|[ou]l|dl|dt|dd|table|caption|tr|blockquote|pre|section|article|aside|header|footer|main|nav|figure|figcaption|address|center|title|hr)$/i, tab: /^(td|th)$/i, isPage: true };
-// What a script holds can look like tags.
-const pageText = markup => neat(markupText(markup
-  .replace(/<!--[^]*?-->|<(script|style)(?:\s(?:[^>]*[^>/])?)?>[^]*?<\/\1\s*>/gi, '')
-  // The last line of a table's cell ends with the cell.
-  .replace(/<\/(?:p|div)>\s*(<\/t[dh]>)/gi, '$1'), HTML_TEXT).replace(/ \t/g, '\t'));
-
 export async function readEpub(source, name, paths) {
   const files = await unpackSome(source, name, paths.filter(path => path === 'META-INF/container.xml' || /\.(opf|x?html?|xml)$/i.test(path)));
   if (!files) return null;
@@ -371,14 +315,16 @@ export async function readEpub(source, name, paths) {
   const locked = new Set([...read('META-INF/encryption.xml').matchAll(/<(?:\w+:)?CipherReference\s[^>]*>/g)].map(([tag]) => addressed('', attribute(tag, 'URI') ?? '')));
   if (chapters.some(each => locked.has(each))) return PROTECTED;
   const missing = chapters.filter(path => !files.has(path)).length;
-  const text = chapters.map(path => pageText(read(path))).filter(Boolean).join('\n\n');
+  const texts = [];
+  for (const chapter of chapters) texts.push(neat(await pageText(read(chapter))));
+  const text = texts.filter(Boolean).join('\n\n');
   const notes = [ONLY_TEXT];
   if (missing > 0) notes.push(`${missing} of its ${chapters.length} parts couldn't be read.`);
   return { text, what: 'an e-book', notes };
 }
 
 /** Kindle and Palm books: text in packed records. */
-export function readMobi(source) {
+export async function readMobi(source) {
   const data = wholeOf(source);
   const count = data.readUInt16BE(76);
   const record = i => data.subarray(data.readUInt32BE(78 + 8 * i), i + 1 < count ? data.readUInt32BE(86 + 8 * i) : data.length);
@@ -396,7 +342,7 @@ export function readMobi(source) {
     parts.push(packing === 2 ? unpackPalm(packed) : packed);
   }
   const text = new TextDecoder(encoding).decode(Buffer.concat(parts));
-  return { text: /<(html|p|div|br)\b/i.test(text) ? pageText(text) : neat(text), what: 'an e-book', notes: [ONLY_TEXT] };
+  return { text: /<(html|p|div|br)\b/i.test(text) ? neat(await pageText(text)) : neat(text), what: 'an e-book', notes: [ONLY_TEXT] };
 }
 
 function withoutTrailers(record, flags) {
