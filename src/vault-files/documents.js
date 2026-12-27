@@ -57,9 +57,10 @@ export function markupText(markup, { line, tab = null, only = null, skip = null,
   };
   const open = [];
   let skipping = 0;
-  let inCell = false;
+  // Whether a cell is open, for each table that the text is in.
+  const cells = [false];
   let inPre = false;
-  for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+)/g)) {
+  for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<(?=[/\p{L}_])((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+|<)/gu)) {
     if (comment) continue;
     if (tag !== undefined) {
       const name = /^\/?\s*([^\s/>]+)/.exec(tag)?.[1] ?? '';
@@ -68,12 +69,17 @@ export function markupText(markup, { line, tab = null, only = null, skip = null,
       if (skip?.test(name) && !single) skipping = Math.max(0, skipping + (closes ? -1 : 1));
       if (closes) open.pop();
       else if (!single) open.push(name);
+      if (/^table$/i.test(name) && !single) {
+        if (!closes) cells.push(false);
+        else if (cells.length > 1) cells.pop();
+      }
       // Neither a row nor a cell has to be closed.
-      if (/^(tr|table)$/i.test(name)) inCell = false;
+      if (/^tr$/i.test(name)) cells[cells.length - 1] = false;
+      if (isPage && tab?.test(name) && !closes && cells.at(-1) && !/[\n\t]/.test(last)) add('\t');
       if (/^pre$/i.test(name)) inPre = !closes && !single;
       // One that comes before the last was closed, as old pages have them.
-      if (isPage && !closes && !single && !skipping && line.test(name) && last !== '\n' && !(inCell && last === '\t')) add('\n');
-      if (tab?.test(name)) inCell = !closes && !single;
+      if (isPage && !closes && !single && !skipping && line.test(name) && last !== '\n' && !(last === '\t' && cells.includes(true))) add('\n');
+      if (tab?.test(name)) cells[cells.length - 1] = !closes && !single;
       if ((closes || single) && !skipping) {
         if (line.test(name)) add('\n');
         else if (tab?.test(name)) add('\t');
@@ -207,6 +213,21 @@ async function readOldWord(source) {
 // An import of it leaves out the letters of any language but Western ones.
 const sheetPackage = () => loadPackage('@e965/xlsx', { old: true });
 
+/** A date in Numbers, which are all marked alike: in days from 1904, and maybe with a time of day. */
+function numbersDate(days) {
+  const text = new Date(Date.UTC(1904, 0, 1) + Math.round(days * 24 * 60) * 60 * 1000).toISOString();
+  return text.endsWith('T00:00:00.000Z') ? text.slice(0, 10) : text.slice(0, 16).replace('T', ' ');
+}
+
+/** A number in a format that the package didn't take, as for £ or with dots in a date, once those are marked as plain letters. */
+function inOddFormat(XLSX, cell, date1904) {
+  try {
+    return XLSX.SSF.format(cell.z.replace(/[^\x20-\x7e]|(?<=[a-z])\.(?=[a-z])/gi, '\\$&'), cell.v, { date1904 });
+  } catch {
+    return XLSX.utils.format_cell(cell);
+  }
+}
+
 export async function readSheets(source) {
   const XLSX = await sheetPackage();
   let book;
@@ -228,12 +249,10 @@ export async function readSheets(source) {
       if (address.startsWith('!')) continue;
       // A plain number in full, where a cell on the screen would round it: it may be an account's.
       const isPlain = cell.t === 'n' && (cell.z === 'General' || (!cell.z && cell.w === undefined));
-      // A date in Numbers comes without its time of day, if it has one.
-      if (book.bookType === 'numbers' && cell.z === 'm/d/yy' && !Number.isInteger(cell.v)) cell.z = 'm/d/yy h:mm';
       let shown;
       if (isPlain) shown = String(Number.isSafeInteger(cell.v) ? cell.v : Number(cell.v.toPrecision(15)));
-      // Numbers counts days from 1904, which format_cell doesn't know.
-      else if (cell.t === 'n' && cell.z && cell.w === undefined) shown = XLSX.SSF.format(cell.z, cell.v, { date1904: book.Workbook?.WBProps?.date1904 });
+      else if (cell.t === 'n' && cell.z === 'm/d/yy' && book.bookType === 'numbers') shown = numbersDate(cell.v);
+      else if (cell.t === 'n' && cell.z && cell.w === undefined) shown = inOddFormat(XLSX, cell, book.Workbook?.WBProps?.date1904);
       else shown = XLSX.utils.format_cell(cell);
       if (shown !== '') {
         const { r, c } = XLSX.utils.decode_cell(address);
@@ -323,12 +342,12 @@ export async function readOpenDocument(source, name) {
   return { text, what: 'an OpenDocument file', notes: [ONLY_TEXT] };
 }
 
-const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|tr|blockquote|pre|section|dt|dd|title|hr)$/i, tab: /^(td|th)$/i, isPage: true };
+const HTML_TEXT = { line: /^(p|div|br|h[1-6]|li|[ou]l|dl|dt|dd|table|caption|tr|blockquote|pre|section|article|aside|header|footer|main|nav|figure|figcaption|address|center|title|hr)$/i, tab: /^(td|th)$/i, isPage: true };
 // What a script holds can look like tags.
 const pageText = markup => neat(markupText(markup
   .replace(/<!--[^]*?-->|<(script|style)(?:\s(?:[^>]*[^>/])?)?>[^]*?<\/\1\s*>/gi, '')
   // The last line of a table's cell ends with the cell.
-  .replace(/<\/(?:p|div)>\s*(<\/t[dh]>)/gi, '$1'), HTML_TEXT));
+  .replace(/<\/(?:p|div)>\s*(<\/t[dh]>)/gi, '$1'), HTML_TEXT).replace(/ \t/g, '\t'));
 
 export async function readEpub(source, name, paths) {
   const files = await unpackSome(source, name, paths.filter(path => path === 'META-INF/container.xml' || /\.(opf|x?html?|xml)$/i.test(path)));

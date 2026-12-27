@@ -292,6 +292,8 @@ describe('text files', () => {
     expect(latin.content[0].text).toMatch(/isn't UTF-8.*windows-1252/);
     expect(latin.content[1].text).toBe('café € 5\n');
     expect((await read({ path: 'wide.txt' })).content[1].text).toBe('café\n');
+    put('bare.txt', Buffer.from('One\r\n2\r\ncafé\r\n', 'utf16le'));
+    expect((await read({ path: 'bare.txt' })).content[1].text).toBe('One\r\n2\r\ncafé\r\n');
   });
 
   test('a few wrong bytes don\'t spoil the rest', async () => {
@@ -798,9 +800,17 @@ describe('Office files and e-books', () => {
     put('dates.wk1', XLSX.write({ SheetNames: ['S'], Sheets: { S: sheet } }, { type: 'buffer', bookType: 'wk1' }));
     expect((await read({ path: 'dates.wk1' })).content[1].text).toMatch(/15-Mar-(20)?23/);
     const numbers = createRequire(import.meta.url)('@e965/xlsx/dist/xlsx.zahl.js');
-    const times = { '!ref': 'A1:A2', A1: { t: 'd', v: new Date(Date.UTC(2023, 2, 15)) }, A2: { t: 'd', v: new Date(Date.UTC(2023, 2, 15, 14, 30)) } };
+    const times = { '!ref': 'A1:A3', A3: { t: 'd', v: new Date(Date.UTC(1899, 11, 24)) }, A1: { t: 'd', v: new Date(Date.UTC(2023, 2, 15)) }, A2: { t: 'd', v: new Date(Date.UTC(2023, 2, 15, 14, 30)) } };
     put('dates.numbers', XLSX.write({ SheetNames: ['S'], Sheets: { S: times } }, { type: 'buffer', bookType: 'numbers', numbers, UTC: true }));
-    expect((await read({ path: 'dates.numbers' })).content[1].text).toMatch(/3\/15\/23\n3\/15\/23 14:30/);
+    expect((await read({ path: 'dates.numbers' })).content[1].text).toMatch(/2023-03-15\n2023-03-15 14:30\n1899-12-24$/);
+  });
+
+  test('a number format that isn\'t known doesn\'t spoil the sheet', async () => {
+    const sheet = { '!ref': 'A1:D1', A1: { t: 'n', v: 45000, z: 'dd.mm.yyyy' }, B1: { t: 'n', v: 1234.5, z: '£#,##0.00' }, C1: { t: 'n', v: 7, z: '0 min' }, D1: { t: 's', v: 'end' } };
+    for (const bookType of ['xlsx', 'xls']) {
+      put(`odd.${bookType}`, XLSX.write({ SheetNames: ['S'], Sheets: { S: sheet } }, { type: 'buffer', bookType }));
+      expect((await read({ path: `odd.${bookType}` })).content[1].text).toMatch(/\n15\.03\.2023,"£1,234\.50",7,end$/);
+    }
   });
 
   test('old spreadsheets in the letters of their time', async () => {
@@ -925,10 +935,10 @@ describe('Office files and e-books', () => {
       'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
       'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
       'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
-      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td>\n  <td>d\n e</td><tr><td>f</td><td></table><h2>Five</h2><pre>1\n  2</pre></body></html>',
+      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td>\n  <td>d\n e</td><tr><td>f</td><td></table><h2>Five</h2>\n<aside>One</aside> <aside>a < 2</aside>\n<table><tr><td>Total</td><td><table><tr><td>42</td></tr></table></td></tr>\n<tr><td>g\n<td>h</table><pre>1\n  2</pre></body></html>',
     });
     put('open.epub', await book('OPS/fonts/a.otf'));
-    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td e\nf\nFive\n1\n  2');
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td e\nf\nFive\nOne\na < 2\nTotal\t42\n\ng\th\n1\n  2');
     put('lent.epub', await book('OPS/package/two.xhtml'));
     expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
   });

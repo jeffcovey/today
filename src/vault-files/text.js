@@ -185,6 +185,19 @@ export function readTextPart(source, { name, what = '', notes = [], isMarkdown =
   return { lead: [...said, ...notes].join(' '), text: cut ?? taken.join('\n') };
 }
 
+/** The encoding of a text in letters of two bytes that doesn't say so at its start, or null. */
+export function wideEncoding(source) {
+  const head = source.read(0, 4096);
+  const pairs = head.length >> 1;
+  // Of most letters one byte is zero, always the same one.
+  const zeros = [0, 0];
+  for (let i = 0; i < pairs * 2; i++) if (head[i] === 0) zeros[i % 2]++;
+  if (pairs < 4 || source.size % 2 !== 0) return null;
+  if (zeros[1] > pairs * 0.7 && zeros[0] === 0) return 'utf-16le';
+  if (zeros[0] > pairs * 0.7 && zeros[1] === 0) return 'utf-16be';
+  return null;
+}
+
 /**
  * The readable text in a file of a kind that nothing here knows, as whole
  * words among its other bytes, in one-byte letters or two. Null if there is

@@ -33,7 +33,7 @@ import { fileKind, HEAD_BYTES } from './kind.js';
 import { MissingPackageError } from './packages.js';
 import { openPdf } from './pdf.js';
 import { openTiff, readPicture } from './pictures.js';
-import { bufferSource, fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText, wholeOf, wordsIn } from './text.js';
+import { bufferSource, fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText, wholeOf, wideEncoding, wordsIn } from './text.js';
 
 const options = JSON.parse(process.argv[2]);
 const startedAt = Date.now();
@@ -298,6 +298,8 @@ async function read(file) {
     const picture = await readPicture(source, 'little-known', options.maxImageChars);
     if (!picture.error) return picture;
   }
+  const encoding = wideEncoding(source);
+  if (encoding) return readTextPart(source, { name, encoding, fromLine, fromCharacter });
   const words = wordsIn(source);
   if (words) {
     return say(file, {
