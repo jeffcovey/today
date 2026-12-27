@@ -27,6 +27,7 @@ const SOUND_OR_VIDEO = [
   // An AAC one, and the packets of a broadcast.
   /^\xff[\xf0\xf1\xf8\xf9]/,
   /^G[^]{187}G[^]{187}G/,
+  /^[^]{4}G[^]{191}G[^]{191}G/,
 ];
 
 // Some PDFs have something else first: a byte order mark, a content type, or

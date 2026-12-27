@@ -48,8 +48,16 @@ const unescapeXml = text => text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(\w+)
  */
 export function markupText(markup, { line, tab = null, only = null, skip = null, startsLine = false }) {
   let out = '';
+  // Kept apart, since looking at the end of a text that is still growing is slow.
+  let last = '\n';
+  const add = text => {
+    if (!text) return;
+    out += text;
+    last = text.at(-1);
+  };
   const open = [];
   let skipping = 0;
+  let inCell = false;
   for (const [, comment, cdata, tag, plain] of markup.matchAll(/(<!--[^]*?-->|<\?[^]*?\?>|<![A-Z][^>]*>)|<!\[CDATA\[([^]*?)\]\]>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^>]*)>|([^<]+)/g)) {
     if (comment) continue;
     if (tag !== undefined) {
@@ -60,13 +68,14 @@ export function markupText(markup, { line, tab = null, only = null, skip = null,
       if (closes) open.pop();
       else if (!single) open.push(name);
       // One that comes before the last was closed, as old pages have them.
-      if (startsLine && !closes && !single && !skipping && line.test(name) && /[^\n\t]$/.test(out)) out += '\n';
+      if (startsLine && !closes && !single && !skipping && line.test(name) && last !== '\n' && !(inCell && last === '\t')) add('\n');
+      if (tab?.test(name)) inCell = !closes && !single;
       if ((closes || single) && !skipping) {
-        if (line.test(name)) out += '\n';
-        else if (tab?.test(name)) out += '\t';
+        if (line.test(name)) add('\n');
+        else if (tab?.test(name)) add('\t');
       }
     } else if (!skipping && (!only || only.test(open.at(-1) ?? ''))) {
-      out += cdata ?? unescapeXml(plain);
+      add(cdata ?? unescapeXml(plain));
     }
   }
   return out;
@@ -118,6 +127,9 @@ export function zippedKind(paths, name) {
 const sectioned = sections => sections.map(([title, text]) => [title, neat(text ?? '')]).filter(([, text]) => text)
   .map(([title, text]) => (title ? `--- ${title} ---\n${text}` : text)).join('\n\n');
 
+// Tick boxes and the like, from the font Wingdings.
+const WORD_SYMBOLS = { F0FE: '☑', F052: '☑', F0FD: '☒', F053: '☒', F0A8: '☐', F06F: '☐', F071: '☐', F0FC: '✓', F0FB: '✗', F0E0: '→', F0A7: '▪', F0D8: '➢' };
+
 /** A .docx, its templates and those with macros. */
 export async function readWord(source, name, paths) {
   const wanted = paths.filter(each => /^word\/(document|header|footer|footnotes|endnotes|comments)\d*\.xml$/.test(each));
@@ -128,6 +140,7 @@ export async function readWord(source, name, paths) {
     // The last line of a table's cell ends with the cell.
     .replace(/<(?:\/w:p|w:p(?:\s[^>]*)?\/)>\s*<\/w:tc>/g, '</w:tc>')
     .replace(/<w:noBreakHyphen\/>/g, '<w:t>-</w:t>')
+    .replace(/<w:sym\s[^>]*?w:char="(\w+)"[^>]*>/g, (_all, code) => `<w:t>${WORD_SYMBOLS[code.toUpperCase()] ?? '\ufffd'}</w:t>`)
     .replace(/<w:comment\s[^>]*?w:author="([^"]*)"[^>]*>/g, '$&<w:t>$1: </w:t>'),
   { line: /^w:(p|br|cr|tr)$/, tab: /^w:(tab|tc)$/, only: /:t$/, skip: /^w:tabs$/ }));
   const textOf = kind => {
@@ -191,8 +204,8 @@ export async function readSheets(source) {
     for (const [address, cell] of Object.entries(sheet ?? {})) {
       if (address.startsWith('!')) continue;
       // A plain number in full, where a cell on the screen would round it: it may be an account's.
-      const isPlain = cell.t === 'n' && (cell.z === 'General' || cell.w === undefined);
-      const shown = isPlain ? String(Number(cell.v.toPrecision(15))) : XLSX.utils.format_cell(cell);
+      const isPlain = cell.t === 'n' && (cell.z === 'General' || (!cell.z && cell.w === undefined));
+      const shown = isPlain ? String(Number.isSafeInteger(cell.v) ? cell.v : Number(cell.v.toPrecision(15))) : XLSX.utils.format_cell(cell);
       if (shown !== '') {
         const { r, c } = XLSX.utils.decode_cell(address);
         if (!rows.has(r)) rows.set(r, []);
@@ -235,7 +248,7 @@ export async function readSlides(source, name, paths) {
   if (slides.length === 0) slides = wanted.filter(path => /^ppt\/slides\/[^/]+\.xml$/.test(path)).sort((a, b) => number(a) - number(b));
 
   // A paragraph at the end of a table's cell ends with the cell.
-  const said = path => neat(markupText(read(path).replace(/<\/a:p>(\s*<\/a:txBody>)/g, '$1'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
+  const said = path => neat(markupText(without(read(path), 'mc:Fallback').replace(/<\/a:p>(\s*<\/a:txBody>)/g, '$1'), { line: /^a:(p|br|tr)$/, tab: /^a:tc$/, only: /^a:t$/ }));
   const text = slides.map((path, i) => {
     const others = [...targets(path).values()];
     const hidden = /<p:sld\s[^>]*show="0"/.test(read(path)) ? ' (hidden)' : '';

@@ -256,7 +256,7 @@ async function read(file) {
   const { kind, format } = kindOf(source, names);
 
   if (kind === 'text') {
-    const text = readTextPart(source, { name, isMarkdown: names.some(each => each.endsWith('.md')), fromLine, fromCharacter });
+    const text = readTextPart(source, { name, isMarkdown: names.some(each => each.endsWith('.md')), keepKeys: names.every(each => each.endsWith('.md')), fromLine, fromCharacter });
     if (text) return text;
   }
   if (kind === 'picture') return readPicture(source, format, options.maxImageChars);

@@ -367,6 +367,8 @@ describe('text files', () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/private key/);
     expect(textOf(result)).not.toContain('abc');
+    fs.symlinkSync(path.join(vault, 'server.txt'), path.join(vault, 'server.md'));
+    expect(textOf(await read({ path: 'server.md' }))).not.toContain('abc');
     put('keys.zip', await archiveOf('zip', { 'server.txt': key }));
     expect(textOf(await read({ path: 'keys.zip/server.txt' }))).toMatch(/keys\.zip\/server\.txt holds a private key/);
   });
@@ -790,6 +792,12 @@ describe('Office files and e-books', () => {
     expect((await read({ path: 'empty.xlsx' })).content[0].text).not.toMatch(/too much for the reader/);
   });
 
+  test('a date is given as one, also where the file has only its number', async () => {
+    const sheet = { '!ref': 'A1:A1', A1: { t: 'n', v: 45000, z: 'd-mmm-yyyy' } };
+    put('dates.wk1', XLSX.write({ SheetNames: ['S'], Sheets: { S: sheet } }, { type: 'buffer', bookType: 'wk1' }));
+    expect((await read({ path: 'dates.wk1' })).content[1].text).toMatch(/15-Mar-(20)?23/);
+  });
+
   test('old spreadsheets in the letters of their time', async () => {
     const record = Buffer.from(' Caf\x82 Zo\x89  ', 'latin1');
     const head = Buffer.alloc(32);
@@ -808,13 +816,13 @@ describe('Office files and e-books', () => {
 
   test('Excel, new and old, every sheet', async () => {
     const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Plant', 'Price', 'Note'], ['Rose, red', 12.5, 123456789012], [], ['', '', 'A "new" one']]), 'Plants');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Plant', 'Price', 'Note'], ['Rose, red', 12.5, 1234567890123456], [], ['', '', 'A "new" one']]), 'Plants');
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Shed']]), 'Tools');
     for (const bookType of ['xlsx', 'xls']) {
       put(`list.${bookType}`, XLSX.write(book, { type: 'buffer', bookType }));
       const result = await read({ path: `list.${bookType}` });
       expect(result.content[0].text).toMatch(/a spreadsheet/);
-      expect(result.content[1].text).toBe('--- Sheet: Plants ---\nPlant,Price,Note\n"Rose, red",12.5,123456789012\n,,"A ""new"" one"\n\n--- Sheet: Tools ---\nShed');
+      expect(result.content[1].text).toBe('--- Sheet: Plants ---\nPlant,Price,Note\n"Rose, red",12.5,1234567890123456\n,,"A ""new"" one"\n\n--- Sheet: Tools ---\nShed');
     }
   });
 
@@ -912,10 +920,10 @@ describe('Office files and e-books', () => {
       'META-INF/encryption.xml': `<encryption><enc:CipherReference URI="${locked}"/></encryption>`,
       'OPS/package/book.opf': '<package><manifest><item id="a" href="../text/100%.xhtml"/><item id="b" href="two.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
       'OPS/text/100%.xhtml': '<html><body><p>&ldquo;Hi&rdquo; &mdash; caf&eacute;, &Omega;&amp;&#x3b1;</p></body></html>',
-      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td></tr></table></body></html>',
+      'OPS/package/two.xhtml': '<html><!-- <script> --><script>if (a<b) document.write("<script src=x>")</script><script src="x.js"/><body><p title="a > b">Two<p>Three</p><style><!-- p {}</style><p>Four</p><!-- c --><table><tr><td><p>a</p></td><td><p>b</p></td><tr><td>c</td><td>d</td></table><h2>Five</h2></body></html>',
     });
     put('open.epub', await book('OPS/fonts/a.otf'));
-    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb');
+    expect((await read({ path: 'open.epub' })).content[1].text).toBe('“Hi” — café, Ω&α\n\nTwo\nThree\nFour\na\tb\nc\td\nFive');
     put('lent.epub', await book('OPS/package/two.xhtml'));
     expect(textOf(await read({ path: 'lent.epub' }))).toMatch(/copy-protected/);
   });

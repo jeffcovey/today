@@ -252,7 +252,7 @@ async function readVaultFile(args = {}, ctx = {}) {
   try {
     const source = fileSource(handle.fd);
     if (!file.inner && source.size <= QUICK_BYTES && fileKind(source.read(0, HEAD_BYTES), names).kind === 'text') {
-      const part = readTextPart(source, { name: file.rel, isMarkdown: names.some(name => name.endsWith('.md')), fromLine, fromCharacter });
+      const part = readTextPart(source, { name: file.rel, isMarkdown: names.some(name => name.endsWith('.md')), keepKeys: names.every(name => name.endsWith('.md')), fromLine, fromCharacter });
       if (part) return readerReply(part, { rel: file.rel });
     }
     return readerReply(await runReader(handle.fd, { names, inner: file.inner, ...asked }), { rel: file.rel, ...asked });
@@ -403,7 +403,7 @@ async function listVaultFiles(args = {}, ctx = {}) {
   }
   if (left.closed > 0) notes.push(`${left.closed} folder(s) couldn't be opened.`);
   notes.push(...archiveNotes);
-  if (isArchive && shown.some(entry => entry.modified)) notes.push('Times are as the archive has them, with no time zone.');
+  if (isArchive && shown.some(entry => entry.modified)) notes.push('Times are in UTC or, in some zips, in the zone of the computer that made them.');
   return jsonResult(shown.map(({ rel, isFolder, size, modified }) => ({
     path: rel,
     ...(isFolder ? { type: 'folder' } : { type: 'file', size: size === null ? null : sizeText(size) }),
