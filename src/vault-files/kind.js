@@ -57,7 +57,8 @@ export function fileKind(bytes, names) {
   if (PDF_RE.test(start) || (names.some(name => /\.pdf$/i.test(name)) && PDF_LINE_RE.test(start))) return { kind: 'pdf' };
   if (/^(II\*\0|MM\0\*)/.test(head)) return { kind: 'tiff' };
   if (/^PK(\x03\x04|\x05\x06|\x07\x08)/.test(head)) return { kind: 'zip' };
-  if (isBinary && SINGLE_FILE_RE.test(head)) return { kind: 'packed' };
+  // A short one may have nothing in it that no text has.
+  if ((isBinary || !startsAsUtf8(bytes)) && SINGLE_FILE_RE.test(head)) return { kind: 'packed' };
   // Brotli starts with nothing that tells it.
   if (names.some(name => /\.br$/i.test(name)) && !startsAsUtf8(bytes)) return { kind: 'packed' };
   if (!isBinary) return { kind: 'text' };

@@ -28,7 +28,7 @@
 import fs from 'fs';
 import zlib from 'zlib';
 import { checkArchive, listArchive, MAX_UNPACKED, setDamaged, tooLargeText, unpack, wasDamaged } from './archive.js';
-import { oldSlidePictures, readEpub, readMobi, readOldOffice, readOpenDocument, readSheets, readSlides, readWord, zippedKind } from './documents.js';
+import { isOpenSheet, oldSlidePictures, readEpub, readMobi, readOldOffice, readOpenDocument, readSheets, readSlides, readWord, zippedKind } from './documents.js';
 import { fileKind, HEAD_BYTES } from './kind.js';
 import { MissingPackageError } from './packages.js';
 import { openPdf } from './pdf.js';
@@ -37,7 +37,7 @@ import { bufferSource, fileSource, plainName, READ_MAX_BYTES, readTextPart, size
 
 const options = JSON.parse(process.argv[2]);
 const startedAt = Date.now();
-const MAX_DEPTH = 10;
+const MAX_DEPTH = 20;
 
 // Where memory runs out, this process goes first, and not the server.
 try {
@@ -137,7 +137,7 @@ async function follow(file, inner, forListing) {
     file = { source: result.source, name, names: [name] };
     inner = rest;
   }
-  return { ...file, error: `is more than ${MAX_DEPTH} archives deep` };
+  return { ...file, error: 'is in too many archives inside one another' };
 }
 
 function listing({ name, archive, inner }) {
@@ -182,10 +182,11 @@ async function readZip(file) {
   if (archive.locked) return { error: 'needs a password, so it can\'t be opened here' };
   if (archive.damaged) setDamaged();
   const paths = archive.entries.filter(entry => !entry.isFolder).map(entry => entry.given);
-  const kind = zippedKind(paths, names[0]);
+  let kind = zippedKind(paths, names[0]);
   if (paths.includes('encrypted-package') || (kind && archive.entries.some(entry => entry.encrypted))) return { error: 'needs a password, so it can\'t be opened here' };
-  if (kind === 'sheet' || kind === 'open') {
-    // What reads spreadsheets unpacks them by itself, and looks at neither. Any OpenDocument file may be one.
+  if (kind === 'open' && await isOpenSheet(source, names[0])) kind = 'sheet';
+  if (kind === 'sheet') {
+    // What reads these unpacks them by itself, and looks at neither.
     if (archive.entries.reduce((sum, entry) => sum + (entry.size ?? 0), 0) > MAX_UNPACKED) return { error: tooLargeText };
     await checkArchive(source, names[0]);
   }

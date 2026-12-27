@@ -81,6 +81,8 @@ async function load(data, format) {
     }
   }
   const { default: heic } = await loadPackage('heic-decode');
+  // It knows most names of the format, but not these two.
+  if (/^he(im|is)$/.test(data.toString('latin1', 8, 12))) data = Buffer.concat([data.subarray(0, 8), Buffer.from('heic'), data.subarray(12)]);
   try {
     const all = await heic.all({ buffer: data });
     return { image: await canvasOf(await all[0].decode()), others: all.length - 1 };

@@ -674,6 +674,7 @@ describe('iPhone photos and other pictures', () => {
   test('a HEIC and an AVIF are shown', async () => {
     // 64 × 48 pixels, the left half red and the right half yellow.
     put('photo.heic', Buffer.from(HEIC, 'base64'));
+    put('many.heic', Buffer.from(Buffer.from(HEIC, 'base64').toString('latin1').replace('ftypheic', 'ftypheim'), 'latin1'));
     const canvas = createCanvas(64, 48);
     const context = canvas.getContext('2d');
     context.fillStyle = 'yellow';
@@ -681,7 +682,7 @@ describe('iPhone photos and other pictures', () => {
     context.fillStyle = 'red';
     context.fillRect(0, 0, 32, 48);
     put('photo.avif', canvas.toBuffer('image/avif'));
-    for (const [name, format] of [['photo.heic', 'HEIC'], ['photo.avif', 'AVIF']]) {
+    for (const [name, format] of [['photo.heic', 'HEIC'], ['many.heic', 'HEIC'], ['photo.avif', 'AVIF']]) {
       const result = await read({ path: name });
       expect(result.content[0].text).toBe(`${name}, a ${format} picture of 64 × 48 pixels.`);
       const shown = createCanvas(64, 48).getContext('2d');
@@ -900,9 +901,9 @@ describe('Office files and e-books', () => {
   test('OpenDocument files and e-books', async () => {
     put('note.odt', await archiveOf('zip', {
       mimetype: 'application/vnd.oasis.opendocument.text',
-      'content.xml': '<office:body><text:h>Title</text:h><text:p>One<text:tab/>two<text:s text:c="3"/>three</text:p></office:body>',
+      'content.xml': '<office:body><text:h>Title</text:h><text:p>One<text:tab/>two<text:s text:c="3"/>three<text:s text:c="-1"/>four</text:p></office:body>',
     }));
-    expect((await read({ path: 'note.odt' })).content[1].text).toBe('Title\nOne\ttwo   three');
+    expect((await read({ path: 'note.odt' })).content[1].text).toBe('Title\nOne\ttwo   three four');
     put('book.epub', await archiveOf('zip', {
       mimetype: 'application/epub+zip',
       'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book/content.opf"/></rootfiles></container>',
@@ -1015,6 +1016,10 @@ describe('archives', () => {
     put('scan.pdf.gz', zlib.gzipSync(pdfOf([{ text: LETTER }])));
     for (const name of ['log.txt.gz', 'log.br']) expect((await read({ path: name })).content.map(c => c.text)).toEqual([`${name}, lines 1 to 3 of 3.`, 'one\ntwo\n']);
     expect((await read({ path: 'scan.pdf.gz' })).content[0].text).toMatch(/^scan\.pdf\.gz, a PDF/);
+    // So short that hardly a byte in it isn't a letter.
+    put('note.zst', Buffer.from('KLUv/SAOcQAATWlsayBhbmQgZWdncwo=', 'base64'));
+    expect(textOf(await read({ path: 'note.zst' }))).toMatch(/Milk and eggs/);
+    expect(textOf(await read({ path: 'note.zst' }))).toMatch(/^note\.zst, lines/);
     expect((await list({ folder: 'log.txt.gz' })).error).toMatch(/one compressed file, not a folder/);
   });
 
