@@ -75,7 +75,7 @@ describe('the time log', () => {
     lastSyncWas('-1 minute');
 
     // Written beside the old file with the time of the edit, then moved over
-    // it, as Unison and the like do
+    // it, as file sync tools that keep that time do
     const arriving = file('time/.arriving.tmp');
     fs.writeFileSync(arriving, line('09', 'First') + line('10', 'Edited elsewhere'));
     fs.utimesSync(arriving, new Date(), new Date(Date.now() - 60 * 60000));
