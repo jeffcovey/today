@@ -52,14 +52,16 @@ const allFiles = fs.readdirSync(timeDir)
     mtimeMs: fs.statSync(path.join(timeDir, f)).mtimeMs
   }));
 
-// Check which files need syncing based on modification time
+// Check which files need syncing. A file from another device arrives with the
+// time it was edited there (mtime), which can be before the last sync. Its
+// ctime is when it changed on this disk, which a copy can't set back.
 let filesToSync = allFiles;
 let isIncremental = false;
 
 if (lastSyncDate) {
   filesToSync = allFiles.filter(f => {
     const stat = fs.statSync(f.path);
-    return stat.mtime > lastSyncDate;
+    return Math.max(stat.mtimeMs, stat.ctimeMs) > lastSyncDate.getTime();
   });
   isIncremental = true;
 }
@@ -74,8 +76,8 @@ for (const file of filesToSync) {
   // being rewritten as we read it can come back empty or truncated, and the
   // loader deletes the rows of every processed file before re-inserting — so
   // reporting a torn read destroys cached entries the file still contains
-  // (#508). Skipping it leaves its rows alone, and its mtime stays newer than
-  // the sync watermark, so the next sync picks it up.
+  // (#508). Skipping it leaves its rows alone, and its change times stay newer
+  // than the sync watermark, so the next sync picks it up.
   //
   // Size is compared against what we actually read rather than guessed at by
   // the loader: a file holding only comments or malformed lines reads fine and
