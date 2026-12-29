@@ -423,7 +423,7 @@ describe('against a stand-in for iCloud', () => {
     serve([FULL], { drop });
     const { success, error, changes } = update({ id: 'CARD-1' }, { nickname: 'Ace' });
     expect(success).toBe(false);
-    expect(error).toMatch(/check whether the change was made before trying again$/);
+    expect(error).toMatch(/check in iCloud whether the change was made before trying again\. Today shows it only after the next contacts sync$/);
     expect(changes).toEqual({ nickname: { from: 'Addie', to: 'Ace' } });
   });
 
