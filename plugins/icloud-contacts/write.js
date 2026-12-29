@@ -220,7 +220,9 @@ async function updateContact({ search, updates, dry_run: dryRun = false, max_rep
     throw new Error('iCloud gave no version for this contact, so a change made elsewhere could be lost. Nothing was changed.');
   }
 
-  const unsure = why => new Error(`${why} while updating ${found.fullName}, so check whether the change was made. Trying again is safe`, { cause: { changes } });
+  // No promise that trying again is safe: the name or email it was found by may
+  // just have changed, and the same search could then land on another contact.
+  const unsure = why => new Error(`${why} while updating ${found.fullName}, so check whether the change was made before trying again`, { cause: { changes } });
   let result;
   try {
     result = await client.updateVCard({ vCard: { url, data: text, etag } });
