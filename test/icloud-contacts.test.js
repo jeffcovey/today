@@ -157,7 +157,9 @@ describe('updateCard', () => {
     // A new phone doesn't take a cell's line, and a blank line is no cell.
     expect(after(['TEL;type=CELL:1', 'TEL;type=CELL:3'], { primary_phone: '2', cell_phone: '3' }).lines).toEqual(['TEL;type=CELL:1', 'TEL;type=CELL:3', 'TEL;type=VOICE;type=pref:2']);
     expect(after(['TEL;type=CELL:', 'TEL:3'], { cell_phone: '3' }).changed).toEqual([]);
-    expect(after(['TEL;type=CELL:'], { primary_phone: '2', cell_phone: '3' }).lines).toEqual(['TEL;type=CELL:3', 'TEL;type=VOICE;type=pref:2']);
+    expect(after(['TEL;type=CELL:'], { primary_phone: '2', cell_phone: '3' }).lines).toEqual(['TEL;type=CELL:', 'TEL;type=VOICE:2', 'TEL;type=CELL:3']);
+    expect(after(['TEL;type=CELL;type=pref:', 'TEL;type=HOME:2'], { cell_phone: '3' })).toMatchObject({ shown: '2', changed: ['cell_phone'] });
+    expect(after(['TEL;type=CELL:', 'TEL;type=HOME:2', 'TEL;type=WORK:3'], { primary_phone: '2', cell_phone: '3' }).changed).toEqual([]);
     expect(after(['TEL;type=CELL:1', 'TEL;type=CELL:3', 'TEL;type=CELL:3'], { primary_phone: '2', cell_phone: '3' }).lines)
       .toEqual(['TEL;type=CELL:1', 'TEL;type=CELL:3', 'TEL;type=CELL:3', 'TEL;type=VOICE;type=pref:2']);
     // A mark in quotes goes too.
@@ -239,7 +241,7 @@ describe('updateCard', () => {
 
   test('someone with one name can get a title or a note in two edits, as the refusal says', () => {
     const before = named(';;;;', 'Cher (singer)');
-    expect(() => updateCard(before, { full_name: 'Cher (singer)', first_name: 'Cher' })).toThrow(/For someone with one name, make it the whole name and the first name/);
+    expect(() => updateCard(before, { full_name: 'Cher (singer)', first_name: 'Cher' })).toThrow(/For someone with one name, give it as both the whole name and the first name; then.*with the first name again/);
     const { text } = updateCard(before, { full_name: 'Cher', first_name: 'Cher' });
     expect(updateCard(text, { full_name: 'Cher (singer)', first_name: 'Cher' }).text).toBe(named(';Cher;;;', 'Cher (singer)'));
   });
