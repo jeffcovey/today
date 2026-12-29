@@ -176,34 +176,48 @@ function checkUpdates(updates) {
 
 const squash = text => text.replace(/\s+/g, ' ').trim();
 
+/** The words of a name, for comparing: no case, no punctuation, one spelling of an accent. */
+export const nameWords = text => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+const sharesWord = (a, b) => nameWords(a).some(word => nameWords(b).includes(word));
+
 /**
- * A whole new name as its parts. The old parts settle what the spaces can't:
- * which words are a first name of two words, a middle name, or a title.
+ * A whole name as its parts. Given or old parts settle which words belong
+ * together ("Mary Ann" Lee, Ann "Van Dyke"); where they don't, it refuses
+ * rather than guess.
  */
-function splitName(name, old) {
+function splitName(name, old, given = {}) {
   let rest = squash(name);
-  const parts = { last: '', first: '', middle: '', prefix: '', suffix: '' };
-  if (old.prefix && rest.startsWith(`${old.prefix} `)) {
-    parts.prefix = old.prefix;
-    rest = rest.slice(old.prefix.length + 1);
-  }
-  if (old.suffix && rest.endsWith(` ${old.suffix}`)) {
-    parts.suffix = old.suffix;
-    rest = rest.slice(0, -old.suffix.length - 1).replace(/,$/, '');
-  }
-  parts.first = old.first && `${rest} `.startsWith(`${old.first} `) ? old.first : rest.split(' ')[0];
-  rest = rest.slice(parts.first.length + 1);
-  if (old.last && ` ${rest}`.endsWith(` ${old.last}`)) {
-    parts.last = old.last;
-    parts.middle = rest.slice(0, -old.last.length).trim();
+  const take = (part, atEnd) => {
+    if (!part || !(atEnd ? ` ${rest}`.endsWith(` ${part}`) : `${rest} `.startsWith(`${part} `))) return false;
+    rest = (atEnd ? rest.slice(0, -part.length) : rest.slice(part.length)).trim();
+    return true;
+  };
+  const prefix = take(old.prefix) ? old.prefix : '';
+  const suffix = take(old.suffix, true) ? old.suffix : '';
+  if (suffix) rest = rest.replace(/,$/, '');
+  const tookFirst = take(given.first ?? old.first);
+  const tookLast = take(given.last ?? old.last, true);
+  let first = given.first ?? (tookFirst ? old.first : undefined);
+  let last = given.last ?? (tookLast ? old.last : undefined);
+  let middle = '';
+  if (first !== undefined && last !== undefined) {
+    if (tookFirst && tookLast) middle = rest;
+    else if (old.middle && ` ${rest} `.includes(` ${old.middle} `)) middle = old.middle;
   } else {
-    if (old.middle && rest.startsWith(`${old.middle} `)) {
-      parts.middle = old.middle;
-      rest = rest.slice(old.middle.length + 1);
+    // An old middle name, next to the part that is known.
+    const before = rest;
+    if ((tookFirst || tookLast) && take(old.middle, tookLast) && rest) middle = old.middle;
+    else rest = before;
+    const words = rest ? rest.split(' ') : [];
+    if (words.length > (first === undefined && last === undefined ? 2 : 1)) {
+      throw new CardError(`Can't tell the first name from the last in "${name}". Give the first name and the last name too.`);
     }
-    parts.last = rest;
+    if (first !== undefined) last = rest;
+    else if (last !== undefined) first = rest;
+    else if (words.length === 1 && !old.first && old.last) [first, last] = ['', rest];
+    else [first = '', last = ''] = words;
   }
-  return parts;
+  return { last, first, middle, prefix, suffix };
 }
 
 const joinName = (form, parts) => squash(form.map(part => parts[part]).join(' '));
@@ -222,10 +236,57 @@ function shownParts(shown, parts) {
 }
 
 /**
+ * A name after an update to it: its parts, and the display name.
+ * @param {string} shown - The display name now
+ * @param {object} old - Its parts now
+ */
+function rename(shown, old, { full_name: fullName, first_name: first, last_name: last }) {
+  const given = { ...(first !== undefined && { first }), ...(last !== undefined && { last }) };
+  const hasParts = Object.values(old).some(Boolean);
+
+  if (fullName !== undefined) {
+    const inParts = joinName(NAME_PARTS, old);
+    const same = squash(fullName) === squash(shown);
+    // The same name again, or one that has nothing to do with the parts ("Mom").
+    if ((same && Object.keys(given).length < 2) || (hasParts && !sharesWord(shown, inParts) && !sharesWord(fullName, inParts))) {
+      return { parts: { ...old, ...given }, fullName };
+    }
+    const parts = splitName(fullName, old, given);
+    // A part the display name leaves out isn't changed by a new one.
+    for (const part of ['middle', 'prefix', 'suffix']) {
+      if (!parts[part] && old[part] && !sharesWord(shown, old[part])) parts[part] = old[part];
+    }
+    return { parts, fullName };
+  }
+
+  if (!hasParts && shown) {
+    // A display name alone has the parts in it.
+    if (first !== undefined && last !== undefined) {
+      const fits = `${squash(shown)} `.startsWith(`${first} `) && ` ${squash(shown)}`.endsWith(` ${last}`);
+      return { parts: fits ? splitName(shown, old, given) : { ...old, ...given }, fullName: fits ? shown : `${first} ${last}` };
+    }
+    old = splitName(shown, old);
+  }
+  const parts = { ...old, ...given };
+  const form = shownParts(shown, old);
+  if (form) return { parts, fullName: joinName(form, parts) };
+  // Shown another way ("Example, Ada", "Ada E. (work)"): the old part in it gives way to the new.
+  const swaps = Object.keys(given).filter(part => old[part] && old[part] !== parts[part]);
+  if (swaps.length === 0) return { parts, fullName: shown };
+  const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])(?:${swaps.map(part => literal(old[part])).join('|')})(?![\\p{L}\\p{M}\\p{N}])`, 'giu');
+  return {
+    parts,
+    fullName: shown.replace(pattern, found => parts[swaps.find(part => old[part].toLowerCase() === found.toLowerCase()) ?? swaps[0]]),
+  };
+}
+
+/**
  * Change a card's fields and nothing else.
  *
  * An email, phone or address replaces the one the contacts table shows and
- * keeps its label; the card's others stay.
+ * keeps its label; the card's others stay. An email or phone the card already
+ * has is made the one shown instead.
  *
  * @param {string} text - The card
  * @param {object} updates - New values, by UPDATE_FIELDS name
@@ -236,7 +297,7 @@ export function updateCard(text, updates) {
   const wanted = checkUpdates(updates);
   const card = parseCard(text);
   const version = last(card, 'VERSION')?.value.trim();
-    if (all(card, 'BEGIN').length !== 1 || all(card, 'END').length !== 1 || version !== '3.0') {
+  if (all(card, 'BEGIN').length !== 1 || all(card, 'END').length !== 1 || version !== '3.0') {
     throw new CardError(`This contact's card (vCard ${version || 'of no version'}) can't be edited safely`);
   }
 
@@ -247,17 +308,35 @@ export function updateCard(text, updates) {
     Object.assign(property, { value, params });
     property.raw = foldLine(`${property.group && `${property.group}.`}${property.written}${params}:${value}`);
   };
-  const add = (name, value, params = '', before = last(card, 'END')) => {
+  const add = (name, value, params = '') => {
     const property = { group: '', name, written: name, params, value: null };
-    card.splice(card.indexOf(before), 0, property);
+    card.splice(card.findIndex(p => p.name === 'END'), 0, property);
     write(property, value);
+    return property;
   };
-  const setText = (field, name, property, params, before) => {
+  const setText = (field, name, property, params) => {
     if (wanted[field] === undefined) return;
     const from = property ? clean(property.value) : null;
     note(field, from, wanted[field]);
-    if (!property) add(name, escapeText(wanted[field]), params, before);
+    if (!property) add(name, escapeText(wanted[field]), params);
     else if (from !== wanted[field]) write(property, escapeText(wanted[field]));
+  };
+  // Set the email or phone that is shown: the line shown takes the new value,
+  // unless the card has it on another line or `keep` says to leave the line.
+  const setPrimary = (field, name, params, keep = () => false) => {
+    const value = wanted[field];
+    const now = primary(card, name);
+    if (value === undefined || (now && clean(now.value) === value)) return;
+    note(field, now && clean(now.value), value);
+    let property = all(card, name).find(p => clean(p.value) === value);
+    if (!property && now && !keep(now)) return write(now, escapeText(value));
+    property ??= add(name, escapeText(value), params);
+    if (!now) return;
+    // Shown is the last one marked PREF, else the first.
+    const marked = now.params.includes('PREF');
+    if (marked && !property.params.includes('PREF')) write(property, property.value, `${property.params};TYPE=PREF`);
+    card.splice(card.indexOf(property), 1);
+    card.splice(marked ? card.indexOf(all(card, name).at(-1)) + 1 : card.indexOf(all(card, name)[0]), 0, property);
   };
   // Set some parts of a structured value; the others stay as they were written.
   const setParts = (name, property, values, length, params) => {
@@ -277,63 +356,46 @@ export function updateCard(text, updates) {
 
   if (wanted.full_name !== undefined || wanted.first_name !== undefined || wanted.last_name !== undefined) {
     const before = nameParts(card);
-    let old = before;
-    // A card with a display name alone: its parts are in there.
-    if (!isCompany && shown && !Object.values(before).some(Boolean)) {
-      if (wanted.full_name === undefined && squash(shown).split(' ').length > 2) {
-        throw new CardError(`${shown} has only a display name, so which words are the first or last name isn't known. Give the whole name.`);
-      }
-      old = splitName(shown, before);
-    }
-    const form = shownParts(shown, old);
-    let parts = { ...old };
-    if (wanted.full_name !== undefined && squash(wanted.full_name) !== squash(shown) && form && !isCompany) {
-      parts = splitName(wanted.full_name, old);
-      // A part the display name leaves out isn't changed by a new one.
-      for (const part of NAME_PARTS) if (!form.includes(part)) parts[part] ||= old[part];
-    }
-    if (wanted.first_name !== undefined) parts.first = wanted.first_name;
-    if (wanted.last_name !== undefined) parts.last = wanted.last_name;
+    const { parts, fullName } = isCompany
+      ? { parts: { ...before, first: wanted.first_name ?? before.first, last: wanted.last_name ?? before.last }, fullName: wanted.full_name }
+      : rename(shown, before, wanted);
+    if (fullName !== undefined) wanted.full_name = fullName;
     for (const part of NAME_PARTS) note(`${part}_name`, before[part], parts[part] || null);
     if (NAME_PARTS.some(part => before[part] !== parts[part])) {
       setParts('N', last(card, 'N'), NAME_PARTS.map(part => parts[part]), NAME_PARTS.length);
     }
-    if (!isCompany) wanted.full_name ??= form ? joinName(form, parts) : shown;
   }
 
   if (wanted.organization !== undefined) {
-    // ORG is "Company;Department": the department stays, and may come along
-    // from the contacts table, which shows both.
-    const department = organizationText(organization?.value ?? '').slice(company.length);
-    if (department && wanted.organization.length > department.length && wanted.organization.endsWith(department)) {
-      wanted.organization = wanted.organization.slice(0, -department.length);
+    // "Company", or "Company;Department" as the contacts table shows it. A
+    // department that isn't given stays.
+    const from = organizationText(organization?.value ?? '');
+    if (from !== wanted.organization) {
+      const given = wanted.organization.split(';').map(part => part.trim());
+      setParts('ORG', organization, Object.fromEntries(Object.entries(given).filter(([, part]) => part)), given.length);
+      note('organization', from, organizationText(last(card, 'ORG').value));
     }
-    note('organization', company, wanted.organization);
-    if (company !== wanted.organization) setParts('ORG', organization, [wanted.organization], 1);
     // A company's card shows the company as its name.
-    if (isCompany && shown === company) wanted.full_name ??= wanted.organization;
+    if (isCompany && shown === company) wanted.full_name ??= clean(splitParts(last(card, 'ORG').value)[0]);
   } else if (isCompany && wanted.full_name !== undefined && organization && shown === company) {
-    note('organization', company, wanted.full_name);
     setParts('ORG', organization, [wanted.full_name], 1);
+    note('organization', company, wanted.full_name);
   }
 
   setText('full_name', 'FN', last(card, 'FN'));
   setText('nickname', 'NICKNAME', last(card, 'NICKNAME'));
   setText('job_title', 'TITLE', last(card, 'TITLE'));
-  setText('primary_email', 'EMAIL', primary(card, 'EMAIL'), ';type=INTERNET');
+  setPrimary('primary_email', 'EMAIL', ';type=INTERNET');
 
-  if (wanted.cell_phone === wanted.primary_phone) delete wanted.cell_phone;
-  const phone = primary(card, 'TEL');
-  const isCell = property => /\b(?:cell|iphone)\b/i.test(property?.params ?? '');
-  const hasPhone = number => all(card, 'TEL').some(property => clean(property.value) === number);
-  if (wanted.cell_phone !== undefined && wanted.primary_phone !== undefined && isCell(phone)) {
-    // The one shown is the cell: it takes the cell's number, and the other goes ahead of it.
-    setText('cell_phone', 'TEL', phone);
-    if (!hasPhone(wanted.primary_phone)) setText('primary_phone', 'TEL', undefined, ';type=VOICE', phone);
-  } else {
-    setText('primary_phone', 'TEL', phone);
-    const cell = all(card, 'TEL').find(isCell);
-    if (cell || !hasPhone(wanted.cell_phone)) setText('cell_phone', 'TEL', cell, ';type=CELL');
+  // The cell number's line is the cell's when both are given.
+  const isCell = property => /\b(?:cell|iphone)\b/i.test(property.params);
+  const cell = wanted.cell_phone;
+  setPrimary('primary_phone', 'TEL', ';type=VOICE', property => isCell(property) && cell !== undefined && cell !== wanted.primary_phone);
+  if (cell !== undefined) {
+    const has = property => clean(property.value) === cell;
+    const cells = all(card, 'TEL').filter(isCell);
+    const line = cells.find(property => clean(property.value) !== wanted.primary_phone);
+    if (!cells.some(has) && (line || !all(card, 'TEL').some(has))) setText('cell_phone', 'TEL', line, ';type=CELL');
   }
   setText('notes', 'NOTE', last(card, 'NOTE'));
 

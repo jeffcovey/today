@@ -15,7 +15,7 @@ autoDotenvx();
 
 import { createDAVClient } from 'tsdav';
 import { randomUUID } from 'crypto';
-import { birthdayProperty, contactId, escapeText, foldLine, parseBirthday, readContact, updateCard } from './vcard.js';
+import { birthdayProperty, contactId, escapeText, foldLine, nameWords, parseBirthday, readContact, updateCard } from './vcard.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const entryJson = process.env.ENTRY_JSON || '{}';
@@ -55,7 +55,7 @@ function buildVCard(contact) {
 
   // Organization
   if (contact.organization) {
-    lines.push(`ORG:${escapeText(contact.organization)}`);
+    lines.push(`ORG:${contact.organization.split(';').map(escapeText).join(';')}`);
   }
   if (contact.job_title) {
     lines.push(`TITLE:${escapeText(contact.job_title)}`);
@@ -106,7 +106,7 @@ async function getClient() {
   });
 }
 
-const words = text => ` ${text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()} `;
+const words = text => ` ${nameWords(text).join(' ')} `;
 
 // Find vCard by search criteria (for update/delete): a contact's id, any of its
 // emails, or its name. A whole name wins over names it is only a part of, and
@@ -114,6 +114,7 @@ const words = text => ` ${text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p
 async function findVCard(client, addressBook, search) {
   const vcards = await client.fetchVCards({ addressBook });
   const matches = [];
+  const name = search.name?.trim().normalize('NFC').toLowerCase();
   const partial = [];
 
   for (const vcard of vcards) {
@@ -128,9 +129,9 @@ async function findVCard(client, addressBook, search) {
     } else if (search.email) {
       const email = search.email.trim().toLowerCase();
       if (contact.emails?.some(e => e.toLowerCase() === email)) matches.push(match);
-    } else if (search.name?.trim()) {
-      if (fullName.toLowerCase() === search.name.trim().toLowerCase()) matches.push(match);
-      else if (words(search.name).trim() && words(fullName).includes(words(search.name))) partial.push(match);
+    } else if (name) {
+      if (fullName.normalize('NFC').toLowerCase() === name) matches.push(match);
+      else if (words(name).trim() && words(fullName).includes(words(name))) partial.push(match);
     }
   }
 

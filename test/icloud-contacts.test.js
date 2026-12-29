@@ -71,7 +71,7 @@ describe('updateCard', () => {
     ['nickname', { nickname: 'Ace' }, 'NICKNAME:Addie', 'NICKNAME:Ace'],
     ['first name', { first_name: 'Ida' }, ['N:Example;Ada;Marie;Dr.;Jr.', 'FN:Dr. Ada Marie Example Jr.'], ['N:Example;Ida;Marie;Dr.;Jr.', 'FN:Dr. Ida Marie Example Jr.']],
     ['last name', { last_name: 'Tester' }, ['N:Example;Ada;Marie;Dr.;Jr.', 'FN:Dr. Ada Marie Example Jr.'], ['N:Tester;Ada;Marie;Dr.;Jr.', 'FN:Dr. Ada Marie Tester Jr.']],
-    ['organization, keeping the department', { organization: 'New; Co' }, 'ORG:Sample Works\\, Inc.;Research;', 'ORG:New\\; Co;Research;'],
+    ['organization, keeping the department', { organization: 'New, Co' }, 'ORG:Sample Works\\, Inc.;Research;', 'ORG:New\\, Co;Research;'],
     ['title', { job_title: 'Chief' }, 'TITLE:Engineer', 'TITLE:Chief'],
     ['email, keeping its label and the other one', { primary_email: 'ada@example.net' }, 'EMAIL;type=INTERNET;type=HOME;type=pref:ada@example.com', 'EMAIL;type=INTERNET;type=HOME;type=pref:ada@example.net'],
     ['phone, keeping its label and the others', { primary_phone: '+1 555 0199' }, 'TEL;type=HOME;type=VOICE;type=pref:+1 555 0100', 'TEL;type=HOME;type=VOICE;type=pref:+1 555 0199'],
@@ -86,7 +86,7 @@ describe('updateCard', () => {
 
   test('reads back what it wrote, for every field', () => {
     const updates = {
-      full_name: 'Zoë; "Zo" O\\Neil, X', first_name: 'Zoë', last_name: 'O\\Neil', nickname: 'Z,o', organization: 'A\\;B,C', job_title: 'a\\nb',
+      full_name: 'Zoë; "Zo" O\\Neil, X', first_name: 'Zoë', last_name: 'O\\Neil', nickname: 'Z,o', organization: 'A;B,\\C', job_title: 'a\\nb',
       primary_email: 'zoe@example.com', primary_phone: '555', cell_phone: '556', birthday: '2000-02-29', notes: 'x\n\ny; z\\n',
       street: '1 A St\nRear', location_city: 'B, C', location_state: 'D', postal_code: '1', location_country: 'E',
     };
@@ -127,6 +127,23 @@ describe('updateCard', () => {
     // One number, given twice or already there, is one line.
     expect(phones(['TEL;type=HOME:1'], { primary_phone: '2', cell_phone: '2' })).toEqual(['TEL;type=HOME:2']);
     expect(phones(['TEL;type=HOME:1'], { cell_phone: '1' })).toEqual(['TEL;type=HOME:1']);
+    // An old cell number still gives way when the new one is the phone's too.
+    expect(phones(['TEL;type=HOME:1', 'TEL;type=CELL:9'], { primary_phone: '2', cell_phone: '2' })).toEqual(['TEL;type=HOME:2', 'TEL;type=CELL:2']);
+  });
+
+  test('an email or phone the card has already becomes the one shown, and none is lost', () => {
+    const after = (before, updates) => {
+      const { text, changes } = updateCard(card('FN:Bo Bare', ...before), updates);
+      const { emails, primary_email, phones, primary_phone } = readContact(text);
+      return { changed: Object.keys(changes), emails, primary_email, phones, primary_phone };
+    };
+    expect(after(['EMAIL;type=HOME:a@example.com', 'item1.EMAIL:b@example.com'], { primary_email: 'b@example.com' }))
+      .toMatchObject({ changed: ['primary_email'], emails: ['b@example.com', 'a@example.com'], primary_email: 'b@example.com' });
+    expect(after(['TEL;type=CELL:1', 'TEL;type=HOME:2'], { primary_phone: '2', cell_phone: '3' })).toMatchObject({ phones: ['2', '3'], primary_phone: '2' });
+    expect(after(['TEL;type=CELL:1', 'TEL;type=HOME:2'], { primary_phone: '2', cell_phone: '1' }))
+      .toMatchObject({ changed: ['primary_phone'], phones: ['2', '1'], primary_phone: '2' });
+    expect(after(['TEL;TYPE=CELL;TYPE=PREF:1'], { primary_phone: '2', cell_phone: '3' })).toMatchObject({ phones: ['3', '2'], primary_phone: '2' });
+    expect(after(['TEL;TYPE=CELL;TYPE=PREF:1', 'TEL;type=HOME:2', 'TEL:4'], { primary_phone: '2' })).toMatchObject({ phones: ['1', '4', '2'], primary_phone: '2' });
   });
 
   test('takes the organization and birthday as the contacts table shows them', () => {
@@ -134,15 +151,37 @@ describe('updateCard', () => {
     const { organization, birthday } = readContact(before);
     expect(updateCard(before, { organization, birthday })).toEqual({ text: before, changes: {} });
     expect(edit(before, { organization: 'New Works;Research' }).added).toEqual(['ORG:New Works;Research;']);
+    expect(edit(before, { organization: 'Sample Works;Sales' }).added).toEqual(['ORG:Sample Works;Sales;']);
+    const noCompany = card('FN:Bo Bare', 'ORG:;Research');
+    expect(updateCard(noCompany, { organization: ';Research' }).changes).toEqual({});
+    expect(edit(noCompany, { organization: 'Sample Works' })).toMatchObject({
+      added: ['ORG:Sample Works;Research'], changes: { organization: { from: ';Research', to: 'Sample Works;Research' } },
+    });
     expect(updateCard(before, { birthday: '1604-03-05' }).changes).toEqual({});
   });
 
   test('a whole new name keeps the parts it still has', () => {
     const name = (before, full_name) => updateCard(card(...before), { full_name }).text;
-    expect(name(['N:Lee;Mary Ann;;;', 'FN:Mary Ann Lee'], 'Mary Ann Van Dyke')).toContain('N:Van Dyke;Mary Ann;;;\r\nFN:Mary Ann Van Dyke');
+    expect(name(['N:Lee;Mary Ann;;;', 'FN:Mary Ann Lee'], 'Mary Ann Sample')).toContain('N:Sample;Mary Ann;;;\r\nFN:Mary Ann Sample');
     expect(name(['N:Van Dyke;Jo;;;', 'FN:Jo Van Dyke'], 'Jo Q Van Dyke')).toContain('N:Van Dyke;Jo;Q;;\r\n');
     expect(name(['N:Lee;Mary;Q;;', 'FN:Mary Q Lee'], 'Mary Lee')).toContain('N:Lee;Mary;;;\r\n');
+    expect(name(['N:Smith;;;Mr.;', 'FN:Mr. Smith'], 'Mr. Jones')).toContain('N:Jones;;;Mr.;\r\n');
     expect(updateCard(FULL, { full_name: 'Dr. Ada Marie Sample Jr.' }).text).toContain('N:Sample;Ada;Marie;Dr.;Jr.\r\n');
+  });
+
+  test('a whole new name that could be split two ways needs its first and last name', () => {
+    const before = card('N:Lee;Mary;;;', 'FN:Mary Lee');
+    expect(() => updateCard(before, { full_name: 'Mary Ann Sample' })).toThrow(/Give the first name and the last name too/);
+    expect(edit(before, { full_name: 'Mary Ann Sample', first_name: 'Mary Ann', last_name: 'Sample' }).added).toEqual(['N:Sample;Mary Ann;;;', 'FN:Mary Ann Sample']);
+    expect(edit(before, { full_name: 'Mary Ann Lee', first_name: 'Mary Ann', last_name: 'Lee' }).added).toEqual(['N:Lee;Mary Ann;;;', 'FN:Mary Ann Lee']);
+  });
+
+  test('a display name written another way than the parts still changes with them', () => {
+    const names = (n, fn, updates) => edit(card(`N:${n};;;`, `FN:${fn}`), updates).added;
+    expect(names('Smith;Robert', 'Bob Smith', { full_name: 'Bob Jones' })).toEqual(['N:Jones;Bob;;;', 'FN:Bob Jones']);
+    expect(names('Smith;John', 'JOHN SMITH', { full_name: 'John Jones' })).toEqual(['N:Jones;John;;;', 'FN:John Jones']);
+    expect(names('Smith;Robert', 'Bob Smith', { last_name: 'Jones' })).toEqual(['N:Jones;Robert;;;', 'FN:Bob Jones']);
+    expect(names('Smith;John', 'Smith, John (Work)', { last_name: 'Jones', first_name: 'Jon' })).toEqual(['N:Jones;Jon;;;', 'FN:Jones\\, Jon (Work)']);
   });
 
   test('a display name that is not made of the name stays', () => {
@@ -151,8 +190,10 @@ describe('updateCard', () => {
     expect(edit(card('N:;;;;', 'FN:June Example'), { last_name: 'Sample' }).added).toEqual(['N:Sample;June;;;', 'FN:June Sample']);
     // With more words, which are the last name is a guess it doesn't make.
     const threeWords = card('N:;;;;', 'FN:Mary Ann Lee');
-    expect(() => updateCard(threeWords, { last_name: 'Sample' })).toThrow(/Give the whole name/);
-    expect(edit(threeWords, { full_name: 'Mary Ann Sample', first_name: 'Mary Ann', last_name: 'Sample' }).added).toEqual(['N:Sample;Mary Ann;;;', 'FN:Mary Ann Sample']);
+    expect(() => updateCard(threeWords, { last_name: 'Sample' })).toThrow(/Give the first name and the last name too/);
+    expect(() => updateCard(threeWords, { full_name: 'Mary Ann Sample' })).toThrow(/Give the first name and the last name too/);
+    expect(edit(threeWords, { first_name: 'Mary Ann', last_name: 'Lee' }).added).toEqual(['N:Lee;Mary Ann;;;']);
+    expect(edit(threeWords, { first_name: 'Mary Ann', last_name: 'Sample' }).added).toEqual(['N:Sample;Mary Ann;;;', 'FN:Mary Ann Sample']);
   });
 
   test('a new display name leaves alone the parts the old one did not show', () => {
@@ -332,6 +373,8 @@ describe('against a stand-in for iCloud', () => {
     expect(changed({ name: 'Andre' })).toMatch(/No contact found/);
     expect(changed({ name: 'राम' })).toMatch(/No contact found/);
     expect(changed({ name: 'andr\u00e9a' })).toBe('CARD-6');
+    cards.push(bare('CARD-8', 'Andr\u00e9a Test'), bare('CARD-9', 'Andr\u00e9a Test-Lee'));
+    expect(changed({ name: 'Andr\u00e9a Test' })).toEqual(['CARD-6', 'CARD-8']);
   });
 
   test('a cell number a new contact was given is the one an edit replaces', () => {
@@ -342,7 +385,7 @@ describe('against a stand-in for iCloud', () => {
 
   test('a new contact is escaped too', () => {
     serve([]);
-    run('write.js', { action: 'create', full_name: 'Bo Bare', first_name: 'Bo', last_name: 'Bare', organization: 'A; B, C', birthday: '1960-03-05', notes: 'x\\y\nz' });
-    expect(readContact(state().puts[0].body)).toMatchObject({ organization: 'A; B, C', birthday: '1960-03-05', notes: 'x\\y\nz' });
+    run('write.js', { action: 'create', full_name: 'Bo Bare', first_name: 'Bo', last_name: 'Bare', organization: 'A;B, C', birthday: '1960-03-05', notes: 'x\\y\nz' });
+    expect(readContact(state().puts[0].body)).toMatchObject({ organization: 'A;B, C', birthday: '1960-03-05', notes: 'x\\y\nz' });
   });
 });
