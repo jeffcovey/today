@@ -207,8 +207,7 @@ async function updateContact(search, updates, dryRun = false) {
       success: true,
       message: `No change: ${found.fullName} already has that`,
       id: found.uid,
-      changes,
-      needs_sync: false
+      changes
     };
   }
 

@@ -432,9 +432,9 @@ async function cmdEdit(nameOrSearch, options) {
 
   // Build updates from options
   const updates = {};
-  // The plugin works out the first and last name, knowing the ones there now.
   if (options.name) updates.full_name = options.name;
   if (options.firstName) updates.first_name = options.firstName;
+  if (options.middleName) updates.middle_name = options.middleName;
   if (options.lastName) updates.last_name = options.lastName;
   if (options.newEmail) updates.primary_email = options.newEmail;
   if (options.phone) updates.primary_phone = options.phone;
@@ -655,8 +655,9 @@ program
   .description('Edit an existing contact')
   .option('--id <id>', 'Contact ID (for disambiguation)')
   .option('--email <email>', 'Find by email (for disambiguation)')
-  .option('--name <name>', 'Update full name')
+  .option('--name <name>', 'Update the name shown (with --first-name and --last-name)')
   .option('--first-name <firstName>', 'Update first name')
+  .option('--middle-name <middleName>', 'Update middle name')
   .option('--last-name <lastName>', 'Update last name')
   .option('--new-email <newEmail>', 'Update email address')
   .option('--phone <phone>', 'Update phone number')
