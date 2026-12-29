@@ -154,7 +154,15 @@ describe('updateCard', () => {
     expect(after(['TEL;type=CELL:1', 'TEL;type=CELL:3'], { primary_phone: '1', cell_phone: '3' }).changed).toEqual([]);
     expect(after(['TEL;type=CELL:1', 'TEL;type=HOME:2'], { primary_phone: '1', cell_phone: '2' }).lines).toEqual(['TEL;type=CELL:2', 'TEL;type=HOME;type=pref:1']);
     expect(after(['TEL;type=HOME:1', 'TEL;type=HOME:3'], { primary_phone: '2', cell_phone: '3' }).lines).toEqual(['TEL;type=HOME:2', 'TEL;type=HOME:3']);
-    // Letters are part of a number.
+    // A new phone doesn't take a cell's line, and a blank line is no cell.
+    expect(after(['TEL;type=CELL:1', 'TEL;type=CELL:3'], { primary_phone: '2', cell_phone: '3' }).lines).toEqual(['TEL;type=CELL:1', 'TEL;type=CELL:3', 'TEL;type=VOICE;type=pref:2']);
+    expect(after(['TEL;type=CELL:', 'TEL:3'], { cell_phone: '3' }).changed).toEqual([]);
+    // A mark in quotes goes too.
+    expect(after(['TEL;type=HOME:5', 'TEL;TYPE="PREF":6'], { primary_phone: '5' }).lines).toEqual(['TEL;type=HOME;type=pref:5', 'TEL:6']);
+    expect(after(['TEL;type=HOME:5', 'TEL;TYPE="CELL,PREF":6'], { primary_phone: '5' }).lines).toEqual(['TEL;type=HOME;type=pref:5', 'TEL;TYPE="CELL":6']);
+    // Letters and other digits are part of a number; punctuation isn't.
+    expect(after(['TEL;type=HOME:5', 'TEL;type=WORK:1-800-SAMPLE'], { primary_phone: '1 800 sample' }).lines).toEqual(['TEL;type=HOME:5', 'TEL;type=WORK;type=pref:1 800 sample']);
+    expect(after(['TEL;type=CELL:０９０-１２３４'], { cell_phone: '０９０-９９９９' }).changed).toEqual(['cell_phone']);
     expect(after(['TEL;type=CELL:1-800-SAMPLE'], { cell_phone: '1-800-TESTER' }).lines).toEqual(['TEL;type=CELL:1-800-TESTER']);
   });
 
@@ -189,10 +197,11 @@ describe('updateCard', () => {
     ['Lee;Mary;Ann;;', 'Mary Ann Lee', { first_name: 'Mary Ann' }, ['N:Lee;Mary Ann;;;']],
     // Someone shown by a name that isn't in the parts stays that way.
     ['Example;June;;;', 'Mom', { last_name: 'Sample' }, ['N:Sample;June;;;']],
-    ['Smith;Robert;;;', 'Bob Smith', { first_name: 'Rob' }, ['N:Smith;Rob;;;']],
+    ['Smith;Robert;;;', 'Bob Smith', { full_name: 'Bob Smith', first_name: 'Rob' }, ['N:Smith;Rob;;;']],
+    ['Example Jr.;Ada;;;Jr.', 'Ada Example\\, Jr.', { last_name: 'Tester' }, ['N:Tester;Ada;;;Jr.', 'FN:Ada Tester']],
     ['Example;June;Marie;;', 'Mom', { full_name: 'Mother' }, ['FN:Mother']],
     // A whole name with its parts, as far as there are any.
-    ['Smith;Robert;;;', 'Bob Smith', { full_name: 'Bob Jones', last_name: 'Jones' }, ['N:Jones;Robert;;;', 'FN:Bob Jones']],
+    ['Smith;Robert;;;', 'Bob Smith', { full_name: 'Bob Jones', first_name: 'Robert', last_name: 'Jones' }, ['N:Jones;Robert;;;', 'FN:Bob Jones']],
     ['Smith;John;;;', 'Smith\\, John', { full_name: 'Smith, Jon', first_name: 'Jon' }, ['N:Smith;Jon;;;', 'FN:Smith\\, Jon']],
     ['Example;Ada;Marie;;', 'Ada M. Example', { full_name: 'Ada M. Sample', last_name: 'Sample' }, ['N:Sample;Ada;Marie;;', 'FN:Ada M. Sample']],
     ['Lee;Mary;Q;;', 'Mary Q Lee', { full_name: 'Mary Lee', first_name: 'Mary' }, ['N:Lee;Mary;;;', 'FN:Mary Lee']],
@@ -212,7 +221,11 @@ describe('updateCard', () => {
   test.each([
     ['Lee;Mary;;;', 'Mary Lee', { full_name: 'Mary Sample' }, /Give those as well/],
     ['Smith;Robert;;;', undefined, { full_name: 'Ann Lee' }, /Give those as well/],
-    ['Lee;Mary;;;', 'Mary Lee', { full_name: 'Mary Ann Sample', first_name: 'Mary Ann' }, /Give the new last name as well/],
+    ['Lee;Mary;;;', 'Mary Lee', { full_name: 'Mary Ann Sample', first_name: 'Mary Ann' }, /Give the last name as well/],
+    ['Smith;Robert;;;', 'Bobby', { full_name: 'Robert Jones', first_name: 'Robert' }, /Give the last name as well/],
+    ['Smith;Robert;;;', 'Bob Smith', { full_name: 'Ann Lee', last_name: 'Lee' }, /Give the first name as well/],
+    [';;;;', 'Mary Ann Lee', { full_name: 'Mary Ann Lee', last_name: 'Lee' }, /Give both the first and the last name/],
+    [';John;;;', 'John Smith', { last_name: 'Jones' }, /Give the whole name as well/],
     ['Smith;Robert;;;', 'Bob Smith', { last_name: 'Jones' }, /Give the whole name as well/],
     ['Smith;John;;;', 'Smith\\, John', { first_name: 'Jon' }, /Give the whole name as well/],
     [';;;;', 'June Example', { first_name: 'Ann', last_name: 'Lee' }, /Give the whole name as well/],
