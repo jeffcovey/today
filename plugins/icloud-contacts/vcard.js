@@ -215,6 +215,7 @@ function rename(shown, old, { full_name: fullName, first_name: first, middle_nam
   // A middle name that is now part of the first or last name.
   if (middle === undefined && old.middle && ['first', 'last'].some(part => parts[part] !== old[part] && hasName(parts[part], old.middle))) parts.middle = '';
   const words = text => text && `"${text}"`;
+  const oneName = ' For someone with one name, make it the whole name and the first name in one edit, then add the rest to the whole name.';
 
   if (fullName !== undefined) {
     if (squash(fullName) === squash(shown) && Object.keys(given).length === 0) return { parts, fullName };
@@ -229,7 +230,7 @@ function rename(shown, old, { full_name: fullName, first_name: first, middle_nam
     for (const [part, label] of [['first', 'first name'], ['last', 'last name']]) {
       if (given[part] !== undefined || (old[part] && hasName(fullName, old[part]))) continue;
       if (old[part]) throw new CardError(`The ${label} on the card is ${words(old[part])}, which isn't in ${words(fullName)}. Give the ${label} as well.`);
-      if (!hasParts && uncovered) throw new CardError(`Give both the first and the last name with ${words(fullName)}.`);
+      if (!hasParts && uncovered) throw new CardError(`Give both the first and the last name with ${words(fullName)}.${oneName}`);
     }
     // What the old display name showed and the new one doesn't is gone.
     for (const part of ['middle', 'prefix', 'suffix']) {
@@ -243,7 +244,7 @@ function rename(shown, old, { full_name: fullName, first_name: first, middle_nam
     const all = Object.values(given);
     if (!all.every(part => hasName(shown, part))) throw new CardError(`This contact is shown as ${words(shown)}. Give the whole name as well.`);
     if ((first === undefined || last === undefined) && nameWords(shown).length > nameWords(all.join(' ')).length) {
-      throw new CardError(`This contact is shown as ${words(shown)}. Give both the first and the last name.`);
+      throw new CardError(`This contact is shown as ${words(shown)}. Give both the first and the last name.${oneName}`);
     }
     return { parts, fullName: shown };
   }
@@ -298,24 +299,29 @@ export function updateCard(text, updates) {
     if (!property) add(name, escapeText(wanted[field]), params);
     else if (from !== wanted[field]) write(property, escapeText(wanted[field]));
   };
-  // Set the email or phone that is shown: the line that has it already, else
-  // the line shown now. The line `kept` is left alone; when the one shown can't
-  // be `taken` for a new value, it goes on `spare` or a line of its own.
-  const setPrimary = (field, name, sameAs, params, { kept, spare, taken = () => true } = {}) => {
-    const value = wanted[field];
-    if (value === undefined) return;
-    const now = primary(card, name);
-    const from = now ? clean(now.value) : null;
-    if (from === value && now !== kept) return;
-    note(field, from, value);
-    let property = all(card, name).find(p => p !== kept && sameAs(clean(p.value), value)) ?? (now && now !== kept && taken(now) ? now : spare);
-    if (property) write(property, escapeText(value));
-    else property = add(name, escapeText(value), params);
+  // Make a line the one shown: it takes the mark from any other.
+  const markPrimary = (name, property) => {
     if (primary(card, name) === property) return;
     for (const other of all(card, name)) {
       const unmarked = other.params.replace(/;(?:type=)?(?:pref|"pref")(?=;|$)/gi, '').replace(/(?<=[="])pref,|,pref(?=[;,"]|$)/gi, '');
       write(other, other.value, other === property ? `${unmarked};type=pref` : unmarked);
     }
+  };
+  // Set the email or phone that is shown: the line that has it already, else
+  // the line shown now. The line `kept` is left alone; when the one shown can't
+  // be `taken` for a new value, it goes on `spare` or a line of its own.
+  const setPrimary = (field, name, sameAs, params, { kept, spare, taken = () => true } = {}) => {
+    const value = wanted[field];
+    if (value === undefined) return undefined;
+    const now = primary(card, name);
+    const from = now ? clean(now.value) : null;
+    if (from === value && now !== kept) return now;
+    note(field, from, value);
+    let property = all(card, name).find(p => p !== kept && sameAs(clean(p.value), value)) ?? (now && now !== kept && taken(now) ? now : spare);
+    if (property) write(property, escapeText(value));
+    else property = add(name, escapeText(value), params);
+    markPrimary(name, property);
+    return property;
   };
   // Set some parts of a structured value; the others stay as they were written.
   const setParts = (name, property, values, length, params) => {
@@ -375,21 +381,24 @@ export function updateCard(text, updates) {
   const digits = text => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}+*#]/gu, '') || text;
   const sameNumber = (a, b) => digits(a) === digits(b);
   const phones = all(card, 'TEL');
-  const cells = phones.filter(property => number(property) && /\b(?:cell|iphone)\b/i.test(property.params));
+  const labelled = phones.filter(property => /\b(?:cell|iphone)\b/i.test(property.params));
+  const cells = labelled.filter(number);
+  const blank = labelled.find(property => !number(property));
   if (cell === undefined || phone === undefined || sameNumber(phone, cell)) {
     setPrimary('primary_phone', 'TEL', sameNumber, ';type=VOICE');
     if (cell !== undefined && !cells.some(property => sameNumber(number(property), cell)) &&
         (cells.length > 0 || !all(card, 'TEL').some(property => sameNumber(number(property), cell)))) {
-      setText('cell_phone', 'TEL', cells[0], ';type=CELL');
+      setText('cell_phone', 'TEL', cells[0] ?? blank, ';type=CELL');
     }
   } else {
     // A phone and another number for the cell: the cell gets its line first,
     // and a phone that was on it moves, to the line the cell's number leaves.
     const kept = cells.find(property => sameNumber(number(property), cell)) ??
-      cells.find(property => !sameNumber(number(property), phone)) ?? cells[0];
-    const spare = phones.find(property => property !== kept && sameNumber(number(property), cell));
-    setPrimary('primary_phone', 'TEL', sameNumber, ';type=VOICE', { kept, spare, taken: property => !cells.includes(property) });
+      cells.find(property => !sameNumber(number(property), phone)) ?? blank ?? cells[0];
+    const spare = phones.find(property => !labelled.includes(property) && sameNumber(number(property), cell));
+    const line = setPrimary('primary_phone', 'TEL', sameNumber, ';type=VOICE', { kept, spare, taken: property => !labelled.includes(property) });
     if (!(kept ? [kept] : all(card, 'TEL')).some(property => sameNumber(number(property), cell))) setText('cell_phone', 'TEL', kept, ';type=CELL');
+    markPrimary('TEL', line);
   }
   setText('notes', 'NOTE', last(card, 'NOTE'));
 

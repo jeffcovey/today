@@ -157,6 +157,9 @@ describe('updateCard', () => {
     // A new phone doesn't take a cell's line, and a blank line is no cell.
     expect(after(['TEL;type=CELL:1', 'TEL;type=CELL:3'], { primary_phone: '2', cell_phone: '3' }).lines).toEqual(['TEL;type=CELL:1', 'TEL;type=CELL:3', 'TEL;type=VOICE;type=pref:2']);
     expect(after(['TEL;type=CELL:', 'TEL:3'], { cell_phone: '3' }).changed).toEqual([]);
+    expect(after(['TEL;type=CELL:'], { primary_phone: '2', cell_phone: '3' }).lines).toEqual(['TEL;type=CELL:3', 'TEL;type=VOICE;type=pref:2']);
+    expect(after(['TEL;type=CELL:1', 'TEL;type=CELL:3', 'TEL;type=CELL:3'], { primary_phone: '2', cell_phone: '3' }).lines)
+      .toEqual(['TEL;type=CELL:1', 'TEL;type=CELL:3', 'TEL;type=CELL:3', 'TEL;type=VOICE;type=pref:2']);
     // A mark in quotes goes too.
     expect(after(['TEL;type=HOME:5', 'TEL;TYPE="PREF":6'], { primary_phone: '5' }).lines).toEqual(['TEL;type=HOME;type=pref:5', 'TEL:6']);
     expect(after(['TEL;type=HOME:5', 'TEL;TYPE="CELL,PREF":6'], { primary_phone: '5' }).lines).toEqual(['TEL;type=HOME;type=pref:5', 'TEL;TYPE="CELL":6']);
@@ -232,6 +235,13 @@ describe('updateCard', () => {
     [';;;;', 'Mary Ann Lee', { last_name: 'Lee' }, /Give both the first and the last name/],
   ])('asks rather than guess: %s shown as %s, with %j', (n, fn, updates, message) => {
     expect(() => updateCard(named(n, fn), updates)).toThrow(message);
+  });
+
+  test('someone with one name can get a title or a note in two edits, as the refusal says', () => {
+    const before = named(';;;;', 'Cher (singer)');
+    expect(() => updateCard(before, { full_name: 'Cher (singer)', first_name: 'Cher' })).toThrow(/For someone with one name, make it the whole name and the first name/);
+    const { text } = updateCard(before, { full_name: 'Cher', first_name: 'Cher' });
+    expect(updateCard(text, { full_name: 'Cher (singer)', first_name: 'Cher' }).text).toBe(named(';Cher;;;', 'Cher (singer)'));
   });
 
   test('reports every part of a name that changes', () => {
