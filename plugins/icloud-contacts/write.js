@@ -172,7 +172,7 @@ async function createContact(contact) {
 
 // Update an existing contact: only the fields in updates change, and the rest of
 // the card goes back as it came
-async function updateContact(search, updates, dryRun = false) {
+async function updateContact({ search, updates, dry_run: dryRun = false, max_replaced_note: maxReplacedNote }) {
   const client = await getClient();
   const addressBooks = await client.fetchAddressBooks();
 
@@ -201,7 +201,7 @@ async function updateContact(search, updates, dryRun = false) {
   }
 
   const { url, etag, data } = found.vcard;
-  const { text, changes } = updateCard(data, updates);
+  const { text, changes } = updateCard(data, updates, { maxReplacedNote });
   if (dryRun) {
     return { success: true, dry_run: true, message: `Would update contact: ${found.fullName}`, id: found.uid, changes, needs_sync: false };
   }
@@ -220,7 +220,7 @@ async function updateContact(search, updates, dryRun = false) {
     throw new Error('iCloud gave no version for this contact, so a change made elsewhere could be lost. Nothing was changed.');
   }
 
-  const unsure = why => new Error(`${why} while updating ${found.fullName}, so check whether the change was made`, { cause: { changes } });
+  const unsure = why => new Error(`${why} while updating ${found.fullName}, so check whether the change was made. Trying again is safe`, { cause: { changes } });
   let result;
   try {
     result = await client.updateVCard({ vCard: { url, data: text, etag } });
@@ -301,8 +301,9 @@ async function main() {
         result = await createContact(entry);
         break;
       case 'update':
-        // entry contains { search, updates }, and dry_run to see the change only
-        result = await updateContact(entry.search, entry.updates, entry.dry_run);
+        // entry contains { search, updates }, dry_run to see the change only, and
+        // max_replaced_note to refuse replacing a longer note
+        result = await updateContact(entry);
         break;
       case 'delete':
         // entry contains { search }

@@ -39,7 +39,13 @@ beforeEach(() => {
   card = ['BEGIN:VCARD', 'VERSION:3.0', 'N:Example;Ada;;;', 'FN:Ada Example', 'EMAIL;type=HOME:ada@example.com', 'NOTE:Old note', 'UID:CARD-1', 'END:VCARD', ''].join('\r\n');
   sync();
   write = jest.fn(async (type, entry) => {
-    const { text: updated, changes } = updateCard(card, entry.updates);
+    let result;
+    try {
+      result = updateCard(card, entry.updates, { maxReplacedNote: entry.max_replaced_note });
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+    const { text: updated, changes } = result;
     if (!entry.dry_run) {
       card = updated;
       sync();
@@ -62,7 +68,7 @@ test('is a dry run unless told otherwise', async () => {
   expect(text(result)).toMatch(/Dry run: nothing was changed\. Would change Ada Example: birthday \(none\) → 1951-12-09/);
   expect(json(result)).toMatchObject({ dry_run: true, changes: { birthday: { from: null, to: '1951-12-09' } }, contact: { birthday: null } });
   expect(write).toHaveBeenCalledWith('contacts', {
-    action: 'update', search: { id: 'CARD-1' }, updates: { birthday: '1951-12-09' }, dry_run: true,
+    action: 'update', search: { id: 'CARD-1' }, updates: { birthday: '1951-12-09' }, dry_run: true, max_replaced_note: 500,
   }, { db, sourceFilter: SOURCE });
   expect(card).toBe(before);
 });
@@ -108,12 +114,14 @@ test('a note is added to on the card, and a long one is replaced only when that 
   card = card.replace('NOTE:Old note', `NOTE:${long}`);
   sync();
   expect(json(await edit({ birthday: '1951-12-09' })).contact.notes.length).toBeLessThan(long.length);
+  // It goes by the note on the card, which may be longer than Today's copy.
+  db.exec("UPDATE contacts SET notes = 'Short'");
   for (const dry_run of [true, false]) {
     const refused = await edit({ notes: `${long} And more.`, dry_run });
     expect(refused.isError).toBe(true);
     expect(text(refused)).toMatch(/use add_to_notes.*replace_long_note: true/);
   }
-  expect(write).toHaveBeenCalledTimes(1);
+  expect(readContact(card).notes).toBe(long);
 
   await edit({ add_to_notes: 'And more.', dry_run: false });
   expect(readContact(card).notes).toBe(`${long}\nAnd more.`);

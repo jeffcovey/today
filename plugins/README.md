@@ -292,7 +292,7 @@ The write command creates or updates entries. It's required for `read-write` plu
 - JSON object with `success` boolean and entry details
 - Exit code 0 on success, non-zero on failure
 
-**Contacts:** the entry is `{ "action": "update", "search": { "id": "..." }, "updates": { ... }, "dry_run": true }`. An update changes only the fields in `updates` (`add_to_notes` adds to the note) and answers with `changes`, as `{ "field": { "from": old, "to": new } }`. With `dry_run` it writes nothing and answers with `"dry_run": true` as well, also when there is nothing to change. An error after which the change may have been made carries `changes` too. The MCP tool `edit_contact` relies on both.
+**Contacts:** the entry is `{ "action": "update", "search": { "id": "..." }, "updates": { ... }, "dry_run": true }`. An update changes only the fields in `updates` (`add_to_notes` adds to the note) and answers with `changes`, as `{ "field": { "from": old, "to": new } }`. With `dry_run` it writes nothing and answers with `"dry_run": true` as well, also when there is nothing to change. With `max_replaced_note` it refuses to replace a note on the card longer than that many characters. An error after which the change may have been made carries `changes` too. The MCP tool `edit_contact` relies on all of this.
 
 **Example entry for starting a timer (no end_time):**
 

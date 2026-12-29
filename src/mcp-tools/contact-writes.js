@@ -92,12 +92,6 @@ async function editContact(args, ctx) {
   if (!check.ok) return errorResult(check.error.replace('title is required', 'name is required').replace('Title mismatch', 'Name mismatch'));
   const { updates, error } = buildUpdates(args);
   if (error) return errorResult(`${error} Nothing was changed.`);
-  // search_contacts shows only the start of a long note, so a caller may be
-  // about to replace text it has never seen.
-  if (updates.notes && (row.notes || '').length > NOTES_CHARS && args.replace_long_note !== true) {
-    return errorResult(`The note is ${row.notes.length} characters long, and search_contacts shows only the first ${NOTES_CHARS}. ` +
-      'To add to it, use add_to_notes. To replace all of it, send replace_long_note: true. Nothing was changed.');
-  }
   const { source, error: sourceError } = await (ctx.getWritableSource || getWritableSource)('contacts', row.source);
   if (source?.sourceId !== row.source) {
     return errorResult(`${row.source}, where this contact is from, can't be written to: ${sourceError || 'it is not enabled'}. Nothing was changed.`);
@@ -106,6 +100,9 @@ async function editContact(args, ctx) {
   const dryRun = isDryRun(args);
   const write = ctx.writeEntryAndSync || writeEntryAndSync;
   const entry = { action: 'update', search: { id: remoteEventId(row) }, updates, dry_run: dryRun };
+  // search_contacts shows only the start of a long note, so the caller may be
+  // about to replace text it has never seen.
+  if (args.replace_long_note !== true) entry.max_replaced_note = NOTES_CHARS;
   const result = await write('contacts', entry, { db: ctx.db, sourceFilter: row.source });
   const written = result.writeResult;
   const replaced = replacedBy(row, written?.changes);

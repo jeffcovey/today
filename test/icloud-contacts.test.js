@@ -397,6 +397,14 @@ describe('against a stand-in for iCloud', () => {
     expect(state().puts).toBeUndefined();
   });
 
+  test('refuses to replace a note longer than the caller may have seen', () => {
+    serve([FULL]);
+    const entry = { action: 'update', search: { id: 'CARD-1' }, max_replaced_note: 10 };
+    expect(run('write.js', { ...entry, updates: { notes: 'x' } })).toMatchObject({ success: false, error: expect.stringMatching(/The note on the card is \d+ characters long/) });
+    expect(state().puts).toBeUndefined();
+    expect(run('write.js', { ...entry, updates: { add_to_notes: 'x' } })).toMatchObject({ success: true });
+  });
+
   test('a card changed elsewhere is not overwritten', () => {
     serve([FULL], { changedElsewhere: true });
     const result = update({ id: 'CARD-1' }, { notes: 'mine' });

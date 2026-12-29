@@ -282,10 +282,12 @@ function rename(shown, old, { full_name: fullName, first_name: first, middle_nam
  * @param {string} text - The card
  * @param {object} updates - New values, by UPDATE_FIELDS name. add_to_notes
  *   adds to the note on the card instead of replacing it.
+ * @param {object} [options] - maxReplacedNote: refuse to replace a longer note,
+ *   for a caller that may have seen only the start of it
  * @returns {{text: string, changes: object}} The new card, and what changed
  *   as { field: { from, to } }. With no changes, text is the card as given.
  */
-export function updateCard(text, updates) {
+export function updateCard(text, updates, { maxReplacedNote = Infinity } = {}) {
   const card = parseCard(text);
   const wanted = checkUpdates(withAddedNote(updates, last(card, 'NOTE')));
   const version = last(card, 'VERSION')?.value.trim();
@@ -414,6 +416,10 @@ export function updateCard(text, updates) {
     markPrimary('TEL', line);
   }
   setText('notes', 'NOTE', last(card, 'NOTE'));
+  if (updates.add_to_notes === undefined && changes.notes?.from?.length > maxReplacedNote) {
+    throw new CardError(`The note on the card is ${changes.notes.from.length} characters long, and may not have been seen whole. ` +
+      'To add to it, use add_to_notes. To replace all of it, send replace_long_note: true. Nothing was changed.');
+  }
 
   if (wanted.birthday !== undefined) {
     const property = last(card, 'BDAY');
