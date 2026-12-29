@@ -7,7 +7,7 @@
 //
 // Supported actions:
 // - create: Add a new contact
-// - update: Update an existing contact (search + updates)
+// - update: Update an existing contact (search + updates; dry_run changes nothing)
 // - delete: Delete a contact (search criteria)
 
 import { autoDotenvx } from '../../bin/lib/dotenvx-loader.js';
@@ -172,7 +172,7 @@ async function createContact(contact) {
 
 // Update an existing contact: only the fields in updates change, and the rest of
 // the card goes back as it came
-async function updateContact(search, updates) {
+async function updateContact(search, updates, dryRun = false) {
   const client = await getClient();
   const addressBooks = await client.fetchAddressBooks();
 
@@ -210,6 +210,10 @@ async function updateContact(search, updates) {
       changes,
       needs_sync: false
     };
+  }
+
+  if (dryRun) {
+    return { success: true, dry_run: true, message: `Would update contact: ${found.fullName}`, id: found.uid, changes, needs_sync: false };
   }
 
   // Without the etag, the write would replace whatever is there by now.
@@ -296,8 +300,8 @@ async function main() {
         result = await createContact(entry);
         break;
       case 'update':
-        // entry contains { search, updates }
-        result = await updateContact(entry.search, entry.updates);
+        // entry contains { search, updates }, and dry_run to see the change only
+        result = await updateContact(entry.search, entry.updates, entry.dry_run);
         break;
       case 'delete':
         // entry contains { search }

@@ -333,6 +333,14 @@ describe('against a stand-in for iCloud', () => {
     expect(run('read.js').entries.map(e => [e.id, e.birthday])).toEqual([['CARD-9', undefined], ['CARD-1', '1951-12-09']]);
   });
 
+  test('a dry run shows the change and sends nothing', () => {
+    serve([FULL]);
+    expect(run('write.js', { action: 'update', search: { id: 'CARD-1' }, updates: { nickname: 'Ace' }, dry_run: true })).toMatchObject({
+      success: true, dry_run: true, needs_sync: false, changes: { nickname: { from: 'Addie', to: 'Ace' } },
+    });
+    expect(state().puts).toBeUndefined();
+  });
+
   test('a card changed elsewhere is not overwritten', () => {
     serve([FULL], { changedElsewhere: true });
     const result = update({ id: 'CARD-1' }, { notes: 'mine' });

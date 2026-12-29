@@ -89,7 +89,7 @@ export async function upcomingBirthdays(args, ctx) {
   }, lead(text, note));
 }
 
-function contactRecord(c) {
+export function contactRecord(c) {
   const meta = parseJson(c.metadata, {});
   const notes = cap(c.notes, NOTES_CHARS);
   const emails = Array.isArray(meta.emails) ? meta.emails.map(e => (typeof e === 'string' ? e : e?.value)).filter(Boolean) : [];

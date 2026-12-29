@@ -7,7 +7,7 @@
  *                    task, start a timer, add a diary entry). Hidden and
  *                    refused when `[mcp] read_only = true`.
  *   - 'destructive': deletes or moves data, rewrites in bulk, or writes to an
- *                    outside service (calendar update/delete, YNAB). Hidden
+ *                    outside service (calendar update/delete, contacts, YNAB). Hidden
  *                    and refused unless `[mcp] allow_destructive = true`, and
  *                    always refused on a read-only connection.
  *
