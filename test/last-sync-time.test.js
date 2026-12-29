@@ -42,30 +42,46 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('a time log edited an hour after its last sync', () => {
-  test.each(['America/New_York', 'UTC', 'Asia/Tokyo'])('is read again in %s', async zone => {
+describe('the time log', () => {
+  const line = (hour, description) => `2026-12-01T${hour}:00:00-05:00|2026-12-01T${hour}:30:00-05:00|${description}\n`;
+  const descriptions = () => db.prepare('SELECT description FROM time_logs ORDER BY start_time').all().map(r => r.description);
+  const write = (...lines) => fs.writeFileSync(file('time/2026-12.md'), lines.join(''));
+  const syncLog = () => sync('markdown-time-tracking', 'time-logs', { directory: fromRepo('time'), days_to_sync: 36500 });
+  const lastSyncWas = when => db.prepare("UPDATE sync_metadata SET last_synced_at = datetime('now', ?)").run(when);
+
+  beforeEach(() => fs.mkdirSync(file('time')));
+
+  test.each(['America/New_York', 'UTC', 'Asia/Tokyo'])('is read again only if it changed after the last sync, in %s', async zone => {
     process.env.TZ = zone; // the reader inherits it
-    const line = (hour, description) => `2026-12-01T${hour}:00:00-05:00|2026-12-01T${hour}:30:00-05:00|${description}\n`;
-    const descriptions = () => db.prepare('SELECT description FROM time_logs ORDER BY start_time').all().map(r => r.description);
-    fs.mkdirSync(file('time'));
-    const log = file('time/2026-12.md');
-    const syncLog = () => sync('markdown-time-tracking', 'time-logs', { directory: fromRepo('time'), days_to_sync: 36500 });
-    const written = hoursAgo => fs.utimesSync(log, new Date(), new Date(Date.now() - hoursAgo * 3600000));
-
-    fs.writeFileSync(log, line('09', 'First'));
+    write(line('09', 'First'));
     expect((await syncLog()).success).toBe(true);
-    db.prepare("UPDATE sync_metadata SET last_synced_at = datetime('now', '-2 hours')").run();
 
-    // Changed before that sync, by its time: nothing to read
-    fs.writeFileSync(log, line('09', 'Not looked at'));
-    written(3);
+    // The file system says when a file changed, and no test can set that back:
+    // move the sync instead
+    lastSyncWas('+1 minute');
+    write(line('09', 'Not looked at'));
     await syncLog();
     expect(descriptions()).toEqual(['First']);
 
-    fs.writeFileSync(log, line('09', 'First') + line('10', 'Second'));
-    written(1);
+    lastSyncWas('-1 minute');
+    write(line('09', 'First'), line('10', 'Second'));
     await syncLog();
     expect(descriptions()).toEqual(['First', 'Second']);
+  });
+
+  test('is read when an edit from another device arrives after a later sync', async () => {
+    write(line('09', 'First'));
+    await syncLog();
+    lastSyncWas('-1 minute');
+
+    // Written beside the old file with the time of the edit, then moved over
+    // it, as file sync tools that keep that time do
+    const arriving = file('time/.arriving.tmp');
+    fs.writeFileSync(arriving, line('09', 'First') + line('10', 'Edited elsewhere'));
+    fs.utimesSync(arriving, new Date(), new Date(Date.now() - 60 * 60000));
+    fs.renameSync(arriving, file('time/2026-12.md'));
+    await syncLog();
+    expect(descriptions()).toEqual(['First', 'Edited elsewhere']);
   });
 });
 
