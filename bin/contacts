@@ -439,18 +439,13 @@ async function cmdEdit(nameOrSearch, options) {
 
   // Build updates from options
   const updates = {};
-  if (options.name) {
-    updates.full_name = options.name;
-    const nameParts = options.name.split(' ');
-    if (nameParts.length >= 2) {
-      updates.first_name = nameParts[0];
-      updates.last_name = nameParts.slice(1).join(' ');
-    }
-  }
+  // The plugin works out the first and last name, knowing the ones there now.
+  if (options.name) updates.full_name = options.name;
   if (options.firstName) updates.first_name = options.firstName;
   if (options.lastName) updates.last_name = options.lastName;
   if (options.newEmail) updates.primary_email = options.newEmail;
   if (options.phone) updates.primary_phone = options.phone;
+  if (options.cell) updates.cell_phone = options.cell;
   if (options.organization) updates.organization = options.organization;
   if (options.title) updates.job_title = options.title;
   if (options.address) updates.street = options.address;
@@ -460,16 +455,6 @@ async function cmdEdit(nameOrSearch, options) {
   if (options.country) updates.location_country = options.country;
   if (options.birthday) updates.birthday = options.birthday;
   if (options.notes) updates.notes = options.notes;
-
-  // Handle multiple phone numbers for edit
-  if (options.phone || options.cell) {
-    const phones = [];
-    if (options.phone) phones.push(options.phone);
-    if (options.cell && options.cell !== options.phone) phones.push(options.cell);
-    if (phones.length > 0) {
-      updates.metadata = JSON.stringify({ emails: [], phones });
-    }
-  }
 
   if (Object.keys(updates).length === 0) {
     console.error(colors.red('✗') + ' No updates specified.');
