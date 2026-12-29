@@ -2025,7 +2025,7 @@ export async function writeEntryAndSync(pluginType, entry, options = {}) {
   // Write via plugin
   const writeResult = await writePluginEntry(source.plugin.name, source.sourceName, entry);
   if (!writeResult.success) {
-    return { success: false, error: writeResult.error };
+    return { success: false, error: writeResult.error, writeResult: writeResult.data };
   }
 
   // Sync if db context provided

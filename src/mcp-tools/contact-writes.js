@@ -13,7 +13,7 @@
 import { getWritableSource, writeEntryAndSync } from '../plugin-loader.js';
 import { verifyTitle, isDryRun, jsonResult, errorResult } from '../mcp-safeguards.js';
 import { remoteEventId } from './calendar-writes.js';
-import { contactRecord } from './contacts.js';
+import { contactRecord, NOTES_CHARS } from './contacts.js';
 import { cap, freshen, isMissingTable, lead, parseJson } from './_medium-reads-helpers.js';
 
 /** Each argument, and the field of the contacts plugin it sets. */
@@ -70,9 +70,15 @@ const describe = changes => Object.entries(changes)
 /** Whether a row shows the changes. A part of the name the table has no column for can't tell. */
 function shows(row, changes) {
   const { phones = [], street, postal_code } = parseJson(row.metadata);
-  const stored = { ...row, street, postal_code };
+  const stored = { ...row, street: row.street || street, postal_code: row.postal_code || postal_code };
   return Object.entries(changes).every(([field, { to }]) =>
     (field === 'cell_phone' ? phones.includes(to) : !(field in stored) || (stored[field] || null) === to));
+}
+
+/** The old values that go in the write log, as a handler's `replaced`. */
+function replacedBy(row, changes = {}) {
+  const old = Object.entries(changes).filter(([, { from }]) => from).map(([field, { from }]) => [field, from]);
+  return old.length > 0 ? { replaced: { contact: row.full_name, ...Object.fromEntries(old) } } : {};
 }
 
 async function editContact(args, ctx) {
@@ -85,9 +91,11 @@ async function editContact(args, ctx) {
   if (!check.ok) return errorResult(check.error.replace('title is required', 'name is required').replace('Title mismatch', 'Name mismatch'));
   const { updates, error } = buildUpdates(args);
   if (error) return errorResult(`${error} Nothing was changed.`);
-  const shown = contactRecord(row);
-  if (shown.notes_truncated && updates.notes?.startsWith(shown.notes)) {
-    return errorResult('notes starts with the shortened note search_contacts shows, so the rest of it would be lost. ' +
+  // The start of a long note, as search_contacts shows it, without what follows.
+  const oldNotes = (row.notes || '').trim();
+  if (oldNotes.length > NOTES_CHARS && updates.notes?.includes(oldNotes.slice(0, NOTES_CHARS).trim()) &&
+      !updates.notes.includes(oldNotes.slice(0, NOTES_CHARS + 20))) {
+    return errorResult('notes has only the shortened note that search_contacts shows, so the rest of it would be lost. ' +
       'Get the whole note from a dry run\'s changes. Nothing was changed.');
   }
   const { source, error: sourceError } = await (ctx.getWritableSource || getWritableSource)('contacts', row.source);
@@ -100,7 +108,9 @@ async function editContact(args, ctx) {
   const entry = { action: 'update', search: { id: remoteEventId(row) }, updates, dry_run: dryRun };
   const result = await write('contacts', entry, { db: ctx.db, sourceFilter: row.source });
   const written = result.writeResult;
-  if (written?.success === false) return errorResult(written.message || written.error);
+  const replaced = replacedBy(row, written?.changes);
+  // `replaced` is logged with an error too: the change may have been made.
+  if (written?.success === false) return { ...errorResult(written.message || written.error), ...replaced };
   if (!result.success && !result.partialSuccess) return errorResult(result.error);
   if (dryRun && !written.dry_run) return errorResult(`${row.source} doesn't do dry runs, so the change may have been made. Check the contact.`);
 
@@ -109,7 +119,7 @@ async function editContact(args, ctx) {
     const text = Object.keys(changes).length > 0
       ? `Dry run: nothing was changed. Would change ${row.full_name}: ${describe(changes)}. Call again with dry_run: false to apply.`
       : `Dry run: nothing would change. ${row.full_name} already has that.`;
-    return jsonResult({ dry_run: true, changes, contact: shown }, lead(text, note));
+    return jsonResult({ dry_run: true, changes, contact: contactRecord(row) }, lead(text, note));
   }
 
   // The address book has the change. Whether the local copy shows it is
@@ -122,11 +132,7 @@ async function editContact(args, ctx) {
   const text = Object.keys(changes).length > 0
     ? `Changed ${row.full_name}: ${describe(changes)}.`
     : `No change: ${row.full_name} already has that. Nothing was sent.`;
-  const replaced = Object.fromEntries(Object.entries(changes).filter(([, { from }]) => from).map(([field, { from }]) => [field, from]));
-  return {
-    ...jsonResult({ dry_run: false, changes, contact: contactRecord(now || row) }, lead(text, syncNote)),
-    ...(Object.keys(replaced).length > 0 && { replaced: { contact: row.full_name, ...replaced } }),
-  };
+  return { ...jsonResult({ dry_run: false, changes, contact: contactRecord(now || row) }, lead(text, syncNote)), ...replaced };
 }
 
 export const tools = [

@@ -202,6 +202,10 @@ async function updateContact(search, updates, dryRun = false) {
 
   const { url, etag, data } = found.vcard;
   const { text, changes } = updateCard(data, updates);
+  if (dryRun) {
+    return { success: true, dry_run: true, message: `Would update contact: ${found.fullName}`, id: found.uid, changes, needs_sync: false };
+  }
+
   if (Object.keys(changes).length === 0) {
     return {
       success: true,
@@ -209,10 +213,6 @@ async function updateContact(search, updates, dryRun = false) {
       id: found.uid,
       changes
     };
-  }
-
-  if (dryRun) {
-    return { success: true, dry_run: true, message: `Would update contact: ${found.fullName}`, id: found.uid, changes, needs_sync: false };
   }
 
   // Without the etag, the write would replace whatever is there by now.
@@ -224,7 +224,7 @@ async function updateContact(search, updates, dryRun = false) {
   try {
     result = await client.updateVCard({ vCard: { url, data: text, etag } });
   } catch (error) {
-    throw new Error(`Lost the connection while updating ${found.fullName}, so check whether the change was made: ${error.message}`, { cause: error });
+    throw new Error(`Lost the connection while updating ${found.fullName}, so check whether the change was made: ${error.message}`, { cause: { error, changes } });
   }
 
   if (result.status === 412) {
@@ -315,7 +315,9 @@ async function main() {
   } catch (error) {
     console.log(JSON.stringify({
       success: false,
-      error: error.message
+      error: error.message,
+      // What an update that may have gone through would have replaced
+      ...(error.cause?.changes && { changes: error.cause.changes })
     }));
     process.exit(1);
   }

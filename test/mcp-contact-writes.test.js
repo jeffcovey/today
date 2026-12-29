@@ -22,8 +22,9 @@ let write;
 
 /** Put the card in the contacts table, as a sync does. */
 function sync() {
-  const { emails, phones, street, postal_code, ...contact } = readContact(card);
-  const row = { ...contact, id: `${SOURCE}:${contact.id}`, source: SOURCE, metadata: JSON.stringify({ emails, phones, street, postal_code }) };
+  const { emails, phones, ...contact } = readContact(card);
+  const row = { ...contact, id: `${SOURCE}:${contact.id}`, source: SOURCE, ...(emails || phones || contact.street
+    ? { metadata: JSON.stringify({ emails, phones, street: contact.street, postal_code: contact.postal_code }) } : {}) };
   const columns = Object.keys(row);
   db.prepare(`INSERT OR REPLACE INTO contacts (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...Object.values(row));
 }
@@ -95,15 +96,24 @@ test('a new address is shown whole, with what is left of the old one', async () 
   expect(json(result).changes.address).toEqual({ from: '1 Old St, Oldtown, ST, 11111, USA', to: '2 New St, Newtown, ST, 11111, USA' });
 });
 
+test('a postal code is seen where the table keeps it, with or without a street', async () => {
+  card = card.replace(/EMAIL.*\r\n/, 'ADR:;;;Oldtown;;;\r\n');
+  db.exec('DELETE FROM contacts');
+  sync();
+  expect(text(await edit({ postal_code: '11111', dry_run: false }))).not.toMatch(/doesn't show/);
+});
+
 test('a long note is not replaced by the shortened one search_contacts shows', async () => {
   const long = 'All of it matters. '.repeat(40).trim();
   card = card.replace('NOTE:Old note', `NOTE:${long}`);
   sync();
   const shown = json(await edit({ birthday: '1951-12-09' })).contact.notes;
   expect(shown.length).toBeLessThan(long.length);
-  const refused = await edit({ notes: `${shown} And more.`, dry_run: false });
-  expect(refused.isError).toBe(true);
-  expect(text(refused)).toMatch(/the rest of it would be lost/);
+  for (const notes of [`${shown} And more.`, `${shown.slice(0, -1)} And more.`, `${shown.slice(0, -1)}... more`, `Before: ${shown}`]) {
+    const refused = await edit({ notes, dry_run: false });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/the rest of it would be lost/);
+  }
   const whole = json(await edit({ notes: 'x' })).changes.notes.from;
   expect(whole).toBe(long);
   const added = await edit({ notes: `${whole} And more.`, dry_run: false });
@@ -160,6 +170,11 @@ test('passes on why the address book refused', async () => {
 
   const twice = { success: true, writeResult: { success: false, error: 'multiple_matches', message: 'Multiple contacts match. Please be more specific.' } };
   expect((await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => twice })).isError).toBe(true);
+
+  // When the change may have been made, what it replaced is logged.
+  const lost = { success: false, error: 'Lost the connection', changes: { notes: { from: 'Old note', to: 'x' } } };
+  const unsure = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => ({ success: false, error: lost.error, writeResult: lost }) });
+  expect(unsure).toMatchObject({ isError: true, replaced: { contact: 'Ada Example', notes: 'Old note' } });
 });
 
 test('a change made but not yet read back is a success with a note', async () => {

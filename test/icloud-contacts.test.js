@@ -380,6 +380,9 @@ describe('against a stand-in for iCloud', () => {
     expect(run('write.js', { action: 'update', search: { id: 'CARD-1' }, updates: { nickname: 'Ace' }, dry_run: true })).toMatchObject({
       success: true, dry_run: true, needs_sync: false, changes: { nickname: { from: 'Addie', to: 'Ace' } },
     });
+    expect(run('write.js', { action: 'update', search: { id: 'CARD-1' }, updates: { nickname: 'Addie' }, dry_run: true })).toMatchObject({
+      success: true, dry_run: true, needs_sync: false, changes: {},
+    });
     expect(state().puts).toBeUndefined();
   });
 
@@ -399,9 +402,10 @@ describe('against a stand-in for iCloud', () => {
 
   test('a lost connection does not claim that nothing changed', () => {
     serve([FULL], { drop: true });
-    const { success, error } = update({ id: 'CARD-1' }, { notes: 'mine' });
+    const { success, error, changes } = update({ id: 'CARD-1' }, { nickname: 'Ace' });
     expect(success).toBe(false);
     expect(error).toMatch(/check whether the change was made/);
+    expect(changes).toEqual({ nickname: { from: 'Addie', to: 'Ace' } });
   });
 
   test('finds a contact by any email, and by whole words of a name', () => {
