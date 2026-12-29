@@ -172,9 +172,9 @@ test('says so when there is nothing to change', async () => {
 
 test('passes on why the address book refused', async () => {
   const refused = { success: false, error: 'Ada Example was changed elsewhere at the same moment. Nothing was changed here; try again.' };
-  const result = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => refused });
+  const result = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => ({ ...refused, writeResult: refused }) });
   expect(result.isError).toBe(true);
-  expect(text(result)).toMatch(/changed elsewhere/);
+  expect(text(result)).toMatch(/changed elsewhere.*try again\.$/);
 
   const twice = { success: true, writeResult: { success: false, error: 'multiple_matches', message: 'Multiple contacts match. Please be more specific.' } };
   expect((await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => twice })).isError).toBe(true);
@@ -183,10 +183,24 @@ test('passes on why the address book refused', async () => {
   const lost = { success: false, error: 'Lost the connection', changes: { notes: { from: 'Old note', to: 'x' } } };
   const unsure = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => ({ success: false, error: lost.error, writeResult: lost }) });
   expect(unsure).toMatchObject({ isError: true, replaced: { contact: 'Ada Example', notes: 'Old note' } });
+
+  // A plugin that was stopped has no answer to pass on.
+  const stopped = async () => ({ success: false, error: 'Plugin write timed out after 8 minutes' });
+  expect(text(await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: stopped }))).toMatch(/8 minutes\. Check in the address book itself whether the change was made/);
+  expect(text(await edit({ notes: 'x' }, { writeEntryAndSync: stopped }))).toMatch(/8 minutes$/);
 });
 
 test('a change made but not yet read back is a success with a note', async () => {
   const changes = { notes: { from: 'Old note', to: 'x' } };
+  let locked = false;
+  const lockedDb = { prepare: (sql) => { if (locked) throw new Error('database is locked'); return db.prepare(sql); } };
+  const unread = await edit({ notes: 'x', dry_run: false }, {
+    db: lockedDb,
+    writeEntryAndSync: async () => { locked = true; return { success: true, writeResult: { success: true, changes } }; },
+  });
+  expect(unread).toMatchObject({ replaced: { notes: 'Old note' } });
+  expect(unread.isError).toBeUndefined();
+  expect(text(unread)).toMatch(/Changed Ada Example.*\nToday's copy can't be read just now: database is locked/);
   const behind = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => ({ success: true, writeResult: { success: true, changes } }) });
   expect(behind.isError).toBeUndefined();
   expect(text(behind)).toMatch(/Changed Ada Example.*\nToday's copy doesn't show the change yet/);

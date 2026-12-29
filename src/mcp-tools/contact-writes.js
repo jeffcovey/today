@@ -108,7 +108,10 @@ async function editContact(args, ctx) {
   const replaced = replacedBy(row, written?.changes);
   // `replaced` is logged with an error too: the change may have been made.
   if (written?.success === false) return { ...errorResult(written.message || written.error), ...replaced };
-  if (!result.success && !result.partialSuccess) return errorResult(result.error);
+  if (!result.success && !result.partialSuccess) {
+    // The plugin was stopped before it could answer, perhaps after the write.
+    return errorResult(dryRun ? result.error : `${result.error}. Check in the address book itself whether the change was made before trying again.`);
+  }
   if (dryRun && !written.dry_run) {
     return { ...errorResult(`${row.source} doesn't do dry runs, so the change may have been made. Check the contact.`), ...replaced };
   }
@@ -123,9 +126,14 @@ async function editContact(args, ctx) {
 
   // The address book has the change. Whether the local copy shows it is
   // another matter, and never a failure of the edit.
-  const now = getRow(ctx.db, id);
-  let syncNote = null;
-  if (result.partialSuccess) syncNote = `The local copy did not refresh: ${result.error}`;
+  let now, readError, syncNote = null;
+  try {
+    now = getRow(ctx.db, id);
+  } catch (error) {
+    readError = error.message;
+  }
+  if (readError) syncNote = `Today's copy can't be read just now: ${readError}`;
+  else if (result.partialSuccess) syncNote = `The local copy did not refresh: ${result.error}`;
   else if (!now) syncNote = 'It is no longer under this id in Today\'s copy. Find it again with search_contacts.';
   else if (!shows(now, changes)) syncNote = 'Today\'s copy doesn\'t show the change yet; it will after a later sync.';
   const text = Object.keys(changes).length > 0
