@@ -258,6 +258,15 @@ describe('updateCard', () => {
     expect(edit(company, { full_name: 'Sample Pipes' }).added).toEqual(['FN:Sample Pipes', 'ORG:Sample Pipes;']);
   });
 
+  test('adds to the note, once', () => {
+    const added = updateCard(FULL, { add_to_notes: 'And this' });
+    expect(readContact(added.text).notes).toBe(`${readContact(FULL).notes}\nAnd this`);
+    expect(updateCard(added.text, { add_to_notes: 'And this' }).changes).toEqual({});
+    expect(edit(card('FN:Bo Bare'), { add_to_notes: 'First' }).added).toEqual(['NOTE:First']);
+    expect(() => updateCard(FULL, { add_to_notes: 'x', notes: 'y' })).toThrow(/not both/);
+    expect(() => updateCard(FULL, { add_to_notes: ' ' })).toThrow(/empty/);
+  });
+
   test('folds long lines at 75 octets, between characters', () => {
     const notes = 'é🎂'.repeat(60);
     const { text, added } = edit(FULL, { notes });
@@ -317,7 +326,7 @@ globalThis.fetch = async (address, init = {}) => {
   const body = String(init.body ?? '');
   if (init.method === 'PUT') {
     state.puts = [...(state.puts || []), { pathname, ifMatch: headers.get('if-match'), body }];
-    if (state.drop) { save(); throw new TypeError('fetch failed'); }
+    if (state.drop) { save(); if (state.drop === 'fetch') throw new TypeError('fetch failed'); return new Response(null, { status: state.drop }); }
     const card = state.cards[pathname];
     const refused = card && headers.get('if-match') !== null && headers.get('if-match') !== (state.changedElsewhere ? '"other"' : card.etag);
     if (!refused) state.cards[pathname] = { etag: '"new"', data: body };
@@ -402,8 +411,8 @@ describe('against a stand-in for iCloud', () => {
     expect(state().puts).toBeUndefined();
   });
 
-  test('a lost connection does not claim that nothing changed', () => {
-    serve([FULL], { drop: true });
+  test.each(['fetch', 504])('an answer lost to %s does not claim that nothing changed', (drop) => {
+    serve([FULL], { drop });
     const { success, error, changes } = update({ id: 'CARD-1' }, { nickname: 'Ace' });
     expect(success).toBe(false);
     expect(error).toMatch(/check whether the change was made/);

@@ -34,9 +34,10 @@ const FIELDS = {
   state: ['location_state', 'State or region'],
   postal_code: ['postal_code', 'Postal code'],
   country: ['location_country', 'Country'],
-  notes: ['notes', 'Replaces the whole note. To add to it, send the old text too, from the dry run\'s changes: search_contacts cuts a long note short'],
+  add_to_notes: ['add_to_notes', 'Text to add below the note there is. Use this to add; notes replaces'],
+  notes: ['notes', 'Replaces the whole note'],
 };
-const KNOWN_ARGS = new Set(['contact_id', 'name', 'dry_run', ...Object.keys(FIELDS)]);
+const KNOWN_ARGS = new Set(['contact_id', 'name', 'dry_run', 'replace_long_note', ...Object.keys(FIELDS)]);
 
 function getRow(db, id) {
   try {
@@ -91,12 +92,11 @@ async function editContact(args, ctx) {
   if (!check.ok) return errorResult(check.error.replace('title is required', 'name is required').replace('Title mismatch', 'Name mismatch'));
   const { updates, error } = buildUpdates(args);
   if (error) return errorResult(`${error} Nothing was changed.`);
-  // The start of a long note, as search_contacts shows it, without what follows.
-  const oldNotes = (row.notes || '').trim();
-  if (oldNotes.length > NOTES_CHARS && updates.notes?.includes(oldNotes.slice(0, NOTES_CHARS).trim()) &&
-      !updates.notes.includes(oldNotes.slice(0, NOTES_CHARS + 20))) {
-    return errorResult('notes has only the shortened note that search_contacts shows, so the rest of it would be lost. ' +
-      'Get the whole note from a dry run\'s changes. Nothing was changed.');
+  // search_contacts shows only the start of a long note, so a caller may be
+  // about to replace text it has never seen.
+  if (updates.notes && (row.notes || '').length > NOTES_CHARS && args.replace_long_note !== true) {
+    return errorResult(`The note is ${row.notes.length} characters long, and search_contacts shows only the first ${NOTES_CHARS}. ` +
+      'To add to it, use add_to_notes. To replace all of it, send replace_long_note: true. Nothing was changed.');
   }
   const { source, error: sourceError } = await (ctx.getWritableSource || getWritableSource)('contacts', row.source);
   if (source?.sourceId !== row.source) {
@@ -112,7 +112,9 @@ async function editContact(args, ctx) {
   // `replaced` is logged with an error too: the change may have been made.
   if (written?.success === false) return { ...errorResult(written.message || written.error), ...replaced };
   if (!result.success && !result.partialSuccess) return errorResult(result.error);
-  if (dryRun && !written.dry_run) return errorResult(`${row.source} doesn't do dry runs, so the change may have been made. Check the contact.`);
+  if (dryRun && !written.dry_run) {
+    return { ...errorResult(`${row.source} doesn't do dry runs, so the change may have been made. Check the contact.`), ...replaced };
+  }
 
   const { changes } = written;
   if (dryRun) {
@@ -149,6 +151,7 @@ export const tools = [
         contact_id: { type: 'string', description: 'The contact\'s id from search_contacts' },
         name: { type: 'string', description: 'The contact\'s current name (or a distinctive part of it), to confirm which contact this is' },
         ...Object.fromEntries(Object.entries(FIELDS).map(([arg, [, description]]) => [arg, { type: 'string', description }])),
+        replace_long_note: { type: 'boolean', description: `Send true with notes to replace a note longer than ${NOTES_CHARS} characters, once the user wants all of it gone or you have it whole from query_database` },
         dry_run: { type: 'boolean', description: 'Default true: show what would change and change nothing. Send false to apply.' },
       },
       required: ['contact_id', 'name'],

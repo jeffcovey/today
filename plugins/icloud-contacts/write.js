@@ -220,12 +220,14 @@ async function updateContact(search, updates, dryRun = false) {
     throw new Error('iCloud gave no version for this contact, so a change made elsewhere could be lost. Nothing was changed.');
   }
 
+  const unsure = why => new Error(`${why} while updating ${found.fullName}, so check whether the change was made`, { cause: { changes } });
   let result;
   try {
     result = await client.updateVCard({ vCard: { url, data: text, etag } });
   } catch (error) {
-    throw new Error(`Lost the connection while updating ${found.fullName}, so check whether the change was made: ${error.message}`, { cause: { error, changes } });
+    throw unsure(`Lost the connection (${error.message})`);
   }
+  if (result.status >= 500) throw unsure(`iCloud answered ${result.status}`);
 
   if (result.status === 412) {
     throw new Error(`${found.fullName} was changed elsewhere at the same moment. Nothing was changed here; try again.`);

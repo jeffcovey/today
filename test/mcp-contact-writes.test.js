@@ -75,7 +75,7 @@ test('with dry_run false it changes the contact and shows it as it is now', asyn
 });
 
 test('every argument reaches its own field of the plugin, and every field has one', async () => {
-  const { contact_id, name, dry_run, ...fields } = tool.inputSchema.properties;
+  const { contact_id, name, dry_run, replace_long_note, ...fields } = tool.inputSchema.properties;
   let sent;
   await edit(Object.fromEntries(Object.keys(fields).map(key => [key, `new ${key}`])), {
     writeEntryAndSync: async (type, { updates }) => { sent = updates; return { success: false, error: 'stop here' }; },
@@ -83,10 +83,10 @@ test('every argument reaches its own field of the plugin, and every field has on
   expect(sent).toEqual({
     full_name: 'new new_name', first_name: 'new first_name', middle_name: 'new middle_name', last_name: 'new last_name', nickname: 'new nickname',
     birthday: 'new birthday', primary_email: 'new email', primary_phone: 'new phone', cell_phone: 'new cell_phone',
-    organization: 'new organization', job_title: 'new job_title', notes: 'new notes',
+    organization: 'new organization', job_title: 'new job_title', notes: 'new notes', add_to_notes: 'new add_to_notes',
     street: 'new street', location_city: 'new city', location_state: 'new state', postal_code: 'new postal_code', location_country: 'new country',
   });
-  expect(Object.keys(sent).sort()).toEqual([...UPDATE_FIELDS].sort());
+  expect(Object.keys(sent).sort()).toEqual([...UPDATE_FIELDS, 'add_to_notes'].sort());
 });
 
 test('a new address is shown whole, with what is left of the old one', async () => {
@@ -103,24 +103,24 @@ test('a postal code is seen where the table keeps it, with or without a street',
   expect(text(await edit({ postal_code: '11111', dry_run: false }))).not.toMatch(/doesn't show/);
 });
 
-test('a long note is not replaced by the shortened one search_contacts shows', async () => {
+test('a note is added to on the card, and a long one is replaced only when that is said', async () => {
   const long = 'All of it matters. '.repeat(40).trim();
   card = card.replace('NOTE:Old note', `NOTE:${long}`);
   sync();
-  const shown = json(await edit({ birthday: '1951-12-09' })).contact.notes;
-  expect(shown.length).toBeLessThan(long.length);
-  for (const notes of [`${shown} And more.`, `${shown.slice(0, -1)} And more.`, `${shown.slice(0, -1)}... more`, `Before: ${shown}`]) {
-    const refused = await edit({ notes, dry_run: false });
+  expect(json(await edit({ birthday: '1951-12-09' })).contact.notes.length).toBeLessThan(long.length);
+  for (const dry_run of [true, false]) {
+    const refused = await edit({ notes: `${long} And more.`, dry_run });
     expect(refused.isError).toBe(true);
-    expect(text(refused)).toMatch(/the rest of it would be lost/);
+    expect(text(refused)).toMatch(/use add_to_notes.*replace_long_note: true/);
   }
-  const whole = json(await edit({ notes: 'x' })).changes.notes.from;
-  expect(whole).toBe(long);
-  const added = await edit({ notes: `${whole} And more.`, dry_run: false });
-  expect(added.isError).toBeUndefined();
+  expect(write).toHaveBeenCalledTimes(1);
+
+  await edit({ add_to_notes: 'And more.', dry_run: false });
+  expect(readContact(card).notes).toBe(`${long}\nAnd more.`);
+  const replaced = await edit({ notes: 'New', replace_long_note: true, dry_run: false });
+  expect(readContact(card).notes).toBe('New');
   // The old note goes to the write log, whole.
-  expect(added.replaced).toEqual({ contact: 'Ada Example', notes: long });
-  expect(readContact(card).notes).toBe(`${long} And more.`);
+  expect(replaced.replaced).toEqual({ contact: 'Ada Example', notes: `${long}\nAnd more.` });
 });
 
 test('refuses, and writes nothing, when the contact or the change is in doubt', async () => {
@@ -152,8 +152,8 @@ test('writes only to the source the contact came from', async () => {
 });
 
 test('does not call a change a dry run on a plugin\'s word alone', async () => {
-  const result = await edit({ notes: 'x' }, { writeEntryAndSync: async () => ({ success: true, writeResult: { success: true, changes: {} } }) });
-  expect(result.isError).toBe(true);
+  const result = await edit({ notes: 'x' }, { writeEntryAndSync: async () => ({ success: true, writeResult: { success: true, changes: { notes: { from: 'Old note', to: 'x' } } } }) });
+  expect(result).toMatchObject({ isError: true, replaced: { notes: 'Old note' } });
   expect(text(result)).toMatch(/may have been made/);
 });
 

@@ -176,6 +176,18 @@ function checkUpdates(updates) {
   return checked;
 }
 
+/** Updates with `add_to_notes` made into the whole note: the one on the card, and the new text on a line below. */
+function withAddedNote(updates, property) {
+  if (updates?.add_to_notes === undefined) return updates;
+  const { add_to_notes: given, ...rest } = updates;
+  const { notes: added } = checkUpdates({ notes: given });
+  if (rest.notes !== undefined) throw new CardError('Give notes or add_to_notes, not both');
+  const old = property ? clean(property.value) : '';
+  // Added already, by a try whose answer was lost.
+  const there = old === added || old.endsWith(`\n${added}`);
+  return { ...rest, notes: there ? old : [old, added].filter(Boolean).join('\n') };
+}
+
 const squash = text => text.replace(/\s+/g, ' ').trim();
 
 /** The words of a name, for comparing: no case, no punctuation, one spelling of an accent. */
@@ -268,13 +280,14 @@ function rename(shown, old, { full_name: fullName, first_name: first, middle_nam
  * has on another line is marked as the preferred one instead.
  *
  * @param {string} text - The card
- * @param {object} updates - New values, by UPDATE_FIELDS name
+ * @param {object} updates - New values, by UPDATE_FIELDS name. add_to_notes
+ *   adds to the note on the card instead of replacing it.
  * @returns {{text: string, changes: object}} The new card, and what changed
  *   as { field: { from, to } }. With no changes, text is the card as given.
  */
 export function updateCard(text, updates) {
-  const wanted = checkUpdates(updates);
   const card = parseCard(text);
+  const wanted = checkUpdates(withAddedNote(updates, last(card, 'NOTE')));
   const version = last(card, 'VERSION')?.value.trim();
   if (all(card, 'BEGIN').length !== 1 || all(card, 'END').length !== 1 || version !== '3.0') {
     throw new CardError(`This contact's card (vCard ${version || 'of no version'}) can't be edited safely`);
