@@ -362,6 +362,7 @@ async function cmdAdd(options) {
   if (options.lastName) entry.last_name = options.lastName;
   if (options.email) entry.primary_email = options.email;
   if (options.phone) entry.primary_phone = options.phone;
+  if (options.cell) entry.cell_phone = options.cell;
   if (options.organization) entry.organization = options.organization;
   if (options.title) entry.job_title = options.title;
   if (options.address) entry.street = options.address;
@@ -371,14 +372,6 @@ async function cmdAdd(options) {
   if (options.country) entry.location_country = options.country;
   if (options.birthday) entry.birthday = options.birthday;
   if (options.notes) entry.notes = options.notes;
-
-  // Handle multiple phone numbers
-  const phones = [];
-  if (options.phone) phones.push(options.phone);
-  if (options.cell) phones.push(options.cell);
-  if (phones.length > 0) {
-    entry.metadata = JSON.stringify({ phones });
-  }
 
   // Require at least a name
   if (!entry.full_name && !entry.first_name) {

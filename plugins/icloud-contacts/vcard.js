@@ -79,10 +79,19 @@ const all = (card, name) => card.filter(property => property.name === name);
 const last = (card, name) => all(card, name).at(-1);
 /** The email or phone the contacts table calls primary: the last marked PREF, else the first. */
 const primary = (card, name) => {
-  const found = all(card, name);
+  const filled = all(card, name).filter(property => property.value.trim());
+  const found = filled.length > 0 ? filled : all(card, name);
   return found.filter(property => property.params.includes('PREF')).at(-1) ?? found[0];
 };
 const address = card => all(card, 'ADR').filter(property => splitParts(property.value).length >= 6).at(-1);
+const birthdayOf = property => {
+  const value = clean(property.value);
+  try {
+    return parseBirthday(value.replace(/T.*/, ''));
+  } catch {
+    return value; // not a date we know: as it is
+  }
+};
 const nameParts = card => {
   const parts = splitParts(last(card, 'N')?.value ?? '').map(clean);
   return Object.fromEntries(NAME_PARTS.map((part, i) => [part, parts[i] ?? '']));
@@ -101,7 +110,7 @@ export function readContact(text) {
   set('nickname', textOf('NICKNAME'));
   set('notes', textOf('NOTE'));
   set('job_title', textOf('TITLE'));
-  set('birthday', textOf('BDAY'));
+  if (last(card, 'BDAY')) contact.birthday = birthdayOf(last(card, 'BDAY'));
   const organization = last(card, 'ORG');
   if (organization) contact.organization = organizationText(organization.value);
   if (last(card, 'N')) {
@@ -129,19 +138,19 @@ export function contactId(contact) {
 
 /**
  * A birthday as YYYY-MM-DD, or --MM-DD with no year, from either with or
- * without dashes.
+ * without dashes. Apple writes 1604 for no year.
  */
 export function parseBirthday(text) {
   const match = /^(?:(\d{4})-?|--)(\d{2})-?(\d{2})$/.exec(String(text).trim());
   if (match) {
-    const [, year, month, day] = match;
-    const date = new Date(`${year ?? '1604'}-${month}-${day}T00:00:00Z`);
-    if (!Number.isNaN(date.getTime()) && date.getUTCDate() === Number(day)) return `${year ?? '-'}-${month}-${day}`;
+    const [, year = '1604', month, day] = match;
+    const date = new Date(`${year}-${month}-${day}T00:00:00Z`);
+    if (!Number.isNaN(date.getTime()) && date.getUTCDate() === Number(day)) return `${year === '1604' ? '-' : year}-${month}-${day}`;
   }
   throw new CardError(`Birthday "${text}" is not a date. Use YYYY-MM-DD, or --MM-DD without the year.`);
 }
 
-/** A birthday's parameters and value as Apple writes them; 1604 stands for no year. */
+/** A birthday's parameters and value as Apple writes them. */
 export function birthdayProperty(birthday, params = '') {
   const kept = params.replace(/;(?:VALUE|X-APPLE-OMIT-YEAR)=(?:"[^"]*"|[^;"])*/gi, '');
   return birthday.startsWith('--')
@@ -197,20 +206,19 @@ function splitName(name, old) {
   return parts;
 }
 
+const joinName = (form, parts) => squash(form.map(part => parts[part]).join(' '));
+
 /**
- * The display name after a change to its parts, if it was made of them.
- * Someone shown as "Mom" stays "Mom".
+ * Which parts of a name its display name is made of, in order. None for
+ * someone shown as "Mom".
  */
-function displayName(shown, old, parts) {
+function shownParts(shown, parts) {
   const forms = [
     ['prefix', 'first', 'middle', 'last', 'suffix'], ['prefix', 'first', 'last', 'suffix'],
     ['first', 'middle', 'last', 'suffix'], ['first', 'last', 'suffix'], ['prefix', 'first', 'middle', 'last'],
     ['prefix', 'first', 'last'], ['first', 'middle', 'last'], ['first', 'last'],
   ];
-  const join = (form, from) => squash(form.map(part => from[part]).join(' '));
-  if (!shown) return join(forms[0], parts);
-  const form = forms.find(f => join(f, old) === squash(shown).replace(/,(?= )/g, ''));
-  return form ? join(form, parts) : shown;
+  return shown ? forms.find(form => joinName(form, parts) === squash(shown).replace(/,(?= )/g, '')) : forms[0];
 }
 
 /**
@@ -239,19 +247,17 @@ export function updateCard(text, updates) {
     Object.assign(property, { value, params });
     property.raw = foldLine(`${property.group && `${property.group}.`}${property.written}${params}:${value}`);
   };
-  const add = (name, value, params = '') => {
+  const add = (name, value, params = '', before = last(card, 'END')) => {
     const property = { group: '', name, written: name, params, value: null };
-    card.splice(card.findIndex(p => p.name === 'END'), 0, property);
+    card.splice(card.indexOf(before), 0, property);
     write(property, value);
-    return property;
   };
-  const setText = (field, name, property, params) => {
-    if (wanted[field] === undefined) return property;
+  const setText = (field, name, property, params, before) => {
+    if (wanted[field] === undefined) return;
     const from = property ? clean(property.value) : null;
     note(field, from, wanted[field]);
-    if (!property) return add(name, escapeText(wanted[field]), params);
-    if (from !== wanted[field]) write(property, escapeText(wanted[field]));
-    return property;
+    if (!property) add(name, escapeText(wanted[field]), params, before);
+    else if (from !== wanted[field]) write(property, escapeText(wanted[field]));
   };
   // Set some parts of a structured value; the others stay as they were written.
   const setParts = (name, property, values, length, params) => {
@@ -270,23 +276,38 @@ export function updateCard(text, updates) {
   const company = organization ? clean(splitParts(organization.value)[0]) : '';
 
   if (wanted.full_name !== undefined || wanted.first_name !== undefined || wanted.last_name !== undefined) {
-    let old = nameParts(card);
+    const before = nameParts(card);
+    let old = before;
     // A card with a display name alone: its parts are in there.
-    if (!isCompany && shown && !Object.values(old).some(Boolean)) old = splitName(shown, old);
-    const parts = wanted.full_name !== undefined && !isCompany ? splitName(wanted.full_name, old) : { ...old };
+    if (!isCompany && shown && !Object.values(before).some(Boolean)) {
+      if (wanted.full_name === undefined && squash(shown).split(' ').length > 2) {
+        throw new CardError(`${shown} has only a display name, so which words are the first or last name isn't known. Give the whole name.`);
+      }
+      old = splitName(shown, before);
+    }
+    const form = shownParts(shown, old);
+    let parts = { ...old };
+    if (wanted.full_name !== undefined && squash(wanted.full_name) !== squash(shown) && form && !isCompany) {
+      parts = splitName(wanted.full_name, old);
+      // A part the display name leaves out isn't changed by a new one.
+      for (const part of NAME_PARTS) if (!form.includes(part)) parts[part] ||= old[part];
+    }
     if (wanted.first_name !== undefined) parts.first = wanted.first_name;
     if (wanted.last_name !== undefined) parts.last = wanted.last_name;
-    const before = nameParts(card);
-    note('first_name', before.first, parts.first || null);
-    note('last_name', before.last, parts.last || null);
+    for (const part of NAME_PARTS) note(`${part}_name`, before[part], parts[part] || null);
     if (NAME_PARTS.some(part => before[part] !== parts[part])) {
       setParts('N', last(card, 'N'), NAME_PARTS.map(part => parts[part]), NAME_PARTS.length);
     }
-    if (!isCompany) wanted.full_name ??= displayName(shown, old, parts);
+    if (!isCompany) wanted.full_name ??= form ? joinName(form, parts) : shown;
   }
 
   if (wanted.organization !== undefined) {
-    // ORG is "Company;Department": the department stays.
+    // ORG is "Company;Department": the department stays, and may come along
+    // from the contacts table, which shows both.
+    const department = organizationText(organization?.value ?? '').slice(company.length);
+    if (department && wanted.organization.length > department.length && wanted.organization.endsWith(department)) {
+      wanted.organization = wanted.organization.slice(0, -department.length);
+    }
     note('organization', company, wanted.organization);
     if (company !== wanted.organization) setParts('ORG', organization, [wanted.organization], 1);
     // A company's card shows the company as its name.
@@ -300,21 +321,25 @@ export function updateCard(text, updates) {
   setText('nickname', 'NICKNAME', last(card, 'NICKNAME'));
   setText('job_title', 'TITLE', last(card, 'TITLE'));
   setText('primary_email', 'EMAIL', primary(card, 'EMAIL'), ';type=INTERNET');
-  const phone = setText('primary_phone', 'TEL', primary(card, 'TEL'));
-  if (wanted.cell_phone !== undefined) {
-    const cell = all(card, 'TEL').find(property => /\b(?:cell|iphone)\b/i.test(property.params) &&
-      !(wanted.primary_phone !== undefined && property === phone));
-    setText('cell_phone', 'TEL', cell, ';type=CELL');
+
+  if (wanted.cell_phone === wanted.primary_phone) delete wanted.cell_phone;
+  const phone = primary(card, 'TEL');
+  const isCell = property => /\b(?:cell|iphone)\b/i.test(property?.params ?? '');
+  const hasPhone = number => all(card, 'TEL').some(property => clean(property.value) === number);
+  if (wanted.cell_phone !== undefined && wanted.primary_phone !== undefined && isCell(phone)) {
+    // The one shown is the cell: it takes the cell's number, and the other goes ahead of it.
+    setText('cell_phone', 'TEL', phone);
+    if (!hasPhone(wanted.primary_phone)) setText('primary_phone', 'TEL', undefined, ';type=VOICE', phone);
+  } else {
+    setText('primary_phone', 'TEL', phone);
+    const cell = all(card, 'TEL').find(isCell);
+    if (cell || !hasPhone(wanted.cell_phone)) setText('cell_phone', 'TEL', cell, ';type=CELL');
   }
   setText('notes', 'NOTE', last(card, 'NOTE'));
 
   if (wanted.birthday !== undefined) {
     const property = last(card, 'BDAY');
-    const omitsYear = /;X-APPLE-OMIT-YEAR=/i.test(property?.params ?? '');
-    let from = property ? clean(property.value) : null;
-    try {
-      from = parseBirthday((omitsYear ? from.replace(/^\d{4}-?/, '--') : from).replace(/T.*/, ''));
-    } catch { /* not a date we know: shown as it is, and replaced */ }
+    const from = property ? birthdayOf(property) : null;
     note('birthday', from, wanted.birthday);
     if (from !== wanted.birthday) {
       const { params, value } = birthdayProperty(wanted.birthday, property?.params);

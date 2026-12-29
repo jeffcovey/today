@@ -66,28 +66,10 @@ function buildVCard(contact) {
     lines.push(`EMAIL;TYPE=INTERNET:${escapeText(contact.email || contact.primary_email)}`);
   }
 
-  // Contact info - phones (support multiple from metadata)
-  let phonesWritten = false;
-  if (contact.metadata) {
-    try {
-      const metadata = typeof contact.metadata === 'string' ? JSON.parse(contact.metadata) : contact.metadata;
-      if (metadata.phones && metadata.phones.length > 0) {
-        metadata.phones.forEach((phone, i) => {
-          if (i === 0) {
-            lines.push(`TEL;TYPE=WORK:${escapeText(phone)}`);
-          } else {
-            lines.push(`TEL;TYPE=CELL:${escapeText(phone)}`);
-          }
-        });
-        phonesWritten = true;
-      }
-    } catch (e) {
-      // Fall through to single phone
-    }
-  }
-  if (!phonesWritten && (contact.phone || contact.primary_phone)) {
-    lines.push(`TEL:${escapeText(contact.phone || contact.primary_phone)}`);
-  }
+  // Contact info - phones
+  const phone = contact.phone || contact.primary_phone;
+  if (phone) lines.push(`TEL;TYPE=WORK:${escapeText(phone)}`);
+  if (contact.cell_phone && contact.cell_phone !== phone) lines.push(`TEL;TYPE=CELL:${escapeText(contact.cell_phone)}`);
 
   // Birthday (format: YYYY-MM-DD or YYYYMMDD)
   if (contact.birthday) {
@@ -124,7 +106,7 @@ async function getClient() {
   });
 }
 
-const words = text => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+const words = text => ` ${text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()} `;
 
 // Find vCard by search criteria (for update/delete): a contact's id, any of its
 // emails, or its name. A whole name wins over names it is only a part of, and

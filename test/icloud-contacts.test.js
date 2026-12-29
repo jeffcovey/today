@@ -118,9 +118,23 @@ describe('updateCard', () => {
     for (const bad of ['1951-13-01', '1951-02-29', '12/9/1951', 'soon']) expect(() => parseBirthday(bad)).toThrow(/not a date/);
   });
 
-  test('a phone and a cell given together never land on one line', () => {
-    const onlyCell = card('N:Bare;Bo;;;', 'FN:Bo Bare', 'TEL;type=CELL:1');
-    expect(readContact(updateCard(onlyCell, { primary_phone: '2', cell_phone: '3' }).text).phones).toEqual(['2', '3']);
+  test('a phone and a cell given together each get their own line and label', () => {
+    const phones = (before, updates) => lines(updateCard(card('FN:Bo Bare', ...before), updates).text).filter(line => line.startsWith('TEL'));
+    const both = { primary_phone: '2', cell_phone: '3' };
+    expect(phones(['TEL;type=CELL:1'], both)).toEqual(['TEL;type=VOICE:2', 'TEL;type=CELL:3']);
+    expect(phones(['TEL;type=VOICE:2', 'TEL;type=CELL:3'], both)).toEqual(['TEL;type=VOICE:2', 'TEL;type=CELL:3']);
+    expect(phones(['TEL;type=HOME:1'], both)).toEqual(['TEL;type=HOME:2', 'TEL;type=CELL:3']);
+    // One number, given twice or already there, is one line.
+    expect(phones(['TEL;type=HOME:1'], { primary_phone: '2', cell_phone: '2' })).toEqual(['TEL;type=HOME:2']);
+    expect(phones(['TEL;type=HOME:1'], { cell_phone: '1' })).toEqual(['TEL;type=HOME:1']);
+  });
+
+  test('takes the organization and birthday as the contacts table shows them', () => {
+    const before = card('FN:Bo Bare', 'ORG:Sample Works;Research;', 'BDAY;X-APPLE-OMIT-YEAR=1604;VALUE=date:1604-03-05');
+    const { organization, birthday } = readContact(before);
+    expect(updateCard(before, { organization, birthday })).toEqual({ text: before, changes: {} });
+    expect(edit(before, { organization: 'New Works;Research' }).added).toEqual(['ORG:New Works;Research;']);
+    expect(updateCard(before, { birthday: '1604-03-05' }).changes).toEqual({});
   });
 
   test('a whole new name keeps the parts it still has', () => {
@@ -135,6 +149,22 @@ describe('updateCard', () => {
     expect(edit(card('N:Example;June;;;', 'FN:Mom'), { last_name: 'Sample' }).added).toEqual(['N:Sample;June;;;']);
     // A card with nothing but a display name doesn't lose its first name.
     expect(edit(card('N:;;;;', 'FN:June Example'), { last_name: 'Sample' }).added).toEqual(['N:Sample;June;;;', 'FN:June Sample']);
+    // With more words, which are the last name is a guess it doesn't make.
+    const threeWords = card('N:;;;;', 'FN:Mary Ann Lee');
+    expect(() => updateCard(threeWords, { last_name: 'Sample' })).toThrow(/Give the whole name/);
+    expect(edit(threeWords, { full_name: 'Mary Ann Sample', first_name: 'Mary Ann', last_name: 'Sample' }).added).toEqual(['N:Sample;Mary Ann;;;', 'FN:Mary Ann Sample']);
+  });
+
+  test('a new display name leaves alone the parts the old one did not show', () => {
+    const mom = card('N:Example;June;Marie;;', 'FN:Mom');
+    expect(edit(mom, { full_name: 'Mother' }).added).toEqual(['FN:Mother']);
+    const short = card('N:Example;June;Marie;Dr.;', 'FN:June Example');
+    expect(edit(short, { full_name: 'June Sample' }).added).toEqual(['N:Sample;June;Marie;Dr.;', 'FN:June Sample']);
+    expect(edit(short, { full_name: 'June Example', notes: 'x' }).added).toEqual(['NOTE:x']);
+    // A part that does go is reported.
+    expect(edit(card('N:Lee;Mary;Q;;', 'FN:Mary Q Lee'), { full_name: 'Mary Lee' }).changes).toEqual({
+      middle_name: { from: 'Q', to: null }, full_name: { from: 'Mary Q Lee', to: 'Mary Lee' },
+    });
   });
 
   test('a company goes by its organization', () => {
@@ -171,6 +201,16 @@ test('readContact unescapes text and finds every email and phone', () => {
     street: '1 First St, Rear', location_city: 'Springfield', location_state: 'VT', postal_code: '05156', location_country: 'USA',
     notes: 'Met at the fair, liked the pie; call\nafter six',
   });
+});
+
+test('readContact passes over blank lines, and writes every birthday one way', () => {
+  expect(readContact(card('FN:Bo', 'EMAIL:', 'EMAIL:bo@example.com', 'TEL:', 'TEL:1'))).toMatchObject({ primary_email: 'bo@example.com', primary_phone: '1' });
+  const birthday = line => readContact(card('FN:Bo', line)).birthday;
+  expect(birthday('BDAY:19600305')).toBe('1960-03-05');
+  expect(birthday('BDAY;VALUE=date:1960-03-05')).toBe('1960-03-05');
+  expect(birthday('BDAY:1960-03-05T00:00:00Z')).toBe('1960-03-05');
+  expect(birthday('BDAY;X-APPLE-OMIT-YEAR=1604;VALUE=date:1604-03-05')).toBe('--03-05');
+  expect(birthday('BDAY:in March')).toBe('in March');
 });
 
 // Stands in for iCloud's CardDAV server, over fetch. Cards live in cards.json
@@ -287,6 +327,17 @@ describe('against a stand-in for iCloud', () => {
     expect(changed({ name: 'ann lee' })).toEqual(['CARD-4', 'CARD-5']);
     expect(changed({ name: 'Ann' })).toEqual(['CARD-3', 'CARD-4', 'CARD-5']);
     expect(changed({ name: ' ' })).toMatch(/No contact found/);
+    // Marks that combine with a letter are part of the word.
+    cards.push(bare('CARD-6', 'Andre\u0301a Test'), bare('CARD-7', 'रीम Test'));
+    expect(changed({ name: 'Andre' })).toMatch(/No contact found/);
+    expect(changed({ name: 'राम' })).toMatch(/No contact found/);
+    expect(changed({ name: 'andr\u00e9a' })).toBe('CARD-6');
+  });
+
+  test('a cell number a new contact was given is the one an edit replaces', () => {
+    serve([]);
+    run('write.js', { action: 'create', full_name: 'Bo Bare', cell_phone: '1' });
+    expect(readContact(updateCard(state().puts[0].body, { cell_phone: '2' }).text).phones).toEqual(['2']);
   });
 
   test('a new contact is escaped too', () => {
