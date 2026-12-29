@@ -97,6 +97,7 @@ const nameParts = card => {
   const parts = splitParts(last(card, 'N')?.value ?? '').map(clean);
   return Object.fromEntries(NAME_PARTS.map((part, i) => [part, parts[i] ?? '']));
 };
+const addressText = value => splitParts(value).map(clean).filter(Boolean).join(', ');
 const organizationText = value => splitParts(value).map(clean).join(';').replace(/;+$/, '');
 
 /** A card as a row of the contacts table, with every email and phone. */
@@ -409,7 +410,10 @@ export function updateCard(text, updates) {
     const home = address(card);
     const old = home ? splitParts(home.value).map(clean) : [];
     for (const [field, i] of parts) note(field, old[i], wanted[field]);
+    const from = home && addressText(home.value);
     setParts('ADR', home, Object.fromEntries(parts.map(([field, i]) => [i, wanted[field]])), 7, ';type=HOME');
+    // The whole of it, so an old part that stays is seen.
+    note('address', from, addressText((home ?? address(card)).value));
   }
 
   if (Object.keys(changes).length === 0) return { text, changes };

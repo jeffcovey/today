@@ -11,7 +11,7 @@
  *     description: '...',
  *     inputSchema: { type: 'object', properties: { ... } },
  *     logWhole: ['old_text'],                    // optional: arguments the write log never cuts
- *     handler: async (args, ctx) => ({ content: [...] }),
+ *     handler: async (args, ctx) => ({ content: [...] }),  // and `replaced`: old values for the write log only
  *   }
  *
  * `ctx` is { db, policy, syncForRead, vaultPath }. Write and destructive

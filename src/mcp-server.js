@@ -343,10 +343,12 @@ export function createMCPServer({ readOnly = false } = {}) {
       result = await callBuiltinTool({ ...request, params: { ...request.params, arguments: args } });
     }
 
+    // What a handler replaced goes in the log only.
+    const { replaced, ...reply } = result;
     if (kind !== 'read') {
-      logWrite({ tool: name, kind, args, whole: refused ? [] : registered?.logWhole, result, policy });
+      logWrite({ tool: name, kind, args, whole: refused ? [] : registered?.logWhole, replaced, result: reply, policy });
     }
-    return result;
+    return reply;
   });
 
   const callBuiltinTool = async (request) => {

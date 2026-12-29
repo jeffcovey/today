@@ -28,7 +28,9 @@ function sync() {
   db.prepare(`INSERT OR REPLACE INTO contacts (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...Object.values(row));
 }
 
-const edit = (args, ctx = {}) => tool.handler({ contact_id: `${SOURCE}:CARD-1`, name: 'Ada Example', ...args }, { db, writeEntryAndSync: write, ...ctx });
+const edit = (args, ctx = {}) => tool.handler({ contact_id: `${SOURCE}:CARD-1`, name: 'Ada Example', ...args }, {
+  db, writeEntryAndSync: write, getWritableSource: async () => ({ success: true, source: { sourceId: SOURCE } }), ...ctx,
+});
 
 beforeEach(() => {
   db = new Database(':memory:');
@@ -41,7 +43,7 @@ beforeEach(() => {
       card = updated;
       sync();
     }
-    return { success: true, writeResult: { success: true, changes } };
+    return { success: true, writeResult: { success: true, changes, ...(entry.dry_run && { dry_run: true }) } };
   });
 });
 
@@ -71,10 +73,44 @@ test('with dry_run false it changes the contact and shows it as it is now', asyn
   expect(json(result).contact).toMatchObject({ name: 'Ada Example', birthday: '1951-12-09', notes: 'New note', primary_email: 'ada@example.com' });
 });
 
-test('every argument reaches a field of the plugin, and every field has one', async () => {
+test('every argument reaches its own field of the plugin, and every field has one', async () => {
   const { contact_id, name, dry_run, ...fields } = tool.inputSchema.properties;
-  await edit({ ...Object.fromEntries(Object.keys(fields).map(key => [key, 'x'])), birthday: '1951-12-09' }).catch(() => {});
-  expect(Object.keys(write.mock.calls[0][1].updates).sort()).toEqual([...UPDATE_FIELDS].sort());
+  let sent;
+  await edit(Object.fromEntries(Object.keys(fields).map(key => [key, `new ${key}`])), {
+    writeEntryAndSync: async (type, { updates }) => { sent = updates; return { success: false, error: 'stop here' }; },
+  });
+  expect(sent).toEqual({
+    full_name: 'new new_name', first_name: 'new first_name', middle_name: 'new middle_name', last_name: 'new last_name', nickname: 'new nickname',
+    birthday: 'new birthday', primary_email: 'new email', primary_phone: 'new phone', cell_phone: 'new cell_phone',
+    organization: 'new organization', job_title: 'new job_title', notes: 'new notes',
+    street: 'new street', location_city: 'new city', location_state: 'new state', postal_code: 'new postal_code', location_country: 'new country',
+  });
+  expect(Object.keys(sent).sort()).toEqual([...UPDATE_FIELDS].sort());
+});
+
+test('a new address is shown whole, with what is left of the old one', async () => {
+  card = card.replace('UID:', 'ADR;type=HOME:;;1 Old St;Oldtown;ST;11111;USA\r\nUID:');
+  sync();
+  const result = await edit({ street: '2 New St', city: 'Newtown' });
+  expect(json(result).changes.address).toEqual({ from: '1 Old St, Oldtown, ST, 11111, USA', to: '2 New St, Newtown, ST, 11111, USA' });
+});
+
+test('a long note is not replaced by the shortened one search_contacts shows', async () => {
+  const long = 'All of it matters. '.repeat(40).trim();
+  card = card.replace('NOTE:Old note', `NOTE:${long}`);
+  sync();
+  const shown = json(await edit({ birthday: '1951-12-09' })).contact.notes;
+  expect(shown.length).toBeLessThan(long.length);
+  const refused = await edit({ notes: `${shown} And more.`, dry_run: false });
+  expect(refused.isError).toBe(true);
+  expect(text(refused)).toMatch(/the rest of it would be lost/);
+  const whole = json(await edit({ notes: 'x' })).changes.notes.from;
+  expect(whole).toBe(long);
+  const added = await edit({ notes: `${whole} And more.`, dry_run: false });
+  expect(added.isError).toBeUndefined();
+  // The old note goes to the write log, whole.
+  expect(added.replaced).toEqual({ contact: 'Ada Example', notes: long });
+  expect(readContact(card).notes).toBe(`${long} And more.`);
 });
 
 test('refuses, and writes nothing, when the contact or the change is in doubt', async () => {
@@ -85,7 +121,9 @@ test('refuses, and writes nothing, when the contact or the change is in doubt', 
     [{ name: 'Bo Bare' }, /Name mismatch: the contact is "Ada Example"/],
     [{}, /Nothing to change/],
     [{ birthday: ' ' }, /birthday is empty/],
-    [{ birthday: '1951-12-09', middle_name: 'B' }, /Can't set middle_name/],
+    [{ birthday: '1951-12-09', photo: 'x' }, /Can't set photo/],
+    [{ email: ['a@example.com', 'b@example.com'] }, /email must be text/],
+    [{ phone: true }, /phone must be text/],
   ];
   for (const [args, message] of cases) {
     const result = await edit({ dry_run: false, ...args });
@@ -93,6 +131,20 @@ test('refuses, and writes nothing, when the contact or the change is in doubt', 
     expect(text(result)).toMatch(message);
   }
   expect(write).not.toHaveBeenCalled();
+});
+
+test('writes only to the source the contact came from', async () => {
+  for (const found of [{ success: true, source: { sourceId: `${SOURCE}2` } }, { success: false, error: 'No contacts plugins with write support are enabled' }]) {
+    const result = await edit({ notes: 'x', dry_run: false }, { getWritableSource: async () => found });
+    expect(text(result)).toMatch(/icloud-contacts\/default, where this contact is from, can't be written to/);
+  }
+  expect(write).not.toHaveBeenCalled();
+});
+
+test('does not call a change a dry run on a plugin\'s word alone', async () => {
+  const result = await edit({ notes: 'x' }, { writeEntryAndSync: async () => ({ success: true, writeResult: { success: true, changes: {} } }) });
+  expect(result.isError).toBe(true);
+  expect(text(result)).toMatch(/may have been made/);
 });
 
 test('says so when there is nothing to change', async () => {
@@ -115,6 +167,14 @@ test('a change made but not yet read back is a success with a note', async () =>
   const behind = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => ({ success: true, writeResult: { success: true, changes } }) });
   expect(behind.isError).toBeUndefined();
   expect(text(behind)).toMatch(/Changed Ada Example.*\nToday's copy doesn't show the change yet/);
+  // Also for what the table keeps outside its own columns.
+  for (const [field, to] of [['organization', 'New Co'], ['cell_phone', '555'], ['street', '2 New St']]) {
+    const reply = await edit({ [field]: to, dry_run: false }, {
+      writeEntryAndSync: async () => ({ success: true, writeResult: { success: true, changes: { [field]: { from: null, to } } } }),
+    });
+    expect(text(reply)).toMatch(/doesn't show the change yet/);
+    expect(text(await edit({ [field]: to, dry_run: false }))).not.toMatch(/doesn't show/);
+  }
 
   const failed = { success: false, partialSuccess: true, error: 'Write succeeded, but local sync failed: locked', writeResult: { success: true, changes } };
   const result = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => failed });

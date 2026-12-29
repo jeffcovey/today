@@ -10,17 +10,18 @@
  * the card as it is now, not against the local copy.
  */
 
-import { writeEntryAndSync } from '../plugin-loader.js';
+import { getWritableSource, writeEntryAndSync } from '../plugin-loader.js';
 import { verifyTitle, isDryRun, jsonResult, errorResult } from '../mcp-safeguards.js';
 import { remoteEventId } from './calendar-writes.js';
 import { contactRecord } from './contacts.js';
-import { cap, freshen, isMissingTable, lead } from './_medium-reads-helpers.js';
+import { cap, freshen, isMissingTable, lead, parseJson } from './_medium-reads-helpers.js';
 
 /** Each argument, and the field of the contacts plugin it sets. */
 const FIELDS = {
-  new_name: ['full_name', 'New full name. Pass first_name and last_name too when it has more than two words'],
-  first_name: ['first_name', 'First name'],
+  first_name: ['first_name', 'First name. The full name follows a changed first, middle or last name'],
+  middle_name: ['middle_name', 'Middle name'],
   last_name: ['last_name', 'Last name'],
+  new_name: ['full_name', 'The full name shown, for one that isn\'t "First Last". Pass the parts that change with it'],
   nickname: ['nickname', 'Nickname'],
   birthday: ['birthday', 'Birthday as YYYY-MM-DD, or --MM-DD when the year isn\'t known'],
   email: ['primary_email', 'Replaces the email shown as primary, or makes one of the contact\'s other emails primary. Other emails stay'],
@@ -28,12 +29,12 @@ const FIELDS = {
   cell_phone: ['cell_phone', 'Replaces the cell number, or adds one if there is none'],
   organization: ['organization', 'Company, or "Company;Department"'],
   job_title: ['job_title', 'Job title'],
-  street: ['street', 'Street address. Address fields change the address shown; pass every part of a new one'],
+  street: ['street', 'Street address. For a new address pass every part: one left out keeps its old value. The dry run shows the whole address'],
   city: ['location_city', 'City'],
   state: ['location_state', 'State or region'],
   postal_code: ['postal_code', 'Postal code'],
   country: ['location_country', 'Country'],
-  notes: ['notes', 'Replaces the whole note: to add to it, send the old text too'],
+  notes: ['notes', 'Replaces the whole note. To add to it, send the old text too, from the dry run\'s changes: search_contacts cuts a long note short'],
 };
 const KNOWN_ARGS = new Set(['contact_id', 'name', 'dry_run', ...Object.keys(FIELDS)]);
 
@@ -53,7 +54,8 @@ function buildUpdates(args) {
   const updates = {};
   for (const [arg, [field]] of Object.entries(FIELDS)) {
     if (args[arg] === undefined || args[arg] === null) continue;
-    const value = String(args[arg]).trim();
+    if (typeof args[arg] !== 'string') return { error: `${arg} must be text, one value.` };
+    const value = args[arg].trim();
     if (!value) return { error: `${arg} is empty; clearing a field isn't supported here.` };
     updates[field] = value;
   }
@@ -65,6 +67,14 @@ const describe = changes => Object.entries(changes)
   .map(([field, { from, to }]) => `${field} ${cap(from ?? '(none)', 80).text} → ${cap(to ?? '(none)', 80).text}`)
   .join(', ');
 
+/** Whether a row shows the changes. A part of the name the table has no column for can't tell. */
+function shows(row, changes) {
+  const { phones = [], street, postal_code } = parseJson(row.metadata);
+  const stored = { ...row, street, postal_code };
+  return Object.entries(changes).every(([field, { to }]) =>
+    (field === 'cell_phone' ? phones.includes(to) : !(field in stored) || (stored[field] || null) === to));
+}
+
 async function editContact(args, ctx) {
   const id = String(args.contact_id ?? '').trim();
   if (!id) return errorResult('contact_id is required. Find it with search_contacts.');
@@ -75,6 +85,15 @@ async function editContact(args, ctx) {
   if (!check.ok) return errorResult(check.error.replace('title is required', 'name is required').replace('Title mismatch', 'Name mismatch'));
   const { updates, error } = buildUpdates(args);
   if (error) return errorResult(`${error} Nothing was changed.`);
+  const shown = contactRecord(row);
+  if (shown.notes_truncated && updates.notes?.startsWith(shown.notes)) {
+    return errorResult('notes starts with the shortened note search_contacts shows, so the rest of it would be lost. ' +
+      'Get the whole note from a dry run\'s changes. Nothing was changed.');
+  }
+  const { source, error: sourceError } = await (ctx.getWritableSource || getWritableSource)('contacts', row.source);
+  if (source?.sourceId !== row.source) {
+    return errorResult(`${row.source}, where this contact is from, can't be written to: ${sourceError || 'it is not enabled'}. Nothing was changed.`);
+  }
 
   const dryRun = isDryRun(args);
   const write = ctx.writeEntryAndSync || writeEntryAndSync;
@@ -83,26 +102,31 @@ async function editContact(args, ctx) {
   const written = result.writeResult;
   if (written?.success === false) return errorResult(written.message || written.error);
   if (!result.success && !result.partialSuccess) return errorResult(result.error);
+  if (dryRun && !written.dry_run) return errorResult(`${row.source} doesn't do dry runs, so the change may have been made. Check the contact.`);
 
   const { changes } = written;
-  if (Object.keys(changes).length === 0) {
-    return jsonResult({ dry_run: dryRun, changes, contact: contactRecord(row) }, lead(`No change: ${row.full_name} already has that. Nothing was sent.`, note));
-  }
   if (dryRun) {
-    return jsonResult({ dry_run: true, changes, contact: contactRecord(row) },
-      lead(`Dry run: nothing was changed. Would change ${row.full_name}: ${describe(changes)}. Call again with dry_run: false to apply.`, note));
+    const text = Object.keys(changes).length > 0
+      ? `Dry run: nothing was changed. Would change ${row.full_name}: ${describe(changes)}. Call again with dry_run: false to apply.`
+      : `Dry run: nothing would change. ${row.full_name} already has that.`;
+    return jsonResult({ dry_run: true, changes, contact: shown }, lead(text, note));
   }
 
   // The address book has the change. Whether the local copy shows it is
   // another matter, and never a failure of the edit.
   const now = getRow(ctx.db, id);
-  const behind = !now || Object.entries(changes).some(([field, { to }]) =>
-    field in now && field !== 'organization' && (now[field] || null) !== to);
-  const syncNote = result.partialSuccess
-    ? `The local copy did not refresh: ${result.error}`
-    : (behind ? 'Today\'s copy doesn\'t show the change yet; it will after a later sync.' : null);
-  return jsonResult({ dry_run: false, changes, contact: contactRecord(now || row) },
-    lead(`Changed ${row.full_name}: ${describe(changes)}.`, syncNote));
+  let syncNote = null;
+  if (result.partialSuccess) syncNote = `The local copy did not refresh: ${result.error}`;
+  else if (!now) syncNote = 'It is no longer under this id in Today\'s copy. Find it again with search_contacts.';
+  else if (!shows(now, changes)) syncNote = 'Today\'s copy doesn\'t show the change yet; it will after a later sync.';
+  const text = Object.keys(changes).length > 0
+    ? `Changed ${row.full_name}: ${describe(changes)}.`
+    : `No change: ${row.full_name} already has that. Nothing was sent.`;
+  const replaced = Object.fromEntries(Object.entries(changes).filter(([, { from }]) => from).map(([field, { from }]) => [field, from]));
+  return {
+    ...jsonResult({ dry_run: false, changes, contact: contactRecord(now || row) }, lead(text, syncNote)),
+    ...(Object.keys(replaced).length > 0 && { replaced: { contact: row.full_name, ...replaced } }),
+  };
 }
 
 export const tools = [

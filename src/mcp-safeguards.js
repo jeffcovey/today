@@ -12,10 +12,10 @@
  *                    always refused on a read-only connection.
  *
  * Tools that take a task, event or contact ID also require the item's
- * title and refuse when it doesn't match (`verifyTitle`). Batch tools take
- * `dry_run`, on by default. Every write and destructive call is appended to
- * a log in the vault (`logWrite`), so a change made from a phone can be
- * found and undone.
+ * title (a contact's name) and refuse when it doesn't match (`verifyTitle`).
+ * Batch tools take `dry_run`, on by default. Every write and destructive call
+ * is appended to a log in the vault (`logWrite`), so a change made from a
+ * phone can be found and undone.
  */
 
 import fs from 'fs';
@@ -123,11 +123,12 @@ function resultSummary(result) {
  * have, if it failed after it began): when the args line can't show one exactly,
  * it follows as JSON, so the text can be put back. Backticks, "<" and "=this."
  * are escaped, since the log is a page of the web view, where a role marker
- * would end the code span.
+ * would end the code span. `replaced` holds what a write to an outside service
+ * replaced, which is nowhere else: it follows whole, too.
  *
  * @returns {string|null} The file written, or null.
  */
-export function logWrite({ tool, kind, args, whole = [], result, policy, vaultPath, now = new Date() }) {
+export function logWrite({ tool, kind, args, whole = [], replaced, result, policy, vaultPath, now = new Date() }) {
   const dir = policy?.writeLogDir;
   if (!dir) return null;
   try {
@@ -145,11 +146,13 @@ export function logWrite({ tool, kind, args, whole = [], result, policy, vaultPa
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     }
+    const wholeJson = value => JSON.stringify(value).replace(/`/g, '\\u0060').replace(/</g, '\\u003c').replace(/=(?=this\.)/g, '\\u003d');
     const outcome = result?.isError ? 'refused or failed' : 'ok';
     const line = `- ${time} \`${tool}\` (${kind}) ${outcome}: ${resultSummary(result)}\n` +
       `  - args: \`${JSON.stringify(summarizeArgs(args)).replace(/`/g, "'").replace(/</g, '\\u003c').replace(/=(?=this\.)/g, '\\u003d')}\`\n` +
       whole.filter(key => typeof args?.[key] === 'string' && (args[key].length > 300 || args[key].includes('`')))
-        .map(key => `  - ${key}, whole: \`${JSON.stringify(args[key]).replace(/`/g, '\\u0060').replace(/</g, '\\u003c').replace(/=(?=this\.)/g, '\\u003d')}\`\n`).join('');
+        .map(key => `  - ${key}, whole: \`${wholeJson(args[key])}\`\n`).join('') +
+      (replaced ? `  - replaced: \`${wholeJson(replaced)}\`\n` : '');
     fs.appendFileSync(file, line);
     return file;
   } catch {
