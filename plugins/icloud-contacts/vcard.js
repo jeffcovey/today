@@ -216,7 +216,7 @@ function rename(shown, old, { full_name: fullName, first_name: first, middle_nam
   // A middle name that is now part of the first or last name.
   if (middle === undefined && old.middle && ['first', 'last'].some(part => parts[part] !== old[part] && hasName(parts[part], old.middle))) parts.middle = '';
   const words = text => text && `"${text}"`;
-  const oneName = ' For someone with one name, make it the whole name and the first name in one edit, then add the rest to the whole name.';
+  const oneName = ' For someone with one name, give it as both the whole name and the first name; then, in a second edit, give the whole name as it should be shown with the first name again.';
 
   if (fullName !== undefined) {
     if (squash(fullName) === squash(shown) && Object.keys(given).length === 0) return { parts, fullName };
@@ -383,19 +383,18 @@ export function updateCard(text, updates) {
   const sameNumber = (a, b) => digits(a) === digits(b);
   const phones = all(card, 'TEL');
   const labelled = phones.filter(property => /\b(?:cell|iphone)\b/i.test(property.params));
-  const cells = labelled.filter(number);
-  const blank = labelled.find(property => !number(property));
+  const cells = labelled.filter(number); // a blank line is left as it is
   if (cell === undefined || phone === undefined || sameNumber(phone, cell)) {
     setPrimary('primary_phone', 'TEL', sameNumber, ';type=VOICE');
     if (cell !== undefined && !cells.some(property => sameNumber(number(property), cell)) &&
         (cells.length > 0 || !all(card, 'TEL').some(property => sameNumber(number(property), cell)))) {
-      setText('cell_phone', 'TEL', cells[0] ?? blank, ';type=CELL');
+      setText('cell_phone', 'TEL', cells[0], ';type=CELL');
     }
   } else {
     // A phone and another number for the cell: the cell gets its line first,
     // and a phone that was on it moves, to the line the cell's number leaves.
     const kept = cells.find(property => sameNumber(number(property), cell)) ??
-      cells.find(property => !sameNumber(number(property), phone)) ?? blank ?? cells[0];
+      cells.find(property => !sameNumber(number(property), phone)) ?? cells[0];
     const spare = phones.find(property => !labelled.includes(property) && sameNumber(number(property), cell));
     const line = setPrimary('primary_phone', 'TEL', sameNumber, ';type=VOICE', { kept, spare, taken: property => !labelled.includes(property) });
     if (!(kept ? [kept] : all(card, 'TEL')).some(property => sameNumber(number(property), cell))) setText('cell_phone', 'TEL', kept, ';type=CELL');
