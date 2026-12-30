@@ -162,6 +162,34 @@ test('nor does an entry given tags on top of the one that is gone', async () => 
   expect(logged()).toEqual([['Reading #topic/a', 840], ['Reading #topic/a #topic/b', 779]]);
 }, 60000);
 
+test('one of two identical entries is not removed once the other is gone', async () => {
+  write(entry('01:00', '15:00', 'Reading'), entry('01:00', '15:00', 'Reading'));
+  const output = await fix(() => {
+    write(entry('01:00', '15:00', 'Reading #topic/a'));
+    syncNow();
+    return 'yes';
+  });
+  expect(output).toContain('Entry not found');
+  expect(logged()).toEqual([['Reading #topic/a', 840]]);
+}, 60000);
+
+test('all spare copies of an entry can be removed in one run', async () => {
+  write(...Array(3).fill(entry('01:00', '11:00', 'Reading')));
+  await fix();
+  expect(logged()).toHaveLength(1);
+}, 60000);
+
+test('a fix to a tagged look-alike does not block one to an entry tagged since', async () => {
+  write(entry('03:00', '16:00', 'Beta #topic/a'), entry('03:00', '16:00', 'Beta'));
+  let answers = 0;
+  await fix(() => {
+    if (++answers !== 2) return;
+    tagAll('a');
+    syncNow();
+  });
+  expect(logged()).toEqual([['Beta #topic/a', 120], ['Beta #topic/a', 120]]);
+}, 60000);
+
 test('an unstopped entry suggested for removal is not suggested for stopping too', async () => {
   write(
     entry('01:00', '15:00', 'Work'),

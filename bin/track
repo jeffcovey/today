@@ -934,10 +934,9 @@ async function cmdFix(options = {}) {
 
   // Group problems by type and suggest fixes
   const suggestions = await generateSuggestions(db, problems);
-  for (const { action, problem } of suggestions) {
-    const entry = action.entry || problem.entry;
-    entry.hadLookAlike = taggedEntries(db, entry).length > 0;
-  }
+  // How many entries each fix could be meant for, to notice when one goes
+  const suggestedFor = suggestions.map(({ action, problem }) => action.entry || problem.entry);
+  for (const entry of suggestedFor) entry.possible = possibleEntries(db, entry).length;
 
   if (suggestions.length === 0) {
     console.log(colors.yellow('⚠') + ' No automatic fixes available for these problems:');
@@ -1009,6 +1008,9 @@ async function cmdFix(options = {}) {
         const result = await applyFix(db, suggestion);
         if (result.success) {
           appliedFixes.push(suggestion);
+          for (const entry of suggestedFor) {
+            if (couldBe(entry, suggestedFor[i])) entry.possible--;
+          }
           console.log(colors.green('✓') + ` Fix applied successfully`);
 
           // Sync before the next fix, so it has the right line numbers. The
@@ -1352,27 +1354,27 @@ async function applyFix(db, suggestion) {
 
 // Find an entry again. `was` is the entry as it stood when the fix was
 // suggested. Its ID holds a line number, and an earlier fix may have removed a
-// line above it, so go by what it says. A sync by the vault watcher or the
-// scheduler may have added a topic tag to it since. That counts as the same
-// entry only when no other one could be meant: there is one such entry now, and
-// there was none when the fix was suggested (`was.hadLookAlike`).
+// line above it, so go by what it says. If any entry that could be meant has
+// gone since, this may be the one, so none is touched.
 function findEntryAgain(db, was) {
-  const exact = sameTimes(db, was).find(entry => entry.description === was.description);
-  if (exact) return exact;
-  const tagged = taggedEntries(db, was);
-  return tagged.length === 1 && !was.hadLookAlike ? tagged[0] : undefined;
+  const found = possibleEntries(db, was);
+  if (found.length < was.possible) return undefined;
+  return found.find(entry => entry.description === was.description) || (found.length === 1 ? found[0] : undefined);
 }
 
-function sameTimes(db, { start_time, end_time }) {
-  return db.prepare('SELECT * FROM time_logs WHERE start_time = ? AND end_time IS ?').all(start_time, end_time ?? null);
+function possibleEntries(db, was) {
+  return db.prepare('SELECT * FROM time_logs WHERE start_time = ?').all(was.start_time)
+    .filter(entry => couldBe(was, entry));
 }
 
-// Entries that differ from this one only by added topic tags. The auto-tagger
-// leaves an entry alone that has one already.
-function taggedEntries(db, was) {
-  if (was.description.includes('#topic/')) return [];
-  return sameTimes(db, was).filter(entry => entry.description.startsWith(was.description) &&
-    /^( #topic\/\S+)+$/.test(entry.description.slice(was.description.length)));
+// Whether two entries say the same, or this one would after a sync by the
+// vault watcher or the scheduler. Those add topic tags, but only to an entry
+// that has none.
+function couldBe(was, entry) {
+  if (entry.start_time !== was.start_time || (entry.end_time || '') !== (was.end_time || '')) return false;
+  if (entry.description === was.description) return true;
+  return !/#topic\//i.test(was.description) && entry.description.startsWith(was.description) &&
+    /^( #topic\/\S+)+$/i.test(entry.description.slice(was.description.length));
 }
 
 // Refuse to touch a line that isn't the entry's: the file may have changed
