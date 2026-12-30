@@ -1061,6 +1061,8 @@ async function generateSuggestions(db, problems) {
 
       case 'long_entry':
         // For long entries (>12 hours), suggest capping to reasonable duration
+        // (once: an impossible day total may have suggested it already)
+        if (suggestions.some(s => s.action.type === 'update_end_time' && s.action.entryId === problem.entry.id)) break;
         const reasonableEndTimeLong = await suggestReasonableEndTime(db, problem.entry);
         if (reasonableEndTimeLong) {
           suggestions.push({
@@ -1327,10 +1329,10 @@ async function applyFix(db, suggestion) {
   try {
     if (action.type === 'stop_timer') {
       // Stop a running timer
-      return await stopOldTimer(db, suggestion);
+      return await setEntryEndTime(db, suggestion.problem.entry, getCurrentTimeISO());
     } else if (action.type === 'update_end_time') {
       // Update an entry's end time
-      return await updateEntryEndTime(db, suggestion);
+      return await setEntryEndTime(db, suggestion.problem.entry, action.suggestedEndTime);
     } else if (action.type === 'remove_entry') {
       // Remove a duplicate/redundant entry
       return await removeEntry(db, suggestion);
@@ -1342,67 +1344,31 @@ async function applyFix(db, suggestion) {
   }
 }
 
-// Stop an old running timer
-async function stopOldTimer(db, suggestion) {
-  const { problem, action } = suggestion;
-  const entry = problem.entry;
+// Give an entry a new end time. `was` is the entry as it stood when the fix
+// was suggested. Its ID holds a line number, and an earlier fix may have
+// removed a line above it, so find the entry again by what it says.
+async function setEntryEndTime(db, was, newEndTime) {
+  const entry = db.prepare(`
+    SELECT * FROM time_logs
+    WHERE start_time = ? AND end_time IS ? AND description = ?
+    LIMIT 1
+  `).get(was.start_time, was.end_time ?? null, was.description);
 
-  // Update the database entry
-  const endTime = getCurrentTimeISO();
-  const duration = calculateDurationMinutes(entry.start_time, endTime);
+  if (!entry) {
+    return { success: false, error: 'Entry not found (it may have been changed or removed already)' };
+  }
+
+  // Source file first: if that fails, the database still matches it
+  if (entry.id?.includes('markdown-time-tracking')) {
+    await updateMarkdownSourceFile(entry, newEndTime);
+    console.log(colors.gray('    Source file updated'));
+  }
 
   db.prepare(`
     UPDATE time_logs
     SET end_time = ?, duration_minutes = ?
     WHERE id = ?
-  `).run(endTime, duration, entry.id);
-
-  // Try to update source file if it's the markdown plugin
-  if (entry.source?.includes('markdown-time-tracking')) {
-    try {
-      const result = await updateMarkdownSourceFile(entry, endTime);
-      if (result.success) {
-        console.log(colors.gray('    Source file updated'));
-      }
-    } catch (error) {
-      console.log(colors.yellow('⚠') + ` Database updated but couldn't update source file: ${error.message}`);
-    }
-  }
-
-  return { success: true };
-}
-
-// Update an entry's end time
-async function updateEntryEndTime(db, suggestion) {
-  const { action } = suggestion;
-
-  // Update the database entry
-  const duration = calculateDurationMinutes(action.entryStartTime, action.suggestedEndTime);
-
-  db.prepare(`
-    UPDATE time_logs
-    SET end_time = ?, duration_minutes = ?
-    WHERE id = ?
-  `).run(action.suggestedEndTime, duration, action.entryId);
-
-  // Try to update source file if it's the markdown plugin
-  if (action.entryId?.includes('markdown-time-tracking')) {
-    try {
-      // Find the entry in database to get current details
-      const entry = db.prepare(`
-        SELECT * FROM time_logs WHERE id = ?
-      `).get(action.entryId);
-
-      if (entry) {
-        const result = await updateMarkdownSourceFile(entry, action.suggestedEndTime);
-        if (result.success) {
-          console.log(colors.gray('    Source file updated'));
-        }
-      }
-    } catch (error) {
-      console.log(colors.yellow('⚠') + ` Database updated but couldn't update source file: ${error.message}`);
-    }
-  }
+  `).run(newEndTime, calculateDurationMinutes(entry.start_time, newEndTime), entry.id);
 
   return { success: true };
 }
@@ -1460,6 +1426,9 @@ async function updateMarkdownSourceFile(entry, newEndTime) {
 
     // Update the end time while preserving start time and description
     const [startTime, oldEndTime, description] = lineParts;
+    if (startTime.trim() !== entry.start_time || oldEndTime.trim() !== (entry.end_time || '')) {
+      throw new Error('Source line does not match entry - file may have changed');
+    }
     const newLine = `${startTime.trim()}|${newEndTime}|${description.trim()}`;
 
     // Update the line in memory
