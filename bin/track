@@ -934,6 +934,10 @@ async function cmdFix(options = {}) {
 
   // Group problems by type and suggest fixes
   const suggestions = await generateSuggestions(db, problems);
+  for (const { action, problem } of suggestions) {
+    const entry = action.entry || problem.entry;
+    entry.lookAlikes = taggedEntries(db, entry).map(other => other.description);
+  }
 
   if (suggestions.length === 0) {
     console.log(colors.yellow('⚠') + ' No automatic fixes available for these problems:');
@@ -1047,6 +1051,8 @@ async function generateSuggestions(db, problems) {
     switch (problem.type) {
       case 'old_running_timer':
         // Suggest stopping old running timers
+        // (unless an impossible day total has already led to a fix for it)
+        if (suggestions.some(s => s.action.entryId === problem.entry.id)) break;
         suggestions.push({
           type: 'stop_timer',
           problem: problem,
@@ -1348,15 +1354,23 @@ async function applyFix(db, suggestion) {
 // suggested. Its ID holds a line number, and an earlier fix may have removed a
 // line above it, so go by what it says. A sync by the vault watcher or the
 // scheduler may have added a topic tag to it since. That counts as the same
-// entry only when no other one could be meant.
+// entry only when no other one could be meant, such as one that had its tag
+// when the fix was suggested (`was.lookAlikes`).
 function findEntryAgain(db, was) {
-  const entries = db.prepare('SELECT * FROM time_logs WHERE start_time = ? AND end_time IS ?')
-    .all(was.start_time, was.end_time ?? null);
-  const exact = entries.find(entry => entry.description === was.description);
+  const exact = sameTimes(db, was).find(entry => entry.description === was.description);
   if (exact) return exact;
-  const tagged = entries.filter(entry => entry.description.startsWith(was.description) &&
-    /^( #topic\/\S+)+$/.test(entry.description.slice(was.description.length)));
+  const tagged = taggedEntries(db, was).filter(entry => !was.lookAlikes.includes(entry.description));
   return tagged.length === 1 ? tagged[0] : undefined;
+}
+
+function sameTimes(db, { start_time, end_time }) {
+  return db.prepare('SELECT * FROM time_logs WHERE start_time = ? AND end_time IS ?').all(start_time, end_time ?? null);
+}
+
+// Entries that differ from this one only by added topic tags
+function taggedEntries(db, was) {
+  return sameTimes(db, was).filter(entry => entry.description.startsWith(was.description) &&
+    /^( #topic\/\S+)+$/.test(entry.description.slice(was.description.length)));
 }
 
 // Refuse to touch a line that isn't the entry's: the file may have changed

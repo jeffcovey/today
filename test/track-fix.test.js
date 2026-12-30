@@ -122,17 +122,41 @@ test('topic tags added while a question is open do not stop the later fixes', as
   expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/x', 120]]);
 }, 60000);
 
-test('an entry that could be either of two tagged ones is left alone', async () => {
+test('a later fix goes to the entry that got its tag since, not the one that had it', async () => {
   write(entry('02:00', '16:30', 'Alpha'), entry('03:00', '16:00', 'Beta #topic/a'), entry('03:00', '16:00', 'Beta'));
   let answers = 0;
-  const output = await fix(() => {
+  await fix(() => {
     if (++answers !== 2) return 'yes';
     tagAll('x');
     syncNow();
     return 'no'; // to the one that had its tag all along
   });
+  expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/a', 780], ['Beta #topic/x', 120]]);
+}, 60000);
+
+test('an entry that had its tag all along does not stand in for one that is gone', async () => {
+  write(entry('01:00', '15:00', 'Reading'), entry('01:01', '14:00', 'Reading'), entry('01:01', '14:00', 'Reading #topic/a'));
+  let answers = 0;
+  const output = await fix(() => {
+    if (++answers > 1) return 'no';
+    write(entry('01:00', '15:00', 'Reading'), entry('01:01', '14:00', 'Reading #topic/a'));
+    syncNow();
+    return 'yes';
+  });
   expect(output).toContain('Entry not found');
-  expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/a', 780], ['Beta #topic/x', 780]]);
+  expect(logged()).toEqual([['Reading', 840], ['Reading #topic/a', 779]]);
+}, 60000);
+
+test('an unstopped entry suggested for removal is not suggested for stopping too', async () => {
+  write(
+    entry('01:00', '15:00', 'Work'),
+    entry('01:01', '', 'Work #topic/b'),
+    entry('01:01', '', 'Work'),
+    entry('02:00', '14:00', 'Other #topic/c')
+  );
+  const output = await fix(() => 'no');
+  expect(output).toContain('Remove duplicate: "Work"');
+  expect(output.match(/Stop running timer: /g)).toHaveLength(1);
 }, 60000);
 
 test('topic tags added by a full sync do not stop the later fixes', async () => {
