@@ -17,8 +17,8 @@ const projectRoot = process.env.PROJECT_ROOT || process.cwd();
 
 const directory = path.join(projectRoot, config.directory || process.env.VAULT_PATH || 'vault');
 
-// Match: any text + space + single digit + dot + extension (no spaces in ext)
-const DUPLICATE_PATTERN = /^.+ \d\.[^ ]+$/;
+// Match: any text + space + single digit + dot + extension (no spaces or dots in ext)
+const DUPLICATE_PATTERN = /^(.+) \d(\.[^ .]+)$/;
 
 const skipDirsDefault = 'node_modules,.git,.git.nosync,.sync,.obsidian,.stfolder,.stversions,.backups,_tmp';
 const SKIP_DIRS = new Set(
@@ -62,14 +62,7 @@ function findDuplicateFiles(dir) {
  */
 function getOriginalPath(duplicatePath) {
   const dir = path.dirname(duplicatePath);
-  const basename = path.basename(duplicatePath);
-
-  // Match pattern: "name 2.ext" or "name 3.ext" etc.
-  const match = basename.match(/^(.+) \d+(\.[^.]+)$/);
-  if (match) {
-    return path.join(dir, match[1] + match[2]);
-  }
-  return null;
+  return path.join(dir, path.basename(duplicatePath).replace(DUPLICATE_PATTERN, '$1$2'));
 }
 
 /**
@@ -105,20 +98,12 @@ function sync() {
   }
 
   let cleaned = 0;
-  let kept = 0;
   const notCopies = [];
   const actions = [];
 
   for (const duplicateFile of duplicateFiles) {
     const originalFile = getOriginalPath(duplicateFile);
     const duplicateBasename = path.basename(duplicateFile);
-
-    if (!originalFile) {
-      // Couldn't parse the pattern - skip
-      kept++;
-      actions.push({ action: 'skipped_unknown_pattern', file: duplicateBasename });
-      continue;
-    }
 
     if (fs.existsSync(originalFile)) {
       if (filesAreIdentical(originalFile, duplicateFile)) {
@@ -128,7 +113,6 @@ function sync() {
         actions.push({ action: 'removed_duplicate', file: duplicateBasename });
       } else {
         // Not an exact copy, or not known to be one - keep both for the user to look at
-        kept++;
         notCopies.push(path.relative(fs.realpathSync(directory), duplicateFile));
         actions.push({ action: 'kept', file: duplicateBasename });
       }
@@ -143,10 +127,10 @@ function sync() {
   console.log(JSON.stringify({
     found: duplicateFiles.length,
     cleaned,
-    kept,
+    kept: notCopies.length,
     actions,
     // All that a sync shows of this.
-    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} kept, not exact copies: ${notCopies.join(', ')}` })
+    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} not known to be exact copies, so kept: ${notCopies.join(', ')}` })
   }));
 }
 

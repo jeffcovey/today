@@ -40,7 +40,7 @@ describe('icloud-conflict-cleanup read plugin', () => {
     write('scans/scan 2.jpg', 'page two', age);
     expect(clean()).toEqual({
       found: 1, cleaned: 0, kept: 1, actions: [{ action: 'kept', file: 'scan 2.jpg' }],
-      message: '0 cleaned up, 1 kept, not exact copies: scans/scan 2.jpg',
+      message: '0 cleaned up, 1 not known to be exact copies, so kept: scans/scan 2.jpg',
     });
     expect(files('scans')).toEqual({ 'scan.jpg': 'page one', 'scan 2.jpg': 'page two' });
   });
@@ -51,6 +51,11 @@ describe('icloud-conflict-cleanup read plugin', () => {
     write('note 3.md', 'text');
     expect(clean().cleaned).toBe(2);
     expect(files()).toEqual({ 'note.md': 'text' });
+  });
+
+  test('leaves other names with a number alone', () => {
+    for (const name of ['a.tar.gz', 'a 2.tar.gz', 'b.md', 'b 12.md', 'c-2.md']) write(name, 'text');
+    expect(clean()).toEqual({ cleaned: 0, message: 'No iCloud duplicate files found' });
   });
 
   test('keeps the file that a link of the plain name leads to', () => {
