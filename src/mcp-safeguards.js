@@ -11,8 +11,8 @@
  *                    and refused unless `[mcp] allow_destructive = true`, and
  *                    always refused on a read-only connection.
  *
- * Tools that take a task, event or contact ID also require the item's
- * title (a contact's name) and refuse when it doesn't match (`verifyTitle`).
+ * Tools that take a task or event ID also require the item's title and refuse
+ * when it doesn't match (`verifyTitle`); `edit_contact` does so with the name.
  * Batch tools take `dry_run`, on by default. Every write and destructive call
  * is appended to a log in the vault (`logWrite`), so a change made from a
  * phone can be found and undone.

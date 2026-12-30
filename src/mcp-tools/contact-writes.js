@@ -11,7 +11,7 @@
  */
 
 import { getWritableSource, writeEntryAndSync } from '../plugin-loader.js';
-import { verifyTitle, isDryRun, jsonResult, errorResult } from '../mcp-safeguards.js';
+import { isDryRun, jsonResult, errorResult } from '../mcp-safeguards.js';
 import { remoteEventId } from './calendar-writes.js';
 import { contactRecord, NOTES_CHARS } from './contacts.js';
 import { cap, freshen, isMissingTable, lead, parseJson } from './_medium-reads-helpers.js';
@@ -39,6 +39,22 @@ const FIELDS = {
 };
 const KNOWN_ARGS = new Set(['contact_id', 'name', 'dry_run', 'replace_long_note', ...Object.keys(FIELDS)]);
 
+/** The plugin's names for fields, as this tool's arguments: what a caller reads here can be sent back. */
+const ARGS = Object.fromEntries(Object.entries(FIELDS).map(([arg, [field]]) => [field, arg]));
+const byArg = (changes = {}) => Object.fromEntries(Object.entries(changes).map(([field, change]) => [ARGS[field] ?? field, change]));
+const inArgs = message => String(message).replace(/^\w+/, word => ARGS[word] ?? word);
+
+/**
+ * Whether a name confirms a contact: the whole name, or whole words of it, so
+ * "Anna" is never taken for "Joanna". Case, punctuation and the spelling of an
+ * accent don't count.
+ */
+function confirms(given, actual) {
+  const plain = name => String(name ?? '').normalize('NFC').toLowerCase().trim();
+  const words = name => ` ${(plain(name).match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(' ')} `;
+  return plain(given) === plain(actual) || (words(given).trim() !== '' && words(actual).includes(words(given)));
+}
+
 function getRow(db, id) {
   try {
     return db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
@@ -64,8 +80,11 @@ function buildUpdates(args) {
   return { updates };
 }
 
-const describe = changes => Object.entries(changes)
-  .map(([field, { from, to }]) => `${field} ${cap(from ?? '(none)', 80).text} → ${cap(to ?? '(none)', 80).text}`)
+/** The changes in one line. Text added to a note is given itself: it is at the end, where a long note is cut. */
+const describe = (changes, added) => Object.entries(changes)
+  .map(([arg, { from, to }]) => (arg === 'notes' && added
+    ? `notes with "${cap(added.trim(), 200).text}" added below`
+    : `${arg} ${cap(from ?? '(none)', 80).text} → ${cap(to ?? '(none)', 80).text}`))
   .join(', ');
 
 /** Whether a row shows the changes. A part of the name the table has no column for can't tell. */
@@ -77,7 +96,7 @@ function shows(row, changes) {
 }
 
 /** The old values that go in the write log, as a handler's `replaced`. */
-function replacedBy(row, changes = {}) {
+function replacedBy(row, changes) {
   const old = Object.entries(changes).filter(([, { from }]) => from).map(([field, { from }]) => [field, from]);
   return old.length > 0 ? { replaced: { contact: row.full_name, ...Object.fromEntries(old) } } : {};
 }
@@ -88,8 +107,9 @@ async function editContact(args, ctx) {
   const note = await freshen(ctx, 'contacts', 'contacts');
   const row = getRow(ctx.db, id);
   if (!row) return errorResult(`No contact with id ${id}. Find it with search_contacts.`);
-  const check = verifyTitle(args.name, row.full_name, { what: 'contact' });
-  if (!check.ok) return errorResult(check.error.replace('title is required', 'name is required').replace('Title mismatch', 'Name mismatch'));
+  const name = String(args.name ?? '').trim();
+  if (!name) return errorResult('name is required to confirm which contact to change');
+  if (!confirms(name, row.full_name)) return errorResult(`Name mismatch: the contact is "${row.full_name ?? ''}", not "${name}". Nothing was changed.`);
   const { updates, error } = buildUpdates(args);
   if (error) return errorResult(`${error} Nothing was changed.`);
   const { source, error: sourceError } = await (ctx.getWritableSource || getWritableSource)('contacts', row.source);
@@ -105,21 +125,21 @@ async function editContact(args, ctx) {
   if (args.replace_long_note !== true) entry.max_replaced_note = NOTES_CHARS;
   const result = await write('contacts', entry, { db: ctx.db, sourceFilter: row.source });
   const written = result.writeResult;
-  const replaced = replacedBy(row, written?.changes);
+  const changes = byArg(written?.changes);
+  const replaced = replacedBy(row, changes);
   // `replaced` is logged with an error too: the change may have been made.
-  if (written?.success === false) return { ...errorResult(written.message || written.error), ...replaced };
+  if (written?.success === false) return { ...errorResult(inArgs(written.message || written.error)), ...replaced };
   if (!result.success && !result.partialSuccess) {
     // The plugin was stopped before it could answer, perhaps after the write.
-    return errorResult(dryRun ? result.error : `${result.error}. Check in the address book itself whether the change was made before trying again.`);
+    return errorResult(dryRun ? inArgs(result.error) : `${inArgs(result.error)}. Check in the address book itself whether the change was made before trying again.`);
   }
   if (dryRun && !written.dry_run) {
     return { ...errorResult(`${row.source} doesn't do dry runs, so the change may have been made. Check the contact.`), ...replaced };
   }
 
-  const { changes } = written;
   if (dryRun) {
     const text = Object.keys(changes).length > 0
-      ? `Dry run: nothing was changed. Would change ${row.full_name}: ${describe(changes)}. Call again with dry_run: false to apply.`
+      ? `Dry run: nothing was changed. Would change ${row.full_name}: ${describe(changes, args.add_to_notes)}. Call again with dry_run: false to apply.`
       : `Dry run: nothing would change. ${row.full_name} already has that.`;
     return jsonResult({ dry_run: true, changes, contact: contactRecord(row) }, lead(text, note));
   }
@@ -135,9 +155,9 @@ async function editContact(args, ctx) {
   if (readError) syncNote = `Today's copy can't be read just now: ${readError}`;
   else if (result.partialSuccess) syncNote = `The local copy did not refresh: ${result.error}`;
   else if (!now) syncNote = 'It is no longer under this id in Today\'s copy. Find it again with search_contacts.';
-  else if (!shows(now, changes)) syncNote = 'Today\'s copy doesn\'t show the change yet; it will after a later sync.';
+  else if (!shows(now, written.changes)) syncNote = 'Today\'s copy doesn\'t show the change yet; it will after a later sync.';
   const text = Object.keys(changes).length > 0
-    ? `Changed ${row.full_name}: ${describe(changes)}.`
+    ? `Changed ${row.full_name}: ${describe(changes, args.add_to_notes)}.`
     : `No change: ${row.full_name} already has that. Nothing was sent.`;
   return { ...jsonResult({ dry_run: false, changes, contact: contactRecord(now || row) }, lead(text, syncNote)), ...replaced };
 }

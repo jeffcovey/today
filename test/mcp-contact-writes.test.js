@@ -123,7 +123,8 @@ test('a note is added to on the card, and a long one is replaced only when that 
   }
   expect(readContact(card).notes).toBe(long);
 
-  await edit({ add_to_notes: 'And more.', dry_run: false });
+  const added = await edit({ add_to_notes: 'And more.', dry_run: false });
+  expect(text(added)).toMatch(/^Changed Ada Example: notes with "And more\." added below\./);
   expect(readContact(card).notes).toBe(`${long}\nAnd more.`);
   const replaced = await edit({ notes: 'New', replace_long_note: true, dry_run: false });
   expect(readContact(card).notes).toBe('New');
@@ -149,6 +150,28 @@ test('refuses, and writes nothing, when the contact or the change is in doubt', 
     expect(text(result)).toMatch(message);
   }
   expect(write).not.toHaveBeenCalled();
+});
+
+test('a name confirms a contact by whole words, whatever is in it', async () => {
+  const named = async (actual, name) => {
+    db.prepare('UPDATE contacts SET full_name = ?').run(actual);
+    return !(await edit({ name, nickname: 'x' })).isError;
+  };
+  for (const [actual, name] of [['❌ Bob', '❌ Bob'], ['❌ Bob', 'bob'], ['🔁', '🔁'], ['Zoe\u0308 Kay', 'Zo\u00eb Kay'], ['Dr. Ada Example-Lee', 'ada example']]) {
+    expect([actual, name, await named(actual, name)]).toEqual([actual, name, true]);
+  }
+  for (const [actual, name] of [['Joanna Smith', 'Anna'], ['❌ Bob Smith', '✅ Alice Smith'], ['🔁', '❌'], ['Ada Example', '-'], ['', 'Ada']]) {
+    expect([actual, name, await named(actual, name)]).toEqual([actual, name, false]);
+  }
+});
+
+test('names fields as its own arguments, in changes and in errors', async () => {
+  card = card.replace('UID:', 'TEL;type=CELL:111\r\nUID:');
+  const changed = await edit({ email: 'new@example.com', phone: '222', new_name: 'Ada E.', last_name: 'E', dry_run: false });
+  expect(json(changed).changes).toMatchObject({ email: { from: 'ada@example.com', to: 'new@example.com' }, phone: { from: '111', to: '222' }, new_name: { to: 'Ada E.' } });
+  expect(changed.replaced).toMatchObject({ email: 'ada@example.com', phone: '111', new_name: 'Ada Example' });
+  expect(text(await edit({ name: 'Ada E.', city: 'A\nB' }))).toMatch(/^Error: city has a line break/);
+  expect(text(await edit({ name: 'Ada E.', add_to_notes: 'A\vB' }))).toMatch(/^Error: add_to_notes has a line break/);
 });
 
 test('writes only to the source the contact came from', async () => {

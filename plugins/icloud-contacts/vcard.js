@@ -7,7 +7,7 @@ export class CardError extends Error {}
 const NAME_PARTS = ['last', 'first', 'middle', 'prefix', 'suffix'];
 const ADDRESS_PARTS = { street: 2, location_city: 3, location_state: 4, postal_code: 5, location_country: 6 };
 // TEXT values may hold line breaks; in these fields one is a mistake.
-const MULTILINE = new Set(['notes', 'street']);
+const MULTILINE = new Set(['notes', 'add_to_notes', 'street']);
 
 /** The fields an update may set. */
 export const UPDATE_FIELDS = [
@@ -163,7 +163,7 @@ export function birthdayProperty(birthday, params = '') {
 function checkUpdates(updates) {
   const checked = {};
   for (const [field, given] of Object.entries(updates ?? {})) {
-    if (!UPDATE_FIELDS.includes(field)) throw new CardError(`Can't update "${field}"`);
+    if (field !== 'add_to_notes' && !UPDATE_FIELDS.includes(field)) throw new CardError(`Can't update "${field}"`);
     const text = typeof given === 'string' ? given.trim().replace(/\r\n|\r/g, '\n') : '';
     if (!text) throw new CardError(`${field} is empty; an edit can't clear a field`);
     // eslint-disable-next-line no-control-regex
@@ -180,7 +180,7 @@ function checkUpdates(updates) {
 function withAddedNote(updates, property) {
   if (updates?.add_to_notes === undefined) return updates;
   const { add_to_notes: given, ...rest } = updates;
-  const { notes: added } = checkUpdates({ notes: given });
+  const { add_to_notes: added } = checkUpdates({ add_to_notes: given });
   if (rest.notes !== undefined) throw new CardError('Give notes or add_to_notes, not both');
   const old = property ? clean(property.value) : '';
   // Added already, by a try whose answer was lost.
