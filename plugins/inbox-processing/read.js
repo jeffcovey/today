@@ -798,6 +798,18 @@ function processTimeTrackingMarkers(files) {
         usedMarkers.add(marker.filePath);
         continue;
       }
+      // Nor does a Stop long after the open Start end it, once other sessions
+      // have been logged since. The Start was never stopped (say, the last one
+      // of an evening), and the Stop is a spare: a second tap or copy, whose
+      // own session is already logged.
+      const isSpareStop = maxImplicitSessionHours > 0 &&
+        marker.parsedTime - open.parsedTime > maxImplicitSessionHours * 60 * 60 * 1000 &&
+        loggedSessions.some(session =>
+          session.start > open.parsedTime && session.start < marker.parsedTime);
+      if (isSpareStop) {
+        closeOpen(marker.parsedTime, marker.timestamp);
+        continue;
+      }
       sessions.push({
         startTime: open.timestamp,
         endTime: marker.timestamp,

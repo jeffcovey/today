@@ -15,7 +15,8 @@ Processes files dropped into the inbox directory and routes them based on conten
 - **Task-only files** (only checkboxes) → Appended to tasks.md
 - **Time-tracking markers** (`time-tracking-*.txt`, Start/Stop) → Paired into
   sessions in the time-tracking log. Starting a new activity ends the one before
-  it, since switching timers sends no Stop.
+  it, since switching timers sends no Stop. An activity that is never stopped,
+  with the next one started much later, is left out of the log.
 - **Unrecognized files** → Left in inbox for user review
 
 Processed files are moved to .trash within the inbox directory and automatically
