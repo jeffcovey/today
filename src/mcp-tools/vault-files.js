@@ -1,10 +1,12 @@
 /**
- * list_vault_files, read_vault_file, create_vault_file and edit_vault_file:
- * the vault's files, for what the narrower tools don't cover, such as a bill
+ * list_vault_files, read_vault_file, create_vault_file, edit_vault_file and
+ * save_vault_file: the vault's files, for what the narrower tools don't cover, such as a bill
  * saved as a PDF, or a tasks/complex/ file for a task that needs more than one
  * line. Files of any type are listed and read (small text files here, all others
  * through _vault-file-reader.js), and so is what is in an archive, whose paths go
- * on inside it: "inbox/letters.zip/2019/june.pdf". Only Markdown files are written.
+ * on inside it: "inbox/letters.zip/2019/june.pdf". Markdown files are created and
+ * edited; files of any type can be saved, whose bytes come in through
+ * src/vault-uploads.js.
  *
  * The vault's owner reviews changes when committing them, so the tools never
  * commit, delete, move or overwrite: a create needs a free path, and an edit
@@ -13,17 +15,21 @@
  *
  * A client may pass on text from mail or web pages, so a write may not add
  * anything the web view would run (src/vault-text-risks.js), nor touch the
- * role blocks and reply lines that role agents take their orders from.
+ * role blocks and reply lines that role agents take their orders from. Nor can
+ * it put a file where Today would run it.
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
+import { isUtf8 } from 'buffer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getAbsoluteVaultPath, getConfig, getConfigPath } from '../config.js';
 import { getConfiguredTimezone } from '../date-utils.js';
-import { jsonResult, errorResult, DEFAULT_WRITE_LOG_DIR } from '../mcp-safeguards.js';
-import { writeFileAtomicCAS } from '../fs-atomic.js';
+import { jsonResult, errorResult, logWrite, DEFAULT_WRITE_LOG_DIR } from '../mcp-safeguards.js';
+import { copyFileExclusiveAsync, writeFileAtomicCAS } from '../fs-atomic.js';
 import { withFileLocks } from '../file-lock.js';
+import { offerUpload, UPLOAD_MINUTES } from '../vault-uploads.js';
 import { addedRisk } from '../vault-text-risks.js';
 import { fileKind, HEAD_BYTES } from '../vault-files/kind.js';
 import { fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText } from '../vault-files/text.js';
@@ -151,12 +157,13 @@ function readText(abs) {
 
 const vaultOf = ctx => ctx.vaultPath || getAbsoluteVaultPath();
 
-function locateForWrite(args, ctx) {
+function locateForWrite(args, ctx, { anyType = false } = {}) {
   return resolveVaultFile(args.path, {
     vaultPath: vaultOf(ctx),
     projectRoot: ctx.projectRoot,
     writeLogDir: ctx.policy ? ctx.policy.writeLogDir : DEFAULT_WRITE_LOG_DIR,
     forWrite: true,
+    anyType,
   });
 }
 
@@ -437,6 +444,112 @@ async function createVaultFile(args = {}, ctx = {}) {
   });
 }
 
+/** Folders whose files Today runs: scripts for the web view, and those for each sync. */
+function isScriptPlace(abs, ctx) {
+  const vault = fs.realpathSync(vaultOf(ctx));
+  const sources = Object.values(getConfig('plugins')?.['user-scripts'] ?? {});
+  const configured = sources.map(source => source?.scripts_directory).filter(folder => typeof folder === 'string' && folder);
+  // Without case, as some disks take Scripts/ and scripts/ for one folder.
+  const file = abs.toLowerCase();
+  return [path.join(vault, 'scripts'), ...configured.map(folder => path.resolve(ctx.projectRoot ?? PROJECT_ROOT, folder))]
+    .some(folder => [folder, realOr(folder)].some(each => isInside(file, each.toLowerCase())));
+}
+
+/** Where a file of any type can be saved, or { error }. */
+function locateToSave(args, ctx) {
+  // Control characters and backslashes are refused in new names below.
+  const file = locateForWrite(args, ctx, { anyType: true });
+  if (!file.ok) return { error: file.error };
+  if (isScriptPlace(file.abs, ctx)) return { error: `${file.rel} is in a folder whose files Today runs, so only the user puts files there` };
+  const problem = newNameProblem(file.newNames);
+  return problem ? { error: problem } : file;
+}
+
+/** Why a file's bytes can't be saved, or null: Markdown is held to what create_vault_file allows. */
+function contentProblem(file, read) {
+  if (!/\.md$/i.test(file.abs)) return null;
+  const bytes = read();
+  return isUtf8(bytes) ? addedRisk('', bytes.toString()) : 'A Markdown file has to be UTF-8 text';
+}
+
+async function sha256Of(abs) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(abs)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/** What to say when something is there already. */
+async function alreadyThere(file, { size, sha256 }) {
+  const isSame = fs.statSync(file.abs).size === size && await sha256Of(file.abs) === sha256;
+  return isSame
+    ? { ok: true, message: `${file.rel} already exists with exactly this content, so nothing was changed.` }
+    : { ok: false, message: `${file.rel} already exists, with other content. Nothing is overwritten: choose another name. ${NOTHING}` };
+}
+
+/** Why the disk can't take a file of this size, or null. It is there twice while it is being checked. */
+function spaceProblem(size, ctx) {
+  const free = [vaultOf(ctx), PROJECT_ROOT].map(folder => {
+    const { bavail, bsize } = fs.statfsSync(folder);
+    return bavail * bsize;
+  });
+  return size * 2 > Math.min(...free) ? `The server's disk has no room for ${sizeText(size)}` : null;
+}
+
+/** Put a file that was sent, and checked, in the vault. The write log gets its own line for it. */
+async function saveSent(staged, args, ctx) {
+  const file = locateToSave(args, ctx);
+  const problem = file.error || contentProblem(file, () => fs.readFileSync(staged));
+  let outcome;
+  if (problem) outcome = { ok: false, message: `${problem}. ${NOTHING}` };
+  else if (file.exists || !await copyFileExclusiveAsync(staged, file.abs)) outcome = await alreadyThere(file, args);
+  else outcome = { ok: true, message: `Saved ${file.rel} (${sizeText(args.size)}).` };
+  const { ok, message } = outcome;
+  logWrite({ tool: 'save_vault_file', kind: 'write', args, result: ok ? { content: [{ type: 'text', text: message }] } : errorResult(message), policy: ctx.policy, vaultPath: vaultOf(ctx) });
+  return outcome;
+}
+
+async function saveVaultFile(args = {}, ctx = {}) {
+  const file = locateToSave(args, ctx);
+  if (file.error) return errorResult(`${file.error}. ${NOTHING}`);
+
+  if (args.text !== undefined) {
+    if (typeof args.text !== 'string' || !args.text) return errorResult('text must be the whole text of the file');
+    if (!args.text.isWellFormed()) return errorResult(`text has half a character in it. ${NOTHING}`);
+    if (args.text.length > WRITE_MAX_LENGTH) return errorResult(`text is ${args.text.length} characters; the limit is ${WRITE_MAX_LENGTH}. Send a longer file with size and sha256. ${NOTHING}`);
+    const bytes = Buffer.from(args.text);
+    const problem = contentProblem(file, () => bytes);
+    if (problem) return errorResult(`${problem}. ${NOTHING}`);
+    const written = locked(file.abs, () => writeFileAtomicCAS(file.abs, args.text, null));
+    if (written.isError) return written;
+    if (!written.conflict) return jsonResult({ path: file.rel, saved: true }, `Saved ${file.rel}.`);
+    const { ok, message } = await alreadyThere(file, { size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+    return ok ? jsonResult({ path: file.rel, saved: false }, message) : errorResult(message);
+  }
+
+  const { size } = args;
+  const sha256 = String(args.sha256 ?? '').trim().toLowerCase();
+  if (!Number.isSafeInteger(size) || size < 0) return errorResult(`size is required: the file's size in bytes, as "wc -c" gives it. ${NOTHING}`);
+  if (!/^[\da-f]{64}$/.test(sha256)) return errorResult(`sha256 is required: the file's SHA-256 in hexadecimal, as "sha256sum" gives it. ${NOTHING}`);
+  if (file.exists) {
+    const { ok, message } = await alreadyThere(file, { size, sha256 });
+    return ok ? jsonResult({ path: file.rel, saved: false }, message) : errorResult(message);
+  }
+  if (!ctx.baseUrl) return errorResult(`A file can only be sent over Today's web address (/mcp), and this client is connected in another way. Text can be given in "text". ${NOTHING}`);
+  const noSpace = spaceProblem(size, ctx);
+  if (noSpace) return errorResult(`${noSpace}. ${NOTHING}`);
+
+  const wanted = { path: file.rel, size, sha256 };
+  const url = ctx.baseUrl + offerUpload({ rel: file.rel, size, sha256, save: staged => saveSent(staged, wanted, ctx) });
+  return {
+    ...jsonResult({ path: file.rel, saved: false, send_to: url, works_for_minutes: UPLOAD_MINUTES }, 'Nothing is saved yet. Send the file to this address, for example with:\n' +
+      `curl --silent --show-error --upload-file THE_FILE '${url}'\n` +
+      `It answers "Saved ..." once the file is in the vault. If your shell can't reach ${new URL(url).host}, open the address in a browser, choose the file there and press Send, ` +
+      'or ask the user to allow that host in your network settings.'),
+    // The address is as good as a key while it works.
+    logged: `Gave out an address to send ${file.rel} to. A line of its own follows once the file is there.`,
+  };
+}
+
 /**
  * Where `needle` is in `text`, overlapping matches included, up to two. Callers
  * send plain \n, so both are compared with every \r\n read as one.
@@ -550,7 +663,7 @@ export const tools = [
   {
     name: 'create_vault_file',
     kind: 'write',
-    description: 'Create a Markdown file in the user\'s vault. It never overwrites a file. Use it when the user wants something kept that the other tools ' +
+    description: 'Create a Markdown file in the user\'s vault. It never overwrites a file. For files of other types, and Markdown files that you have as a file, use save_vault_file. Use it when the user wants something kept that the other tools ' +
       'have no place for, such as a file in tasks/complex/ for a task that needs more than one line: start that file with its one task line ' +
       `("- [ ] ..."), then the details. An ordinary task goes in with create_task. ${ROLES}${REFUSED}`,
     inputSchema: {
@@ -580,5 +693,25 @@ export const tools = [
       required: ['path', 'old_text', 'new_text'],
     },
     handler: editVaultFile,
+  },
+  {
+    name: 'save_vault_file',
+    kind: 'write',
+    description: 'Save a file of any type to the user\'s vault: a photo, a PDF, a spreadsheet, anything the user wants kept there. It never overwrites a file. ' +
+      'Never type out a file\'s bytes. Give the path to save it at, and the file\'s size and SHA-256, and the reply has an address that takes the file itself, ' +
+      `from your shell or in a browser. It works once, within ${UPLOAD_MINUTES} minutes, and only for that very file. The file is saved when the address says so, not before. ` +
+      'A text file you wrote yourself, such as a CSV, can be given in text instead, and is saved at once. ' +
+      `Notes are better made with create_vault_file. Files can't be put in folders whose files Today runs, such as scripts/. ${ROLES}In Markdown: ${REFUSED}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Where to save it, from the top of the vault and with the file\'s own ending, e.g. "archive/house/water-bill.jpeg". Folders that aren\'t there are made. list_vault_files shows which there are' },
+        size: { type: 'integer', description: 'The file\'s size in bytes ("wc -c")' },
+        sha256: { type: 'string', description: 'The file\'s SHA-256 in hexadecimal ("sha256sum")' },
+        text: { type: 'string', description: `Instead of size and sha256: the whole text of a file, up to ${WRITE_MAX_LENGTH} characters` },
+      },
+      required: ['path'],
+    },
+    handler: saveVaultFile,
   },
 ];
