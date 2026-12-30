@@ -45,14 +45,13 @@ const byArg = (changes = {}) => Object.fromEntries(Object.entries(changes).map((
 const inArgs = message => String(message).replace(/^\w+/, word => ARGS[word] ?? word);
 
 /**
- * Whether a name confirms a contact: the whole name, or whole words of it, so
- * "Anna" is never taken for "Joanna". Case, punctuation and the spelling of an
- * accent don't count.
+ * Whether a name confirms a contact. It has to be the whole name, since a part
+ * of one fits others too; case, punctuation and the spelling of an accent don't count.
  */
 function confirms(given, actual) {
   const plain = name => String(name ?? '').normalize('NFC').toLowerCase().trim();
-  const words = name => ` ${(plain(name).match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(' ')} `;
-  return plain(given) === plain(actual) || (words(given).trim() !== '' && words(actual).includes(words(given)));
+  const words = name => (plain(name).match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? []).join(' ');
+  return plain(given) === plain(actual) || (words(given) !== '' && words(given) === words(actual));
 }
 
 function getRow(db, id) {
@@ -133,6 +132,7 @@ async function editContact(args, ctx) {
     // The plugin was stopped before it could answer, perhaps after the write.
     return errorResult(dryRun ? inArgs(result.error) : `${inArgs(result.error)}. Check in the address book itself whether the change was made before trying again.`);
   }
+  if (!written?.changes) return errorResult(`${row.source} didn't say what it changed. Check the contact in the address book itself.`);
   if (dryRun && !written.dry_run) {
     return { ...errorResult(`${row.source} doesn't do dry runs, so the change may have been made. Check the contact.`), ...replaced };
   }
@@ -174,7 +174,7 @@ export const tools = [
       type: 'object',
       properties: {
         contact_id: { type: 'string', description: 'The contact\'s id from search_contacts' },
-        name: { type: 'string', description: 'The contact\'s current name (or a distinctive part of it), to confirm which contact this is' },
+        name: { type: 'string', description: 'The contact\'s current whole name, to confirm which contact this is' },
         ...Object.fromEntries(Object.entries(FIELDS).map(([arg, [, description]]) => [arg, { type: 'string', description }])),
         replace_long_note: { type: 'boolean', description: `Send true with notes to replace a note longer than ${NOTES_CHARS} characters, once the user wants all of it gone or you have it whole from query_database` },
         dry_run: { type: 'boolean', description: 'Default true: show what would change and change nothing. Send false to apply.' },

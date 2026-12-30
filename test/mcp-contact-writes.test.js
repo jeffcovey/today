@@ -152,15 +152,18 @@ test('refuses, and writes nothing, when the contact or the change is in doubt', 
   expect(write).not.toHaveBeenCalled();
 });
 
-test('a name confirms a contact by whole words, whatever is in it', async () => {
+test('only the whole name confirms a contact, whatever is in it', async () => {
   const named = async (actual, name) => {
     db.prepare('UPDATE contacts SET full_name = ?').run(actual);
     return !(await edit({ name, nickname: 'x' })).isError;
   };
-  for (const [actual, name] of [['❌ Bob', '❌ Bob'], ['❌ Bob', 'bob'], ['🔁', '🔁'], ['Zoe\u0308 Kay', 'Zo\u00eb Kay'], ['Dr. Ada Example-Lee', 'ada example']]) {
+  for (const [actual, name] of [['❌ Bob', '❌ Bob'], ['❌ Bob', 'bob'], ['🔁', '🔁'], ['Zoe\u0308 Kay', 'Zo\u00eb Kay'], ['Dr. Ada Example-Lee', 'dr ada example lee']]) {
     expect([actual, name, await named(actual, name)]).toEqual([actual, name, true]);
   }
-  for (const [actual, name] of [['Joanna Smith', 'Anna'], ['❌ Bob Smith', '✅ Alice Smith'], ['🔁', '❌'], ['Ada Example', '-'], ['', 'Ada']]) {
+  for (const [actual, name] of [
+    ['Joanna Smith', 'Anna'], ['❌ Bob Smith', '✅ Alice Smith'], ['John A. Smith', 'a'], ['Mom\'s Vet', 'Mom'],
+    ['🔁', '❌'], ['\u2708\ufe0f', '\u2764\ufe0f'], ['Ada Example', '-'], ['', 'Ada'],
+  ]) {
     expect([actual, name, await named(actual, name)]).toEqual([actual, name, false]);
   }
 });
@@ -198,6 +201,9 @@ test('passes on why the address book refused', async () => {
   const result = await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => ({ ...refused, writeResult: refused }) });
   expect(result.isError).toBe(true);
   expect(text(result)).toMatch(/changed elsewhere.*try again\.$/);
+
+  const silent = async () => ({ success: true, writeResult: { success: true } });
+  expect(text(await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: silent }))).toMatch(/^Error: .*didn't say what it changed/);
 
   const twice = { success: true, writeResult: { success: false, error: 'multiple_matches', message: 'Multiple contacts match. Please be more specific.' } };
   expect((await edit({ notes: 'x', dry_run: false }, { writeEntryAndSync: async () => twice })).isError).toBe(true);

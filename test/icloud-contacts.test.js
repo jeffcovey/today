@@ -263,6 +263,7 @@ describe('updateCard', () => {
     expect(readContact(added.text).notes).toBe(`${readContact(FULL).notes}\nAnd this`);
     expect(updateCard(added.text, { add_to_notes: 'And this' }).changes).toEqual({});
     expect(edit(card('FN:Bo Bare'), { add_to_notes: 'First' }).added).toEqual(['NOTE:First']);
+    expect(edit(card('FN:Bo Bare'), { add_to_notes: 'One\nTwo' }).added).toEqual(['NOTE:One\\nTwo']);
     expect(() => updateCard(FULL, { add_to_notes: 'x', notes: 'y' })).toThrow(/not both/);
     expect(() => updateCard(FULL, { add_to_notes: ' ' })).toThrow(/empty/);
   });
