@@ -469,6 +469,8 @@ function isActingSetting(abs, ctx) {
 function placeProblem({ rel, abs }, ctx) {
   // Scripts for the web view, and those for each sync.
   if (isInFolder(abs, ctx, 'scripts', 'user-scripts', 'scripts_directory')) return `${rel} is in a folder whose files Today runs, so only the user puts files there`;
+  // Where those scripts would find a package before Today's own.
+  if (path.relative(fs.realpathSync(vaultOf(ctx)), abs).toLowerCase().split(path.sep).includes('node_modules')) return `${rel} is in a node_modules folder, whose files scripts run, so only the user puts files there`;
   if (isActingSetting(abs, ctx)) return `${rel} would hold settings that Today acts on, so only the user makes it`;
   return null;
 }
@@ -483,13 +485,21 @@ function locateToSave(args, ctx) {
 }
 
 /**
- * Why a file's bytes can't be saved, or null. Markdown is held to what
+ * Why a file's bytes, given as they are or as the path they wait at, can't be
+ * saved, or null. Markdown is held to what
  * create_vault_file allows, and so is a text in the inbox, which is copied into
  * Markdown files from there.
  */
-async function contentProblem(file, ctx, open) {
+async function contentProblem(file, ctx, source) {
   const isNote = /\.md$/i.test(file.abs) || (/\.txt$/i.test(file.abs) && isInFolder(file.abs, ctx, 'inbox', 'inbox-processing', 'inbox_directory'));
-  return isNote ? riskOfNewText(open()) : null;
+  if (!isNote) return null;
+  if (Buffer.isBuffer(source)) return riskOfNewText(source);
+  const handle = await fs.promises.open(source);
+  try {
+    return await riskOfNewText(handle.fd);
+  } finally {
+    await handle.close();
+  }
 }
 
 async function sha256Of(abs) {
@@ -518,7 +528,7 @@ function spaceProblem(size, ctx) {
 /** Put a file that was sent, and checked, in the vault. The write log gets its own line for it. */
 async function saveSent(staged, args, ctx) {
   const file = locateToSave(args, ctx);
-  const problem = file.error || await contentProblem(file, ctx, () => fs.createReadStream(staged));
+  const problem = file.error || await contentProblem(file, ctx, staged);
   let outcome;
   if (problem) outcome = { ok: false, message: `${problem}. ${NOTHING}` };
   else if (file.exists || !await copyFileExclusiveAsync(staged, file.abs)) outcome = await alreadyThere(file, args);
@@ -537,7 +547,7 @@ async function saveVaultFile(args = {}, ctx = {}) {
     if (!args.text.isWellFormed()) return errorResult(`text has half a character in it. ${NOTHING}`);
     if (args.text.length > WRITE_MAX_LENGTH) return errorResult(`text is ${args.text.length} characters; the limit is ${WRITE_MAX_LENGTH}. Send a longer file with size and sha256. ${NOTHING}`);
     const bytes = Buffer.from(args.text);
-    const problem = await contentProblem(file, ctx, () => bytes);
+    const problem = await contentProblem(file, ctx, bytes);
     if (problem) return errorResult(`${problem}. ${NOTHING}`);
     const written = locked(file.abs, () => writeFileAtomicCAS(file.abs, args.text, null));
     if (written.isError) return written;

@@ -11,7 +11,6 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { Readable } from 'stream';
 import puppeteer from 'puppeteer';
 import { tools } from '../src/mcp-tools/vault-files.js';
 import { riskOfNewText } from '../src/vault-text-risks.js';
@@ -275,6 +274,7 @@ describe('save_vault_file', () => {
     ['today/neomuttrc', /settings that Today acts on/],
     ['today/email-rules.toml', /settings that Today acts on/],
     ['email-rules.toml', /settings that Today acts on/],
+    ['node_modules/a/index.js', /node_modules folder/],
     [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
     ['', /path is required/],
   ])('%j is refused before anything is sent', async (given, message) => {
@@ -326,13 +326,32 @@ test('a text that takes long to check, or is too long for it, doesn\'t disturb t
   let turns = 0;
   const timer = setInterval(() => { turns++; }, 10);
   try {
-    expect(await riskOfNewText(slow, { timeoutMs: 500 })).toMatch(/too much to check/);
-    const part = Buffer.alloc(100_000_000, 'a ');
-    expect(await riskOfNewText(Readable.from([part, part, part, part, part, part]))).toMatch(/too much to check/);
+    expect(await riskOfNewText(slow, { timeoutMs: 500 })).toMatch(/couldn't be checked/);
+    // Longer than a string can be.
+    const file = path.join(root, 'long.md');
+    fs.writeFileSync(file, '');
+    fs.truncateSync(file, 600_000_000);
+    const fd = fs.openSync(file);
+    expect(await riskOfNewText(fd)).toMatch(/couldn't be checked/);
+    fs.closeSync(fd);
   } finally {
     clearInterval(timer);
   }
   expect(turns).toBeGreaterThan(20);
+});
+
+test('a text that can\'t be read, or whose check doesn\'t start, isn\'t taken', async () => {
+  // A folder opens, but gives nothing to read.
+  const fd = fs.openSync(vault);
+  expect(await riskOfNewText(fd)).toMatch(/couldn't be checked/);
+  fs.closeSync(fd);
+  const { execPath } = process;
+  process.execPath = path.join(root, 'nothing');
+  try {
+    expect(await riskOfNewText(Buffer.from('a'))).toMatch(/didn't start/);
+  } finally {
+    process.execPath = execPath;
+  }
 });
 
 test('the web view opens a raw file without its scripts, but a PDF as it is', () => {

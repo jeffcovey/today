@@ -19,7 +19,7 @@
  */
 
 import { spawn } from 'child_process';
-import { pipeline } from 'stream/promises';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { parseFrontmatter } from './frontmatter.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
@@ -194,23 +194,31 @@ const CHECK_TIMEOUT_MS = 30 * 1000;
 const CHECK_MEMORY_MB = 1024;
 
 /**
- * `addedRisk` for the bytes of a new file, however many. A program of its own
- * looks at them, as some texts would keep the server busy for minutes and others
- * would end it: one that is too much for the program is refused, and nothing else
- * notices.
- * @param {Buffer|import('stream').Readable} source
+ * `addedRisk` for a new file, however large. A program of its own looks at it, as
+ * some texts would keep the server busy for minutes and others would end it: one
+ * that is too much for the program is refused, and nothing else notices.
+ * @param {Buffer|number} source Its bytes, or the descriptor of an open file at its start.
  * @returns {Promise<string|null>}
  */
-export async function riskOfNewText(source, { timeoutMs = CHECK_TIMEOUT_MS } = {}) {
-  const check = spawn(process.execPath, [`--max-old-space-size=${CHECK_MEMORY_MB}`, CHECK], {
-    stdio: ['pipe', 'pipe', 'ignore'], timeout: timeoutMs, killSignal: 'SIGKILL',
+export function riskOfNewText(source, { timeoutMs = CHECK_TIMEOUT_MS } = {}) {
+  const isOpenFile = typeof source === 'number';
+  const size = isOpenFile ? fs.fstatSync(source).size : source.length;
+  return new Promise(resolve => {
+    const check = spawn(process.execPath, [`--max-old-space-size=${CHECK_MEMORY_MB}`, CHECK], {
+      env: { PATH: process.env.PATH ?? '' },
+      stdio: [isOpenFile ? source : 'pipe', 'pipe', 'ignore'],
+      timeout: timeoutMs,
+      killSignal: 'SIGKILL',
+    });
+    let answer = '';
+    check.once('error', () => resolve('The program that checks a text for scripts and the like didn\'t start'));
+    check.once('close', code => {
+      const checked = code === 0 ? JSON.parse(answer) : null;
+      // Not all of it, if reading it failed.
+      resolve(checked?.size === size ? checked.risk : 'This text couldn\'t be checked for scripts and the like; it may be too long');
+    });
+    // Without a start there may be none of these.
+    check.stdout?.setEncoding('utf8').on('data', chunk => { answer += chunk; });
+    if (!isOpenFile) check.stdin?.on('error', () => { /* It ended early, as its exit code shows. */ }).end(source);
   });
-  const ended = new Promise((resolve, reject) => check.once('error', reject).once('close', resolve));
-  // It may end before it has read everything, which its answer then shows.
-  const sent = pipeline(Buffer.isBuffer(source) ? [source] : source, check.stdin).catch(() => {});
-  let answer = '';
-  check.stdout.setEncoding('utf8').on('data', chunk => { answer += chunk; });
-  const code = await ended;
-  await sent;
-  return code === 0 ? JSON.parse(answer).risk : 'This text is too much to check for scripts and the like';
 }
