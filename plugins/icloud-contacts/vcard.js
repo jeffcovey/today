@@ -7,7 +7,7 @@ export class CardError extends Error {}
 const NAME_PARTS = ['last', 'first', 'middle', 'prefix', 'suffix'];
 const ADDRESS_PARTS = { street: 2, location_city: 3, location_state: 4, postal_code: 5, location_country: 6 };
 // TEXT values may hold line breaks; in these fields one is a mistake.
-const MULTILINE = new Set(['notes', 'street']);
+const MULTILINE = new Set(['notes', 'add_to_notes', 'street']);
 
 /** The fields an update may set. */
 export const UPDATE_FIELDS = [
@@ -97,6 +97,7 @@ const nameParts = card => {
   const parts = splitParts(last(card, 'N')?.value ?? '').map(clean);
   return Object.fromEntries(NAME_PARTS.map((part, i) => [part, parts[i] ?? '']));
 };
+const addressText = value => splitParts(value).map(clean).filter(Boolean).join(', ');
 const organizationText = value => splitParts(value).map(clean).join(';').replace(/;+$/, '');
 
 /** A card as a row of the contacts table, with every email and phone. */
@@ -162,7 +163,7 @@ export function birthdayProperty(birthday, params = '') {
 function checkUpdates(updates) {
   const checked = {};
   for (const [field, given] of Object.entries(updates ?? {})) {
-    if (!UPDATE_FIELDS.includes(field)) throw new CardError(`Can't update "${field}"`);
+    if (field !== 'add_to_notes' && !UPDATE_FIELDS.includes(field)) throw new CardError(`Can't update "${field}"`);
     const text = typeof given === 'string' ? given.trim().replace(/\r\n|\r/g, '\n') : '';
     if (!text) throw new CardError(`${field} is empty; an edit can't clear a field`);
     // eslint-disable-next-line no-control-regex
@@ -173,6 +174,18 @@ function checkUpdates(updates) {
   }
   if (Object.keys(checked).length === 0) throw new CardError('No updates given');
   return checked;
+}
+
+/** Updates with `add_to_notes` made into the whole note: the one on the card, and the new text on a line below. */
+function withAddedNote(updates, property) {
+  if (updates?.add_to_notes === undefined) return updates;
+  const { add_to_notes: given, ...rest } = updates;
+  const { add_to_notes: added } = checkUpdates({ add_to_notes: given });
+  if (rest.notes !== undefined) throw new CardError('Give notes or add_to_notes, not both');
+  const old = property ? clean(property.value) : '';
+  // Added already, by a try whose answer was lost.
+  const there = old === added || old.endsWith(`\n${added}`);
+  return { ...rest, notes: there ? old : [old, added].filter(Boolean).join('\n') };
 }
 
 const squash = text => text.replace(/\s+/g, ' ').trim();
@@ -267,13 +280,16 @@ function rename(shown, old, { full_name: fullName, first_name: first, middle_nam
  * has on another line is marked as the preferred one instead.
  *
  * @param {string} text - The card
- * @param {object} updates - New values, by UPDATE_FIELDS name
+ * @param {object} updates - New values, by UPDATE_FIELDS name. add_to_notes
+ *   adds to the note on the card instead of replacing it.
+ * @param {object} [options] - maxReplacedNote: refuse to replace a longer note,
+ *   for a caller that may have seen only the start of it
  * @returns {{text: string, changes: object}} The new card, and what changed
  *   as { field: { from, to } }. With no changes, text is the card as given.
  */
-export function updateCard(text, updates) {
-  const wanted = checkUpdates(updates);
+export function updateCard(text, updates, { maxReplacedNote = Infinity } = {}) {
   const card = parseCard(text);
+  const wanted = checkUpdates(withAddedNote(updates, last(card, 'NOTE')));
   const version = last(card, 'VERSION')?.value.trim();
   if (all(card, 'BEGIN').length !== 1 || all(card, 'END').length !== 1 || version !== '3.0') {
     throw new CardError(`This contact's card (vCard ${version || 'of no version'}) can't be edited safely`);
@@ -400,6 +416,10 @@ export function updateCard(text, updates) {
     markPrimary('TEL', line);
   }
   setText('notes', 'NOTE', last(card, 'NOTE'));
+  if (updates.add_to_notes === undefined && changes.notes?.from?.length > maxReplacedNote) {
+    throw new CardError(`The note on the card is ${changes.notes.from.length} characters long, and may not have been seen whole. ` +
+      'To add to it, use add_to_notes. To replace all of it, send replace_long_note: true. Nothing was changed.');
+  }
 
   if (wanted.birthday !== undefined) {
     const property = last(card, 'BDAY');
@@ -417,7 +437,10 @@ export function updateCard(text, updates) {
     const home = address(card);
     const old = home ? splitParts(home.value).map(clean) : [];
     for (const [field, i] of parts) note(field, old[i], wanted[field]);
+    const from = home && addressText(home.value);
     setParts('ADR', home, Object.fromEntries(parts.map(([field, i]) => [i, wanted[field]])), 7, ';type=HOME');
+    // The whole of it, so an old part that stays is seen.
+    note('address', from, addressText((home ?? address(card)).value));
   }
 
   if (Object.keys(changes).length === 0) return { text, changes };

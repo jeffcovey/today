@@ -14,7 +14,7 @@ export const SEARCH_DEFAULT_LIMIT = 20;
 export const SEARCH_MAX_LIMIT = 100;
 export const BIRTHDAYS_DEFAULT_LIMIT = 50;
 export const BIRTHDAYS_MAX_LIMIT = 200;
-const NOTES_CHARS = 500;
+export const NOTES_CHARS = 500;
 
 /**
  * A stored birthday as { year, monthDay }: YYYY-MM-DD, or --MM-DD with no
@@ -89,7 +89,7 @@ export async function upcomingBirthdays(args, ctx) {
   }, lead(text, note));
 }
 
-function contactRecord(c) {
+export function contactRecord(c) {
   const meta = parseJson(c.metadata, {});
   const notes = cap(c.notes, NOTES_CHARS);
   const emails = Array.isArray(meta.emails) ? meta.emails.map(e => (typeof e === 'string' ? e : e?.value)).filter(Boolean) : [];
