@@ -722,6 +722,7 @@ function processTimeTrackingMarkers(files) {
   // the Shortcut sends no Stop for the one being left, so without this the
   // earlier Start never pairs and its time is lost.
   const sessions = [];
+  const ignoredStops = [];
   let open = null;
 
   // Repeat Starts of the open activity (see isRepeatStart), kept until the
@@ -801,12 +802,16 @@ function processTimeTrackingMarkers(files) {
       // Nor does a Stop long after the open Start end it, once other sessions
       // have been logged since. The Start was never stopped (say, the last one
       // of an evening), and the Stop is a spare: a second tap or copy, whose
-      // own session is already logged.
+      // own session is already logged. A Stop that names the open activity
+      // (the Shortcut's don't) is its own.
+      const lastStart = repeats.at(-1) ?? open;
       const isSpareStop = maxImplicitSessionHours > 0 &&
-        marker.parsedTime - open.parsedTime > maxImplicitSessionHours * 60 * 60 * 1000 &&
+        !(marker.description && sameActivity(marker.description, open.description)) &&
+        marker.parsedTime - lastStart.parsedTime > maxImplicitSessionHours * 60 * 60 * 1000 &&
         loggedSessions.some(session =>
           session.start > open.parsedTime && session.start < marker.parsedTime);
       if (isSpareStop) {
+        ignoredStops.push(`${marker.timestamp} (too long after "${open.description}" started at ${open.timestamp})`);
         closeOpen(marker.parsedTime, marker.timestamp);
         continue;
       }
@@ -867,7 +872,8 @@ function processTimeTrackingMarkers(files) {
 
   return {
     processed: usedMarkers.size, // Only count markers that were used in complete sessions
-    sessions: sessions.length
+    sessions: sessions.length,
+    ignoredStops
   };
 }
 
@@ -968,6 +974,7 @@ function processInbox() {
   if (skipped) message += `, ${skipped} skipped`;
   if (errors) message += `, ${errors} errors`;
   if (timeTrackingResult.sessions > 0) message += `, ${timeTrackingResult.sessions} time sessions created`;
+  if (timeTrackingResult.ignoredStops?.length) message += `, ignored Stop at ${timeTrackingResult.ignoredStops.join(', ')}`;
   if (trashCleanup.deleted > 0) message += `, cleaned ${trashCleanup.deleted} old trash folder(s)`;
 
   return {

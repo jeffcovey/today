@@ -16,7 +16,8 @@ Processes files dropped into the inbox directory and routes them based on conten
 - **Time-tracking markers** (`time-tracking-*.txt`, Start/Stop) → Paired into
   sessions in the time-tracking log. Starting a new activity ends the one before
   it, since switching timers sends no Stop. An activity that is never stopped,
-  with the next one started much later, is left out of the log.
+  with the next one started much later, is left out of the log. A Stop that
+  comes that much later, with other sessions logged since, is ignored.
 - **Unrecognized files** → Left in inbox for user review
 
 Processed files are moved to .trash within the inbox directory and automatically
@@ -32,5 +33,5 @@ diary_directory = { type = "string", default = "vault/diary", description = "Dir
 tasks_file = { type = "string", default = "vault/tasks/tasks.md", description = "Path to tasks file" }
 trash_retention_days = { type = "number", default = 7, description = "Days to keep processed files in trash before deletion" }
 dedup_window_seconds = { type = "number", default = 30, description = "Collapse same-activity Start/Stop markers fired within this many seconds (multi-device duplicates)" }
-max_implicit_session_hours = { type = "number", default = 4, description = "Starting a new activity ends the previous one if that session would be no longer than this many hours (0 disables)" }
+max_implicit_session_hours = { type = "number", default = 4, description = "Starting a new activity ends the previous one if that session would be no longer than this many hours, and a Stop later than this is ignored if other sessions were logged since the Start (0 disables both)" }
 max_unpaired_start_age_hours = { type = "number", default = 48, description = "Trash unpaired Start markers older than this many hours (0 disables aging)" }
