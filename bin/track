@@ -936,7 +936,7 @@ async function cmdFix(options = {}) {
   const suggestions = await generateSuggestions(db, problems);
   for (const { action, problem } of suggestions) {
     const entry = action.entry || problem.entry;
-    entry.lookAlikes = taggedEntries(db, entry).map(other => other.description);
+    entry.hadLookAlike = taggedEntries(db, entry).length > 0;
   }
 
   if (suggestions.length === 0) {
@@ -1354,13 +1354,13 @@ async function applyFix(db, suggestion) {
 // suggested. Its ID holds a line number, and an earlier fix may have removed a
 // line above it, so go by what it says. A sync by the vault watcher or the
 // scheduler may have added a topic tag to it since. That counts as the same
-// entry only when no other one could be meant, such as one that had its tag
-// when the fix was suggested (`was.lookAlikes`).
+// entry only when no other one could be meant: there is one such entry now, and
+// there was none when the fix was suggested (`was.hadLookAlike`).
 function findEntryAgain(db, was) {
   const exact = sameTimes(db, was).find(entry => entry.description === was.description);
   if (exact) return exact;
-  const tagged = taggedEntries(db, was).filter(entry => !was.lookAlikes.includes(entry.description));
-  return tagged.length === 1 ? tagged[0] : undefined;
+  const tagged = taggedEntries(db, was);
+  return tagged.length === 1 && !was.hadLookAlike ? tagged[0] : undefined;
 }
 
 function sameTimes(db, { start_time, end_time }) {
@@ -1382,7 +1382,7 @@ function checkSourceLine(line, entry) {
   }
 }
 
-const ENTRY_NOT_FOUND = 'Entry not found (it may have been changed or removed already)';
+const ENTRY_NOT_FOUND = 'Entry not found. It may have been changed or removed since: run the command again to check';
 
 // Give an entry a new end time. `was` is as for findEntryAgain.
 async function setEntryEndTime(db, was, newEndTime) {

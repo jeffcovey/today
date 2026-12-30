@@ -122,16 +122,17 @@ test('topic tags added while a question is open do not stop the later fixes', as
   expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/x', 120]]);
 }, 60000);
 
-test('a later fix goes to the entry that got its tag since, not the one that had it', async () => {
+test('an entry with a tagged look-alike is left alone once it is tagged too', async () => {
   write(entry('02:00', '16:30', 'Alpha'), entry('03:00', '16:00', 'Beta #topic/a'), entry('03:00', '16:00', 'Beta'));
   let answers = 0;
-  await fix(() => {
+  const output = await fix(() => {
     if (++answers !== 2) return 'yes';
     tagAll('x');
     syncNow();
     return 'no'; // to the one that had its tag all along
   });
-  expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/a', 780], ['Beta #topic/x', 120]]);
+  expect(output).toContain('Entry not found');
+  expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/a', 780], ['Beta #topic/x', 780]]);
 }, 60000);
 
 test('an entry that had its tag all along does not stand in for one that is gone', async () => {
@@ -139,12 +140,13 @@ test('an entry that had its tag all along does not stand in for one that is gone
   let answers = 0;
   const output = await fix(() => {
     if (++answers > 1) return 'no';
-    write(entry('01:00', '15:00', 'Reading'), entry('01:01', '14:00', 'Reading #topic/a'));
+    // Its look-alike changes too, so the old description of that one is no guide
+    write(entry('01:00', '15:00', 'Reading'), entry('01:01', '14:00', 'Reading #topic/b'));
     syncNow();
     return 'yes';
   });
   expect(output).toContain('Entry not found');
-  expect(logged()).toEqual([['Reading', 840], ['Reading #topic/a', 779]]);
+  expect(logged()).toEqual([['Reading', 840], ['Reading #topic/b', 779]]);
 }, 60000);
 
 test('an unstopped entry suggested for removal is not suggested for stopping too', async () => {
