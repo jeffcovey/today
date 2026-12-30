@@ -85,6 +85,34 @@ async function writeFileExclusiveAsync(filePath, content, encoding) {
 }
 
 /**
+ * Copy a file to `filePath`, if nothing is there. Its folders are made, and
+ * nobody sees it before it is whole.
+ * @returns {Promise<boolean>} false if something is there already.
+ */
+export async function copyFileExclusiveAsync(source, filePath) {
+  const dir = path.dirname(filePath);
+  await fsp.mkdir(dir, { recursive: true });
+  // A short name of its own, as the file's may be as long as names can be.
+  const tmpPath = path.join(dir, `.copy-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  try {
+    await fsp.copyFile(source, tmpPath, fs.constants.COPYFILE_EXCL);
+    const fileHandle = await fsp.open(tmpPath, 'r+');
+    try {
+      await fileHandle.sync();
+    } finally {
+      await fileHandle.close();
+    }
+    await fsp.link(tmpPath, filePath);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    await fsp.rm(tmpPath, { force: true });
+  }
+}
+
+/**
  * Temp-file + fsync + rename over `filePath`. Atomic within a filesystem.
  * @returns {true}
  */

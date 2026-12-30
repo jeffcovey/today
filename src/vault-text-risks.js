@@ -18,6 +18,9 @@
  *   view shows a tag that isn't finished as text.
  */
 
+import { spawn } from 'child_process';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
 import { parseFrontmatter } from './frontmatter.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 
@@ -184,4 +187,38 @@ export function addedRisk(before, after) {
     return 'This file has dataviewjs code, which the web view runs, so no code block in it can be added or changed';
   }
   return null;
+}
+
+const CHECK = fileURLToPath(new URL('./vault-text-risks-check.js', import.meta.url));
+const CHECK_TIMEOUT_MS = 30 * 1000;
+const CHECK_MEMORY_MB = 1024;
+
+/**
+ * `addedRisk` for a new file, however large. A program of its own looks at it, as
+ * some texts would keep the server busy for minutes and others would end it: one
+ * that is too much for the program is refused, and nothing else notices.
+ * @param {Buffer|number} source Its bytes, or the descriptor of an open file at its start.
+ * @returns {Promise<string|null>}
+ */
+export function riskOfNewText(source, { timeoutMs = CHECK_TIMEOUT_MS } = {}) {
+  const isOpenFile = typeof source === 'number';
+  const size = isOpenFile ? fs.fstatSync(source).size : source.length;
+  return new Promise(resolve => {
+    const check = spawn(process.execPath, [`--max-old-space-size=${CHECK_MEMORY_MB}`, CHECK], {
+      env: { PATH: process.env.PATH ?? '' },
+      stdio: [isOpenFile ? source : 'pipe', 'pipe', 'ignore'],
+      timeout: timeoutMs,
+      killSignal: 'SIGKILL',
+    });
+    let answer = '';
+    check.once('error', () => resolve('The program that checks a text for scripts and the like didn\'t start'));
+    check.once('close', code => {
+      const checked = code === 0 ? JSON.parse(answer) : null;
+      // Not all of it, if reading it failed.
+      resolve(checked?.size === size ? checked.risk : 'This text couldn\'t be checked for scripts and the like; it may be too long');
+    });
+    // Without a start there may be none of these.
+    check.stdout?.setEncoding('utf8').on('data', chunk => { answer += chunk; });
+    if (!isOpenFile) check.stdin?.on('error', () => { /* It ended early, as its exit code shows. */ }).end(source);
+  });
 }
