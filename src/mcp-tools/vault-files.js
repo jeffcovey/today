@@ -21,7 +21,6 @@
 
 import crypto from 'crypto';
 import fs from 'fs';
-import { isUtf8 } from 'buffer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getAbsoluteVaultPath, getAppDirectory, getConfig, getConfigPath } from '../config.js';
@@ -30,6 +29,7 @@ import { jsonResult, errorResult, logWrite, DEFAULT_WRITE_LOG_DIR } from '../mcp
 import { copyFileExclusiveAsync, writeFileAtomicCAS } from '../fs-atomic.js';
 import { withFileLocks } from '../file-lock.js';
 import { offerUpload, UPLOAD_MINUTES } from '../vault-uploads.js';
+import { appPathCandidates } from '../vault-app-files.js';
 import { addedRisk, riskOfNewText } from '../vault-text-risks.js';
 import { fileKind, HEAD_BYTES } from '../vault-files/kind.js';
 import { fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText } from '../vault-files/text.js';
@@ -454,14 +454,22 @@ function isInFolder(abs, ctx, folder, plugin, setting) {
     .some(place => [place, realOr(place)].some(each => isInside(file, each.toLowerCase())));
 }
 
-// Settings in Today's folder in the vault that make a program run things or change mail.
-const ACTING_SETTINGS = new Set(['neomuttrc', 'email-rules.toml']);
+/** Whether a file would be one of the settings in the vault that make a program run things or change mail. */
+function isActingSetting(abs, ctx) {
+  const vault = fs.realpathSync(vaultOf(ctx));
+  const places = [
+    path.join(vault, 'today', 'neomuttrc'), // where the Dockerfile links it from
+    ...appPathCandidates(vault, 'email-rules.toml', getAppDirectory()),
+  ];
+  return places.some(place => [place, path.join(realOr(path.dirname(place)), path.basename(place))]
+    .some(each => each.toLowerCase() === abs.toLowerCase()));
+}
 
 /** Why Today would act on a file at this place, or null. */
 function placeProblem({ rel, abs }, ctx) {
   // Scripts for the web view, and those for each sync.
   if (isInFolder(abs, ctx, 'scripts', 'user-scripts', 'scripts_directory')) return `${rel} is in a folder whose files Today runs, so only the user puts files there`;
-  if (ACTING_SETTINGS.has(path.basename(abs).toLowerCase()) && ['today', getAppDirectory()].some(folder => isInFolder(abs, ctx, folder))) return `${rel} would hold settings that Today acts on, so only the user makes it`;
+  if (isActingSetting(abs, ctx)) return `${rel} would hold settings that Today acts on, so only the user makes it`;
   return null;
 }
 
@@ -479,11 +487,9 @@ function locateToSave(args, ctx) {
  * create_vault_file allows, and so is a text in the inbox, which is copied into
  * Markdown files from there.
  */
-async function contentProblem(file, ctx, read) {
+async function contentProblem(file, ctx, open) {
   const isNote = /\.md$/i.test(file.abs) || (/\.txt$/i.test(file.abs) && isInFolder(file.abs, ctx, 'inbox', 'inbox-processing', 'inbox_directory'));
-  if (!isNote) return null;
-  const bytes = await read();
-  return isUtf8(bytes) ? riskOfNewText(bytes.toString()) : 'A note has to be UTF-8 text';
+  return isNote ? riskOfNewText(open()) : null;
 }
 
 async function sha256Of(abs) {
@@ -512,7 +518,7 @@ function spaceProblem(size, ctx) {
 /** Put a file that was sent, and checked, in the vault. The write log gets its own line for it. */
 async function saveSent(staged, args, ctx) {
   const file = locateToSave(args, ctx);
-  const problem = file.error || await contentProblem(file, ctx, () => fs.promises.readFile(staged));
+  const problem = file.error || await contentProblem(file, ctx, () => fs.createReadStream(staged));
   let outcome;
   if (problem) outcome = { ok: false, message: `${problem}. ${NOTHING}` };
   else if (file.exists || !await copyFileExclusiveAsync(staged, file.abs)) outcome = await alreadyThere(file, args);

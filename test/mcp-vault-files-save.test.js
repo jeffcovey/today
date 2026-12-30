@@ -11,6 +11,7 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import { Readable } from 'stream';
 import puppeteer from 'puppeteer';
 import { tools } from '../src/mcp-tools/vault-files.js';
 import { riskOfNewText } from '../src/vault-text-risks.js';
@@ -273,6 +274,7 @@ describe('save_vault_file', () => {
     ['tools/run', /whose files Today runs/],
     ['today/neomuttrc', /settings that Today acts on/],
     ['today/email-rules.toml', /settings that Today acts on/],
+    ['email-rules.toml', /settings that Today acts on/],
     [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
     ['', /path is required/],
   ])('%j is refused before anything is sent', async (given, message) => {
@@ -319,12 +321,14 @@ describe('save_vault_file', () => {
   });
 });
 
-test('a text that takes long to check doesn\'t keep the server busy, and isn\'t taken', async () => {
-  const slow = '<!-- ROLE:a:START -->'.repeat(100_000);
+test('a text that takes long to check, or is too long for it, doesn\'t disturb the server, and isn\'t taken', async () => {
+  const slow = Buffer.from('<!-- ROLE:a:START -->'.repeat(100_000));
   let turns = 0;
   const timer = setInterval(() => { turns++; }, 10);
   try {
-    expect(await riskOfNewText(slow, { timeoutMs: 500 })).toMatch(/takes too long to check/);
+    expect(await riskOfNewText(slow, { timeoutMs: 500 })).toMatch(/too much to check/);
+    const part = Buffer.alloc(100_000_000, 'a ');
+    expect(await riskOfNewText(Readable.from([part, part, part, part, part, part]))).toMatch(/too much to check/);
   } finally {
     clearInterval(timer);
   }

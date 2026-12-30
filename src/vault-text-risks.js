@@ -18,7 +18,9 @@
  *   view shows a tag that isn't finished as text.
  */
 
-import { Worker } from 'worker_threads';
+import { spawn } from 'child_process';
+import { pipeline } from 'stream/promises';
+import { fileURLToPath } from 'url';
 import { parseFrontmatter } from './frontmatter.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 
@@ -187,23 +189,28 @@ export function addedRisk(before, after) {
   return null;
 }
 
-const RISK_TIMEOUT_MS = 30 * 1000;
+const CHECK = fileURLToPath(new URL('./vault-text-risks-check.js', import.meta.url));
+const CHECK_TIMEOUT_MS = 30 * 1000;
+const CHECK_MEMORY_MB = 1024;
 
 /**
- * `addedRisk` for the text of a new file, however long. In a thread of its own,
- * as some texts would keep the server busy for minutes.
+ * `addedRisk` for the bytes of a new file, however many. A program of its own
+ * looks at them, as some texts would keep the server busy for minutes and others
+ * would end it: one that is too much for the program is refused, and nothing else
+ * notices.
+ * @param {Buffer|import('stream').Readable} source
  * @returns {Promise<string|null>}
  */
-export function riskOfNewText(text, { timeoutMs = RISK_TIMEOUT_MS } = {}) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./vault-text-risks-worker.js', import.meta.url), { workerData: text });
-    const timer = setTimeout(() => finish(resolve, 'It takes too long to check what is in this text'), timeoutMs);
-    const finish = (settle, value) => {
-      clearTimeout(timer);
-      settle(value);
-      worker.terminate();
-    };
-    worker.once('message', risk => finish(resolve, risk));
-    worker.once('error', error => finish(reject, error));
+export async function riskOfNewText(source, { timeoutMs = CHECK_TIMEOUT_MS } = {}) {
+  const check = spawn(process.execPath, [`--max-old-space-size=${CHECK_MEMORY_MB}`, CHECK], {
+    stdio: ['pipe', 'pipe', 'ignore'], timeout: timeoutMs, killSignal: 'SIGKILL',
   });
+  const ended = new Promise((resolve, reject) => check.once('error', reject).once('close', resolve));
+  // It may end before it has read everything, which its answer then shows.
+  const sent = pipeline(Buffer.isBuffer(source) ? [source] : source, check.stdin).catch(() => {});
+  let answer = '';
+  check.stdout.setEncoding('utf8').on('data', chunk => { answer += chunk; });
+  const code = await ended;
+  await sent;
+  return code === 0 ? JSON.parse(answer).risk : 'This text is too much to check for scripts and the like';
 }
