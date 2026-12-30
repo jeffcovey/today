@@ -52,8 +52,8 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'track-fix-'));
   day = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   for (const dir of ['.data', 'bin', 'vault/logs/time-tracking']) fs.mkdirSync(path.join(root, dir), { recursive: true });
-  // The command syncs with `bin/plugins sync` after each fix. Any read syncs
-  // the time log too, without the packages that command needs.
+  // The command ends with `bin/plugins sync`. Any read syncs the time log too,
+  // without the packages that command needs.
   fs.writeFileSync(path.join(root, 'bin/plugins'), `#!/bin/sh\nexec "${process.execPath}" "${trackBin}" today\n`, { mode: 0o755 });
   const relative = dir => path.relative(repoRoot, path.join(root, dir));
   fs.writeFileSync(path.join(root, 'config.toml'), [
@@ -106,7 +106,7 @@ test('a duplicate with the same start is told apart by its end', async () => {
   expect(logged()).toEqual([['Reading #topic/a', 120], ['Work #topic/b', 120]]);
 }, 60000);
 
-test('a topic tag added by the sync after a fix does not stop the later ones', async () => {
+test('topic tags added by a full sync do not stop the later fixes', async () => {
   write(
     entry('01:00', '02:00', 'Reading'),
     entry('01:01', '01:50', 'Reading'),
@@ -114,7 +114,7 @@ test('a topic tag added by the sync after a fix does not stop the later ones', a
     entry('03:00', '16:00', 'Second forgotten timer'),
     entry('19:00', '19:20', 'Evening walk')
   );
-  // Tag every untagged line before each sync, as the auto-tagger would
+  // Tag every untagged line before a full sync, as the auto-tagger would
   const plugins = path.join(root, 'bin/plugins');
   fs.writeFileSync(plugins, fs.readFileSync(plugins, 'utf8').replace('exec',
     `sed -i.bak '/#/!s/$/ #topic\\/x/' "${logFile()}"\nexec`));
@@ -127,14 +127,29 @@ test('a topic tag added by the sync after a fix does not stop the later ones', a
   ]);
 }, 60000);
 
-test('a file changed since the suggestions were made is not written on the wrong line', async () => {
+test('a long duplicate is offered for removal only', async () => {
   write(
-    entry('02:00', '16:30', 'Forgotten timer #topic/b'),
-    entry('19:00', '19:20', 'Evening walk #topic/c')
+    entry('01:00', '15:00', 'Work #topic/b'),
+    entry('01:01', '14:00', 'Work #topic/b')
   );
-  // A line removed above the entry, with no sync to notice it
-  const changed = `${entry('19:00', '19:20', 'Evening walk #topic/c')}\n`;
-  const output = await fix(() => fs.writeFileSync(logFile(), changed));
+  const output = await fix();
+  expect(output).toContain('Generated 2 suggested fixes');
+  expect(logged()).toEqual([['Work #topic/b', 120]]);
+}, 60000);
+
+test.each([
+  ['a correction', [['01:00', '15:30']]],
+  ['a removal', [['01:00', '15:00'], ['01:00', '01:10'], ['02:00', '14:00']]]
+])('%s is not written to a file that changed while the question was open', async (_what, times) => {
+  write(...times.map(([start, end]) => entry(start, end, 'Reading #topic/a')));
+  // Another device adds a line at the top, and no sync has noticed
+  const changed = `${entry('00:10', '00:20', 'Early call #topic/c')}\n${fs.readFileSync(logFile(), 'utf8')}`;
+  let answers = 0;
+  let after;
+  const output = await fix(() => {
+    if (answers++ === 0) fs.writeFileSync(logFile(), changed);
+    else after ??= fs.readFileSync(logFile(), 'utf8');
+  });
   expect(output).toContain('file may have changed');
-  expect(fs.readFileSync(logFile(), 'utf8')).toBe(changed);
+  expect(after ?? fs.readFileSync(logFile(), 'utf8')).toBe(changed);
 }, 60000);

@@ -1007,10 +1007,10 @@ async function cmdFix(options = {}) {
           appliedFixes.push(suggestion);
           console.log(colors.green('✓') + ` Fix applied successfully`);
 
-          // Immediate sync after each fix for better safety
-          console.log(colors.gray('    Syncing...'));
-          await cmdSync();
-          console.log(colors.gray('    ✓ Synced'));
+          // Sync before the next fix, so it has the right line numbers. This
+          // sync adds no topic tags, which would change the descriptions the
+          // later fixes look for; the full sync at the end does.
+          await ensureSync();
         } else {
           console.log(colors.red('✗') + ` Failed to apply fix: ${result.error}`);
         }
@@ -1029,8 +1029,9 @@ async function cmdFix(options = {}) {
     }
   }
 
-  // Final summary (sync already happened after each fix)
+  // Final summary
   if (appliedFixes.length > 0) {
+    await cmdSync();
     console.log('');
     console.log(colors.green(`✓ All ${appliedFixes.length} fix${appliedFixes.length > 1 ? 'es' : ''} applied and synced successfully`));
   } else {
@@ -1061,8 +1062,8 @@ async function generateSuggestions(db, problems) {
 
       case 'long_entry':
         // For long entries (>12 hours), suggest capping to reasonable duration
-        // (once: an impossible day total may have suggested it already)
-        if (suggestions.some(s => s.action.type === 'update_end_time' && s.action.entryId === problem.entry.id)) break;
+        // (unless an impossible day total has already led to a fix for it)
+        if (suggestions.some(s => s.action.entryId === problem.entry.id)) break;
         const reasonableEndTimeLong = await suggestReasonableEndTime(db, problem.entry);
         if (reasonableEndTimeLong) {
           suggestions.push({
@@ -1346,16 +1347,22 @@ async function applyFix(db, suggestion) {
 
 // Find an entry again. `was` is the entry as it stood when the fix was
 // suggested. Its ID holds a line number, and an earlier fix may have removed a
-// line above it, so go by what it says. The sync after a fix may also have
-// added topic tags to the description.
+// line above it, so go by what it says.
 function findEntryAgain(db, was) {
   return db.prepare(`
     SELECT * FROM time_logs
-    WHERE start_time = @start AND end_time IS @end
-      AND (description = @description OR substr(description, 1, length(@description) + 2) = @description || ' #')
-    ORDER BY description = @description DESC
+    WHERE start_time = ? AND end_time IS ? AND description = ?
     LIMIT 1
-  `).get({ start: was.start_time, end: was.end_time ?? null, description: was.description });
+  `).get(was.start_time, was.end_time ?? null, was.description);
+}
+
+// Refuse to touch a line that isn't the entry's: the file may have changed
+// since the last sync.
+function checkSourceLine(line, entry) {
+  const [start, end, description] = line.split('|').map(part => part.trim());
+  if (start !== entry.start_time || end !== (entry.end_time || '') || description !== entry.description) {
+    throw new Error('Source line does not match entry - file may have changed');
+  }
 }
 
 const ENTRY_NOT_FOUND = 'Entry not found (it may have been changed or removed already)';
@@ -1436,9 +1443,7 @@ async function updateMarkdownSourceFile(entry, newEndTime) {
 
     // Update the end time while preserving start time and description
     const [startTime, oldEndTime, description] = lineParts;
-    if (startTime.trim() !== entry.start_time || oldEndTime.trim() !== (entry.end_time || '') || description.trim() !== entry.description) {
-      throw new Error('Source line does not match entry - file may have changed');
-    }
+    checkSourceLine(currentLine, entry);
     const newLine = `${startTime.trim()}|${newEndTime}|${description.trim()}`;
 
     // Update the line in memory
@@ -1518,12 +1523,7 @@ async function removeMarkdownSourceLine(entry) {
       throw new Error(`Line ${lineNum} does not exist in file`);
     }
 
-    // Verify the line matches the entry (check start_time and a portion of description)
-    const currentLine = lines[lineNum];
-    const descPrefix = entry.description ? entry.description.split(' #')[0].substring(0, 15) : '';
-    if (descPrefix && !currentLine.includes(descPrefix)) {
-      throw new Error('Source line does not match entry - file may have changed');
-    }
+    checkSourceLine(lines[lineNum], entry);
 
     // Remove the line
     lines.splice(lineNum, 1);
