@@ -130,11 +130,13 @@ function isPresent(file) {
   }
 }
 
+/** A path with the links in it resolved, as far as it exists. */
 function realOr(file) {
   try {
     return fs.realpathSync(file);
   } catch {
-    return file;
+    const folder = path.dirname(file);
+    return folder === file ? file : path.join(realOr(folder), path.basename(file));
   }
 }
 
@@ -460,23 +462,39 @@ function isActingSetting(abs, ctx) {
     ...appPathCandidates(vault, 'email-rules.toml', getAppDirectory()),
     getConfigPath(),
   ];
-  return places.some(place => [place, path.join(realOr(path.dirname(place)), path.basename(place))]
+  return places.some(place => [place, realOr(place)]
     .some(each => each.toLowerCase() === abs.toLowerCase()));
 }
 
+/**
+ * A new file's path, and what the plugins that clean up after sync conflicts may
+ * rename it to. (Obsidian's .!sync files, which become .md, are no new names here.)
+ */
+function pathsInTime(abs) {
+  const paths = [abs];
+  for (const each of paths) {
+    const renamed = [
+      each.replace(/ \d+(\.[^./]+)$/, '$1'), // icloud-conflict-cleanup
+      each.replace(/\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}/, ''), // resilio-conflict-cleanup
+    ];
+    paths.push(...renamed.filter(name => !paths.includes(name)));
+  }
+  return paths;
+}
+
 /** Why Today would act on a file at this place, or null. */
-function placeProblem({ rel, abs }, ctx) {
+function placeProblem(abs, ctx) {
   // Without case, as some disks take Scripts/ and scripts/ for one folder.
   const place = abs.toLowerCase();
   // Scripts for the web view, and those for each sync.
   const scriptFolders = foldersFor(ctx, 'scripts', 'user-scripts', 'scripts_directory');
-  if (scriptFolders.some(folder => isInside(place, folder))) return `${rel} is in a folder whose files Today runs, so only the user puts files there`;
+  if (scriptFolders.some(folder => isInside(place, folder))) return 'is in a folder whose files Today runs, so only the user puts files there';
   // Node looks in both for what those scripts import.
   const isPackageFile = path.basename(place) === 'package.json' && scriptFolders.some(folder => isInside(folder, path.dirname(place)));
   if (isPackageFile || path.relative(fs.realpathSync(vaultOf(ctx)), abs).toLowerCase().split(path.sep).includes('node_modules')) {
-    return `${rel} would change what the scripts that Today runs load, so only the user puts it there`;
+    return 'would change what the scripts that Today runs load, so only the user puts it there';
   }
-  if (isActingSetting(abs, ctx)) return `${rel} would hold settings that Today acts on, so only the user makes it`;
+  if (isActingSetting(abs, ctx)) return 'would hold settings that Today acts on, so only the user makes it';
   return null;
 }
 
@@ -485,7 +503,11 @@ function locateToSave(args, ctx) {
   // Control characters and backslashes are refused in new names below.
   const file = locateForWrite(args, ctx, { anyType: true });
   if (!file.ok) return { error: file.error };
-  const problem = placeProblem(file, ctx) || newNameProblem(file.newNames);
+  for (const later of pathsInTime(file.abs)) {
+    const problem = placeProblem(later, ctx);
+    if (problem) return { error: `${file.rel}${later === file.abs ? '' : `, which Today could take for a sync conflict and rename to ${path.basename(later)},`} ${problem}` };
+  }
+  const problem = newNameProblem(file.newNames);
   return problem ? { error: problem } : file;
 }
 
@@ -496,7 +518,9 @@ function locateToSave(args, ctx) {
  * Markdown files from there.
  */
 async function contentProblem(file, ctx, source) {
-  const isNote = /\.md$/i.test(file.abs) || (/\.txt$/i.test(file.abs) && foldersFor(ctx, 'inbox', 'inbox-processing', 'inbox_directory').some(folder => isInside(file.abs.toLowerCase(), folder)));
+  const inboxes = foldersFor(ctx, 'inbox', 'inbox-processing', 'inbox_directory');
+  const isNote = pathsInTime(file.abs).map(later => later.toLowerCase())
+    .some(later => later.endsWith('.md') || (later.endsWith('.txt') && inboxes.some(folder => isInside(later, folder))));
   if (!isNote) return null;
   if (Buffer.isBuffer(source)) return riskOfNewText(source);
   const handle = await fs.promises.open(source);

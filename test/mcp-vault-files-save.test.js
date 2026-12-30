@@ -268,6 +268,8 @@ describe('save_vault_file', () => {
     ['a\nb.jpg', /can't be used as a new name/],
     ['a\\b.jpg', /can't be used as a new name/],
     ['it\'s.jpg', /can't be used as a new name/],
+    // Which obsidian-sync-conflict-cleanup would rename to a.md.
+    ['a.!sync', /can't be used as a new name/],
     ['scripts/widget.js', /whose files Today runs/],
     ['Scripts/user-scripts/run', /whose files Today runs/],
     ['tools/run', /whose files Today runs/],
@@ -276,6 +278,8 @@ describe('save_vault_file', () => {
     ['email-rules.toml', /settings that Today acts on/],
     ['node_modules/a/index.js', /what the scripts that Today runs load/],
     ['package.json', /what the scripts that Today runs load/],
+    ['package 2 3.json', /rename to package\.json, would change/],
+    ['email-rules.sync-conflict-20260102-030405-ABCDEF7.toml', /rename to email-rules\.toml, would hold/],
     [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
     ['', /path is required/],
   ])('%j is refused before anything is sent', async (given, message) => {
@@ -293,14 +297,17 @@ describe('save_vault_file', () => {
 
   test('doesn\'t make Today\'s config file where that is in the vault', async () => {
     const before = process.env.TODAY_CONFIG;
-    process.env.TODAY_CONFIG = at('today.toml');
+    // A link leads to the vault, and the folder isn't there yet.
+    fs.symlinkSync(vault, path.join(root, 'linked'));
+    process.env.TODAY_CONFIG = path.join(root, 'linked/settings/today.toml');
     try {
-      expect(textOf(await ask({ path: 'today.toml', text: 'x' }))).toMatch(/settings that Today acts on/);
+      expect(textOf(await ask({ path: 'settings/today.toml', text: 'x' }))).toMatch(/settings that Today acts on/);
     } finally {
       if (before === undefined) delete process.env.TODAY_CONFIG;
       else process.env.TODAY_CONFIG = before;
     }
     expect((await ask({ path: 'archive/package.json', text: '{}' })).isError).toBeUndefined();
+    expect((await ask({ path: 'archive/photo 2.svg', text: '<svg/>' })).isError).toBeUndefined();
   });
 
   test('checks the place again when the file comes', async () => {
