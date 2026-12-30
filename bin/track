@@ -1367,8 +1367,10 @@ function sameTimes(db, { start_time, end_time }) {
   return db.prepare('SELECT * FROM time_logs WHERE start_time = ? AND end_time IS ?').all(start_time, end_time ?? null);
 }
 
-// Entries that differ from this one only by added topic tags
+// Entries that differ from this one only by added topic tags. The auto-tagger
+// leaves an entry alone that has one already.
 function taggedEntries(db, was) {
+  if (was.description.includes('#topic/')) return [];
   return sameTimes(db, was).filter(entry => entry.description.startsWith(was.description) &&
     /^( #topic\/\S+)+$/.test(entry.description.slice(was.description.length)));
 }

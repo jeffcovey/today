@@ -149,6 +149,19 @@ test('an entry that had its tag all along does not stand in for one that is gone
   expect(logged()).toEqual([['Reading', 840], ['Reading #topic/b', 779]]);
 }, 60000);
 
+test('nor does an entry given tags on top of the one that is gone', async () => {
+  write(entry('01:00', '15:00', 'Reading #topic/a'), entry('01:01', '14:00', 'Reading #topic/a'), entry('01:01', '14:00', 'Reading'));
+  let answers = 0;
+  const output = await fix(() => {
+    if (++answers > 1) return 'no';
+    write(entry('01:00', '15:00', 'Reading #topic/a'), entry('01:01', '14:00', 'Reading #topic/a #topic/b'));
+    syncNow();
+    return 'yes';
+  });
+  expect(output).toContain('Entry not found');
+  expect(logged()).toEqual([['Reading #topic/a', 840], ['Reading #topic/a #topic/b', 779]]);
+}, 60000);
+
 test('an unstopped entry suggested for removal is not suggested for stopping too', async () => {
   write(
     entry('01:00', '15:00', 'Work'),
