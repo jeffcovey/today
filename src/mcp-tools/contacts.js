@@ -17,9 +17,8 @@ export const BIRTHDAYS_MAX_LIMIT = 200;
 const NOTES_CHARS = 500;
 
 /**
- * A stored birthday as { year, monthDay }. Contacts sync BDAY as written:
- * YYYY-MM-DD, YYYYMMDD (the iCloud writer's form), or --MM-DD / --MMDD with
- * no year.
+ * A stored birthday as { year, monthDay }: YYYY-MM-DD, or --MM-DD with no
+ * year. Rows synced before may hold either without dashes.
  */
 function parseBirthday(birthday) {
   const m = /^(\d{4}|--)-?(\d{2})-?(\d{2})/.exec(String(birthday || '').trim());
