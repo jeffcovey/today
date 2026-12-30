@@ -1007,9 +1007,8 @@ async function cmdFix(options = {}) {
           appliedFixes.push(suggestion);
           console.log(colors.green('✓') + ` Fix applied successfully`);
 
-          // Sync before the next fix, so it has the right line numbers. This
-          // sync adds no topic tags, which would change the descriptions the
-          // later fixes look for; the full sync at the end does.
+          // Sync before the next fix, so it has the right line numbers. The
+          // full sync at the end adds topic tags, which this one doesn't.
           await ensureSync();
         } else {
           console.log(colors.red('✗') + ` Failed to apply fix: ${result.error}`);
@@ -1347,13 +1346,17 @@ async function applyFix(db, suggestion) {
 
 // Find an entry again. `was` is the entry as it stood when the fix was
 // suggested. Its ID holds a line number, and an earlier fix may have removed a
-// line above it, so go by what it says.
+// line above it, so go by what it says. A sync by the vault watcher or the
+// scheduler may have added a topic tag to it since. That counts as the same
+// entry only when no other one could be meant.
 function findEntryAgain(db, was) {
-  return db.prepare(`
-    SELECT * FROM time_logs
-    WHERE start_time = ? AND end_time IS ? AND description = ?
-    LIMIT 1
-  `).get(was.start_time, was.end_time ?? null, was.description);
+  const entries = db.prepare('SELECT * FROM time_logs WHERE start_time = ? AND end_time IS ?')
+    .all(was.start_time, was.end_time ?? null);
+  const exact = entries.find(entry => entry.description === was.description);
+  if (exact) return exact;
+  const tagged = entries.filter(entry => entry.description.startsWith(was.description) &&
+    /^( #topic\/\S+)+$/.test(entry.description.slice(was.description.length)));
+  return tagged.length === 1 ? tagged[0] : undefined;
 }
 
 // Refuse to touch a line that isn't the entry's: the file may have changed

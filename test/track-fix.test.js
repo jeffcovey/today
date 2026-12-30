@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
 import { getSqlColumns } from '../src/plugin-schemas.js';
@@ -25,7 +25,7 @@ const logged = () => fs.readFileSync(logFile(), 'utf8').trim().split('\n').map(l
 });
 
 // The command asks with a new prompt each time, so answer each as it comes.
-// `beforeAnswer` runs after a fix is suggested and before it is accepted.
+// `beforeAnswer` runs first, and may return an answer other than yes.
 function fix(beforeAnswer = () => {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [trackBin, 'fix'], { cwd: root, env });
@@ -35,8 +35,7 @@ function fix(beforeAnswer = () => {}) {
       output += chunk;
       const asked = output.split('[YES/no/quit]').length - 1;
       for (; answered < asked; answered++) {
-        beforeAnswer();
-        child.stdin.write('yes\n');
+        child.stdin.write(`${beforeAnswer() || 'yes'}\n`);
       }
       // The command waits on an open stdin even when it is done
       if (/applied and synced successfully|No fixes were applied/.test(output)) child.stdin.end();
@@ -104,6 +103,36 @@ test('a duplicate with the same start is told apart by its end', async () => {
   );
   await fix();
   expect(logged()).toEqual([['Reading #topic/a', 120], ['Work #topic/b', 120]]);
+}, 60000);
+
+// Tag every untagged line, as the auto-tagger would
+const tagAll = tag => fs.writeFileSync(logFile(), fs.readFileSync(logFile(), 'utf8')
+  .split('\n').map(line => (line && !line.includes('#') ? `${line} #topic/${tag}` : line)).join('\n'));
+const syncNow = () => spawnSync(process.execPath, [trackBin, 'today'], { cwd: root, env });
+
+test('topic tags added while a question is open do not stop the later fixes', async () => {
+  write(entry('02:00', '16:30', 'Alpha'), entry('03:00', '16:00', 'Beta'));
+  let answers = 0;
+  await fix(() => {
+    if (++answers !== 2) return;
+    // The vault watcher syncs after the first fix, and its sync adds tags
+    tagAll('x');
+    syncNow();
+  });
+  expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/x', 120]]);
+}, 60000);
+
+test('an entry that could be either of two tagged ones is left alone', async () => {
+  write(entry('02:00', '16:30', 'Alpha'), entry('03:00', '16:00', 'Beta #topic/a'), entry('03:00', '16:00', 'Beta'));
+  let answers = 0;
+  const output = await fix(() => {
+    if (++answers !== 2) return 'yes';
+    tagAll('x');
+    syncNow();
+    return 'no'; // to the one that had its tag all along
+  });
+  expect(output).toContain('Entry not found');
+  expect(logged()).toEqual([['Alpha #topic/x', 120], ['Beta #topic/a', 780], ['Beta #topic/x', 780]]);
 }, 60000);
 
 test('topic tags added by a full sync do not stop the later fixes', async () => {
