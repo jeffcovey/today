@@ -5,6 +5,8 @@
  *
  * Cleans up duplicate files created by iCloud Drive sync.
  * Duplicate files have the pattern: filename 2.ext (or filename 3.ext, etc.)
+ * That is also how people number their files, so one is only deleted when it is
+ * an exact copy of filename.ext.
  */
 
 import fs from 'fs';
@@ -15,8 +17,8 @@ const projectRoot = process.env.PROJECT_ROOT || process.cwd();
 
 const directory = path.join(projectRoot, config.directory || process.env.VAULT_PATH || 'vault');
 
-// Match: any text + space + single digit + dot + extension (no spaces in ext)
-const DUPLICATE_PATTERN = /^.+ \d\.[^ ]+$/;
+// Match: any text + space + single digit + dot + extension (no spaces or dots in ext)
+const DUPLICATE_PATTERN = /^(.+) \d(\.[^ .]+)$/;
 
 const skipDirsDefault = 'node_modules,.git,.git.nosync,.sync,.obsidian,.stfolder,.stversions,.backups,_tmp';
 const SKIP_DIRS = new Set(
@@ -60,14 +62,7 @@ function findDuplicateFiles(dir) {
  */
 function getOriginalPath(duplicatePath) {
   const dir = path.dirname(duplicatePath);
-  const basename = path.basename(duplicatePath);
-
-  // Match pattern: "name 2.ext" or "name 3.ext" etc.
-  const match = basename.match(/^(.+) \d+(\.[^.]+)$/);
-  if (match) {
-    return path.join(dir, match[1] + match[2]);
-  }
-  return null;
+  return path.join(dir, path.basename(duplicatePath).replace(DUPLICATE_PATTERN, '$1$2'));
 }
 
 /**
@@ -78,6 +73,8 @@ function filesAreIdentical(file1, file2) {
     const stat1 = fs.statSync(file1);
     const stat2 = fs.statSync(file2);
     if (stat1.size !== stat2.size) return false;
+    // One file under two names, such as a link, isn't a copy.
+    if (stat1.dev === stat2.dev && stat1.ino === stat2.ino) return false;
     const buf1 = fs.readFileSync(file1);
     const buf2 = fs.readFileSync(file2);
     return buf1.equals(buf2);
@@ -101,19 +98,12 @@ function sync() {
   }
 
   let cleaned = 0;
-  let kept = 0;
+  const notCopies = [];
   const actions = [];
 
   for (const duplicateFile of duplicateFiles) {
     const originalFile = getOriginalPath(duplicateFile);
     const duplicateBasename = path.basename(duplicateFile);
-
-    if (!originalFile) {
-      // Couldn't parse the pattern - skip
-      kept++;
-      actions.push({ action: 'skipped_unknown_pattern', file: duplicateBasename });
-      continue;
-    }
 
     if (fs.existsSync(originalFile)) {
       if (filesAreIdentical(originalFile, duplicateFile)) {
@@ -122,20 +112,9 @@ function sync() {
         cleaned++;
         actions.push({ action: 'removed_duplicate', file: duplicateBasename });
       } else {
-        // Files differ - check timestamps
-        const originalStat = fs.statSync(originalFile);
-        const duplicateStat = fs.statSync(duplicateFile);
-
-        if (duplicateStat.mtimeMs < originalStat.mtimeMs) {
-          // Duplicate is older - remove it
-          fs.unlinkSync(duplicateFile);
-          cleaned++;
-          actions.push({ action: 'removed_older', file: duplicateBasename });
-        } else {
-          // Duplicate is newer - keep for manual review
-          kept++;
-          actions.push({ action: 'kept_newer', file: duplicateBasename });
-        }
+        // Not an exact copy, or not known to be one - keep both for the user to look at
+        notCopies.push(path.relative(fs.realpathSync(directory), duplicateFile));
+        actions.push({ action: 'kept', file: duplicateBasename });
       }
     } else {
       // Original doesn't exist - restore from duplicate
@@ -148,8 +127,10 @@ function sync() {
   console.log(JSON.stringify({
     found: duplicateFiles.length,
     cleaned,
-    kept,
-    actions
+    kept: notCopies.length,
+    actions,
+    // All that a sync shows of this.
+    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} not known to be exact copies, so kept: ${notCopies.join(', ')}` })
   }));
 }
 

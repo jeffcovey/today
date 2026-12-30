@@ -17,9 +17,9 @@ This plugin:
 1. Finds all files matching `* [0-9].ext` pattern in the vault
 2. For each duplicate file:
    - If original exists and files are identical: deletes the duplicate
-   - If original exists and duplicate is older: deletes the duplicate (stale)
    - If original doesn't exist: restores the duplicate as the original
-   - If files differ and duplicate is newer: keeps it for manual review
+   - If original exists and the files differ: keeps both for manual review, and
+     names the duplicate in the sync's output
 
 Run `bin/plugins sync icloud-conflict-cleanup` to clean up duplicates.
 """
