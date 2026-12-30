@@ -324,6 +324,21 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(readLogLines()).toContain(`${start}|${stop}|Travel #topic/travel`);
   });
 
+  test('a Stop that names the activity ends it after a spare one was ignored', () => {
+    const start = isoAgo(9 * 3600);
+    const spare = [isoAgo(3600), isoAgo(1800)];
+    const stop = isoAgo(600);
+    writeLog([`${isoAgo(7200)}|${isoAgo(6600)}|Phone call`]);
+    marker('Start', start, 'Travel');
+    for (const time of spare) marker('Stop', time, '');
+    marker('Stop', stop, 'Travel');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(readLogLines()).toContain(`${start}|${stop}|Travel`);
+    for (const time of spare) expect(result.message).toContain(time);
+  });
+
   test('a Stop soon after a repeat Start ends the activity', () => {
     const start = isoAgo(5 * 3600);
     const stop = isoAgo(600);

@@ -812,7 +812,6 @@ function processTimeTrackingMarkers(files) {
           session.start > open.parsedTime && session.start < marker.parsedTime);
       if (isSpareStop) {
         ignoredStops.push(`${marker.timestamp} (too long after "${open.description}" started at ${open.timestamp})`);
-        closeOpen(marker.parsedTime, marker.timestamp);
         continue;
       }
       sessions.push({
