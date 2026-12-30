@@ -466,20 +466,10 @@ function isActingSetting(abs, ctx) {
     .some(each => each.toLowerCase() === abs.toLowerCase()));
 }
 
-/**
- * A new file's path, and what the plugins that clean up after sync conflicts may
- * rename it to. (Obsidian's .!sync files, which become .md, are no new names here.)
- */
+/** A new file's path, and those that icloud-conflict-cleanup may give it later: "a 2 3.jpg", "a 2.jpg", "a.jpg". */
 function pathsInTime(abs) {
-  const paths = [abs];
-  for (const each of paths) {
-    const renamed = [
-      each.replace(/ \d+(\.[^./]+)$/, '$1'), // icloud-conflict-cleanup
-      each.replace(/\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}/, ''), // resilio-conflict-cleanup
-    ];
-    paths.push(...renamed.filter(name => !paths.includes(name)));
-  }
-  return paths;
+  const shorter = abs.replace(/ \d+(\.[^./]+)$/, '$1');
+  return shorter === abs ? [abs] : [abs, ...pathsInTime(shorter)];
 }
 
 /** Why Today would act on a file at this place, or null. */
@@ -507,6 +497,8 @@ function locateToSave(args, ctx) {
     const problem = placeProblem(later, ctx);
     if (problem) return { error: `${file.rel}${later === file.abs ? '' : `, which Today could take for a sync conflict and rename to ${path.basename(later)},`} ${problem}` };
   }
+  // resilio-conflict-cleanup takes this out of the whole path, which can lead to any other place.
+  if (file.newNames.some(name => /\.sync-conflict-\d{8}-\d{6}-/i.test(name))) return { error: `${file.rel} has the name of a sync conflict, which Today would rename` };
   const problem = newNameProblem(file.newNames);
   return problem ? { error: problem } : file;
 }

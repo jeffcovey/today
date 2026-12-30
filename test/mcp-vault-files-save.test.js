@@ -279,7 +279,8 @@ describe('save_vault_file', () => {
     ['node_modules/a/index.js', /what the scripts that Today runs load/],
     ['package.json', /what the scripts that Today runs load/],
     ['package 2 3.json', /rename to package\.json, would change/],
-    ['email-rules.sync-conflict-20260102-030405-ABCDEF7.toml', /rename to email-rules\.toml, would hold/],
+    ['email-rules.sync-conflict-20260102-030405-ABCDEF7.toml', /name of a sync conflict/],
+    ['logs/mcp.sync-conflict-20260102-030405-ABCDEF7-writes/a.jpg', /name of a sync conflict/],
     [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
     ['', /path is required/],
   ])('%j is refused before anything is sent', async (given, message) => {
