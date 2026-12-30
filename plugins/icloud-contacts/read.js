@@ -8,80 +8,10 @@ import { autoDotenvx } from '../../bin/lib/dotenvx-loader.js';
 autoDotenvx();
 
 import { createDAVClient } from 'tsdav';
+import { contactId, readContact } from './vcard.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
-
-// Parse vCard format
-function parseVCard(vCardText) {
-  const contact = {};
-  const lines = vCardText.split(/\r?\n/);
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-
-    // Handle line continuations
-    while (i + 1 < lines.length && (lines[i + 1].startsWith(' ') || lines[i + 1].startsWith('\t'))) {
-      line += lines[i + 1].substring(1);
-      i++;
-    }
-
-    const colonIndex = line.indexOf(':');
-    if (colonIndex > 0) {
-      const key = line.substring(0, colonIndex);
-      const value = line.substring(colonIndex + 1);
-
-      // Parse common vCard fields
-      // Note: Order matters! Check longer prefixes before shorter ones (NOTE before N)
-      if (key.startsWith('FN')) {
-        contact.full_name = value.trim();
-      } else if (key.startsWith('NICKNAME')) {
-        contact.nickname = value.trim();
-      } else if (key.startsWith('NOTE')) {
-        contact.notes = value.trim().replace(/\\n/g, '\n');
-      } else if (key === 'N' || key.startsWith('N;')) {
-        // N format: LastName;FirstName;MiddleName;Prefix;Suffix
-        const parts = value.split(';');
-        contact.last_name = parts[0]?.trim() || '';
-        contact.first_name = parts[1]?.trim() || '';
-      } else if (key.startsWith('EMAIL') || key.includes('.EMAIL')) {
-        if (!contact.emails) contact.emails = [];
-        const email = value.trim();
-        contact.emails.push(email);
-        if (!contact.primary_email || key.includes('PREF')) {
-          contact.primary_email = email;
-        }
-      } else if (key.startsWith('TEL') || key.includes('.TEL')) {
-        if (!contact.phones) contact.phones = [];
-        const phone = value.trim();
-        contact.phones.push(phone);
-        if (!contact.primary_phone || key.includes('PREF')) {
-          contact.primary_phone = phone;
-        }
-      } else if (key.startsWith('ORG') || key.includes('.ORG')) {
-        contact.organization = value.trim();
-      } else if (key.startsWith('TITLE') || key.includes('.TITLE')) {
-        contact.job_title = value.trim();
-      } else if (key.startsWith('BDAY') || key.includes('.BDAY')) {
-        contact.birthday = value.trim();
-      } else if (key.startsWith('ADR') || key.includes('.ADR')) {
-        // Parse address for location (ADR format: PO;ext;street;city;state;zip;country)
-        const parts = value.split(';');
-        if (parts.length >= 6) {
-          contact.street = parts[2]?.trim() || '';
-          contact.location_city = parts[3]?.trim() || '';
-          contact.location_state = parts[4]?.trim() || '';
-          contact.postal_code = parts[5]?.trim() || '';
-          contact.location_country = parts[6]?.trim() || '';
-        }
-      } else if (key === 'UID') {
-        contact.id = value.trim();
-      }
-    }
-  }
-
-  return contact;
-}
 
 // Sync from iCloud
 async function synciCloudContacts() {
@@ -119,12 +49,10 @@ async function synciCloudContacts() {
   const contacts = [];
   for (const vcard of vcards) {
     if (vcard.data) {
-      const contact = parseVCard(vcard.data);
-      if (contact && contact.full_name) {
+      const contact = readContact(vcard.data);
+      if (contact.full_name) {
         // Generate ID if not provided
-        if (!contact.id) {
-          contact.id = `icloud:${contact.full_name.replace(/\s+/g, '_').toLowerCase()}`;
-        }
+        contact.id = contactId(contact);
 
         // Store all emails, phones, and address as metadata
         if (contact.emails || contact.phones || contact.street) {
