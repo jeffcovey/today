@@ -23,7 +23,7 @@ describe('icloud-conflict-cleanup read plugin', () => {
     expect(status).toBe(0);
     return JSON.parse(stdout);
   };
-  const files = () => Object.fromEntries(fs.readdirSync(at('')).sort().map(name => [name, fs.readFileSync(at(name), 'utf8')]));
+  const files = (folder = '') => Object.fromEntries(fs.readdirSync(at(folder)).sort().map(name => [name, fs.readFileSync(at(path.join(folder, name)), 'utf8')]));
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'icloud-cleanup-'));
@@ -35,10 +35,14 @@ describe('icloud-conflict-cleanup read plugin', () => {
   });
 
   test.each([['is older', YEAR, 0], ['is newer', 0, YEAR]])('keeps a numbered file that differs and %s', (_, age, originalAge) => {
-    write('scan.jpg', 'page one', originalAge);
-    write('scan 2.jpg', 'page two', age);
-    expect(clean()).toEqual({ found: 1, cleaned: 0, kept: 1, actions: [{ action: 'kept_different', file: 'scan 2.jpg' }] });
-    expect(files()).toEqual({ 'scan.jpg': 'page one', 'scan 2.jpg': 'page two' });
+    fs.mkdirSync(at('scans'));
+    write('scans/scan.jpg', 'page one', originalAge);
+    write('scans/scan 2.jpg', 'page two', age);
+    expect(clean()).toEqual({
+      found: 1, cleaned: 0, kept: 1, actions: [{ action: 'kept', file: 'scan 2.jpg' }],
+      message: '0 cleaned up, 1 kept, not exact copies: scans/scan 2.jpg',
+    });
+    expect(files('scans')).toEqual({ 'scan.jpg': 'page one', 'scan 2.jpg': 'page two' });
   });
 
   test('deletes an exact copy, older or newer', () => {

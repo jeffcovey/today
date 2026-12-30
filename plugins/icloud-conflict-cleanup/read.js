@@ -106,6 +106,7 @@ function sync() {
 
   let cleaned = 0;
   let kept = 0;
+  const notCopies = [];
   const actions = [];
 
   for (const duplicateFile of duplicateFiles) {
@@ -126,9 +127,10 @@ function sync() {
         cleaned++;
         actions.push({ action: 'removed_duplicate', file: duplicateBasename });
       } else {
-        // Files differ - keep both for the user to look at
+        // Not an exact copy, or not known to be one - keep both for the user to look at
         kept++;
-        actions.push({ action: 'kept_different', file: duplicateBasename });
+        notCopies.push(path.relative(fs.realpathSync(directory), duplicateFile));
+        actions.push({ action: 'kept', file: duplicateBasename });
       }
     } else {
       // Original doesn't exist - restore from duplicate
@@ -142,7 +144,9 @@ function sync() {
     found: duplicateFiles.length,
     cleaned,
     kept,
-    actions
+    actions,
+    // All that a sync shows of this.
+    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} kept, not exact copies: ${notCopies.join(', ')}` })
   }));
 }
 

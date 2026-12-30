@@ -18,7 +18,8 @@ This plugin:
 2. For each duplicate file:
    - If original exists and files are identical: deletes the duplicate
    - If original doesn't exist: restores the duplicate as the original
-   - If original exists and the files differ: keeps both for manual review
+   - If original exists and the files differ: keeps both for manual review, and
+     names the duplicate in the sync's output
 
 Run `bin/plugins sync icloud-conflict-cleanup` to clean up duplicates.
 """
