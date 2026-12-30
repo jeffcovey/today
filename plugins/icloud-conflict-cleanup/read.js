@@ -5,6 +5,8 @@
  *
  * Cleans up duplicate files created by iCloud Drive sync.
  * Duplicate files have the pattern: filename 2.ext (or filename 3.ext, etc.)
+ * That is also how people number their files, so one is only deleted when it is
+ * an exact copy of filename.ext.
  */
 
 import fs from 'fs';
@@ -78,6 +80,8 @@ function filesAreIdentical(file1, file2) {
     const stat1 = fs.statSync(file1);
     const stat2 = fs.statSync(file2);
     if (stat1.size !== stat2.size) return false;
+    // One file under two names, such as a link, isn't a copy.
+    if (stat1.dev === stat2.dev && stat1.ino === stat2.ino) return false;
     const buf1 = fs.readFileSync(file1);
     const buf2 = fs.readFileSync(file2);
     return buf1.equals(buf2);
@@ -122,20 +126,9 @@ function sync() {
         cleaned++;
         actions.push({ action: 'removed_duplicate', file: duplicateBasename });
       } else {
-        // Files differ - check timestamps
-        const originalStat = fs.statSync(originalFile);
-        const duplicateStat = fs.statSync(duplicateFile);
-
-        if (duplicateStat.mtimeMs < originalStat.mtimeMs) {
-          // Duplicate is older - remove it
-          fs.unlinkSync(duplicateFile);
-          cleaned++;
-          actions.push({ action: 'removed_older', file: duplicateBasename });
-        } else {
-          // Duplicate is newer - keep for manual review
-          kept++;
-          actions.push({ action: 'kept_newer', file: duplicateBasename });
-        }
+        // Files differ - keep both for the user to look at
+        kept++;
+        actions.push({ action: 'kept_different', file: duplicateBasename });
       }
     } else {
       // Original doesn't exist - restore from duplicate
