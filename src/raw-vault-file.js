@@ -3,10 +3,11 @@
  * address where the user is logged in. A web page or an SVG picture among them
  * may have come from anywhere: saved from the web, or sent by an MCP client. So
  * they open without their scripts, which could do whatever the user can. Styles
- * and pictures next to a saved page still load.
+ * and pictures next to a saved page still load. Windows that they open are held to
+ * the same, or a link could run a script in one.
  */
 
-const SANDBOX = 'sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
+const SANDBOX = 'sandbox allow-same-origin allow-popups allow-modals allow-downloads';
 
 /** The response headers for a vault file that is sent as it is. */
 export function rawFileHeaders(filePath) {

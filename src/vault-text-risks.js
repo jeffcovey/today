@@ -18,6 +18,7 @@
  *   view shows a tag that isn't finished as text.
  */
 
+import { Worker } from 'worker_threads';
 import { parseFrontmatter } from './frontmatter.js';
 import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 
@@ -184,4 +185,25 @@ export function addedRisk(before, after) {
     return 'This file has dataviewjs code, which the web view runs, so no code block in it can be added or changed';
   }
   return null;
+}
+
+const RISK_TIMEOUT_MS = 30 * 1000;
+
+/**
+ * `addedRisk` for the text of a new file, however long. In a thread of its own,
+ * as some texts would keep the server busy for minutes.
+ * @returns {Promise<string|null>}
+ */
+export function riskOfNewText(text, { timeoutMs = RISK_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./vault-text-risks-worker.js', import.meta.url), { workerData: text });
+    const timer = setTimeout(() => finish(resolve, 'It takes too long to check what is in this text'), timeoutMs);
+    const finish = (settle, value) => {
+      clearTimeout(timer);
+      settle(value);
+      worker.terminate();
+    };
+    worker.once('message', risk => finish(resolve, risk));
+    worker.once('error', error => finish(reject, error));
+  });
 }

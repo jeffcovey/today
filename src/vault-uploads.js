@@ -170,8 +170,9 @@ function removeLeftovers(stagingDir) {
  * @param {object} options
  * @param {() => boolean} options.isOpen Whether MCP clients may write now.
  * @param {(req) => boolean} options.originMatchesHost
+ * @param {() => string|null} [options.configuredUrl] This server's public address, if it is set.
  */
-export function attachVaultUploads(app, { isOpen, originMatchesHost, stagingDir = STAGING_DIR }) {
+export function attachVaultUploads(app, { isOpen, originMatchesHost, configuredUrl = getPublicBaseUrl, stagingDir = STAGING_DIR }) {
   removeLeftovers(stagingDir);
 
   app.all(`${UPLOAD_PATH}/:token`, async (req, res) => {
@@ -191,7 +192,8 @@ export function attachVaultUploads(app, { isOpen, originMatchesHost, stagingDir 
     }
     if (req.method !== 'PUT') return answer(405, 'Send the file with PUT.');
     // A shell sends no Origin; a browser does, and then only this server's own page may send.
-    if (req.headers.origin !== undefined && !originMatchesHost(req)) return answer(403, 'Forbidden');
+    const { origin } = req.headers;
+    if (origin !== undefined && !originMatchesHost(req) && origin !== serverBaseUrl(req.headers, configuredUrl)) return answer(403, 'Forbidden');
     if (offer.busy) return answer(409, 'The file is being sent already.');
 
     offer.busy = true;

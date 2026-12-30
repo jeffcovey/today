@@ -24,13 +24,13 @@ import fs from 'fs';
 import { isUtf8 } from 'buffer';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getAbsoluteVaultPath, getConfig, getConfigPath } from '../config.js';
+import { getAbsoluteVaultPath, getAppDirectory, getConfig, getConfigPath } from '../config.js';
 import { getConfiguredTimezone } from '../date-utils.js';
 import { jsonResult, errorResult, logWrite, DEFAULT_WRITE_LOG_DIR } from '../mcp-safeguards.js';
 import { copyFileExclusiveAsync, writeFileAtomicCAS } from '../fs-atomic.js';
 import { withFileLocks } from '../file-lock.js';
 import { offerUpload, UPLOAD_MINUTES } from '../vault-uploads.js';
-import { addedRisk } from '../vault-text-risks.js';
+import { addedRisk, riskOfNewText } from '../vault-text-risks.js';
 import { fileKind, HEAD_BYTES } from '../vault-files/kind.js';
 import { fileSource, plainName, READ_MAX_BYTES, readTextPart, sizeText } from '../vault-files/text.js';
 import { clampInt, formatInstant } from './_shared.js';
@@ -69,7 +69,7 @@ export function resolveVaultFile(given, { vaultPath, projectRoot = PROJECT_ROOT,
   // A file that is already there can have any name. Nothing new gets an odd one.
   if (rel.includes('\0')) return refuse('path may not contain a zero byte');
   if (!anyType && /[\p{Cc}\\]/u.test(rel)) return refuse('path may not contain backslashes or control characters');
-  if (Buffer.byteLength(rel) > (anyType ? MAX_READ_PATH_BYTES : MAX_PATH_BYTES)) return refuse('path is too long');
+  if (Buffer.byteLength(rel) > (anyType && !forWrite ? MAX_READ_PATH_BYTES : MAX_PATH_BYTES)) return refuse('path is too long');
   if (path.isAbsolute(rel)) return refuse('path must be relative to the vault');
   // Other tools show files from the project root ("vault/tasks/..."); take that form too.
   const vaultPrefix = `${path.relative(projectRoot, vaultPath)}/`;
@@ -444,15 +444,25 @@ async function createVaultFile(args = {}, ctx = {}) {
   });
 }
 
-/** Folders whose files Today runs: scripts for the web view, and those for each sync. */
-function isScriptPlace(abs, ctx) {
-  const vault = fs.realpathSync(vaultOf(ctx));
-  const sources = Object.values(getConfig('plugins')?.['user-scripts'] ?? {});
-  const configured = sources.map(source => source?.scripts_directory).filter(folder => typeof folder === 'string' && folder);
+/** Whether a file is in a folder of the vault, or one that a plugin's sources name in a setting. */
+function isInFolder(abs, ctx, folder, plugin, setting) {
+  const sources = Object.values(getConfig('plugins')?.[plugin] ?? {});
+  const configured = sources.map(source => source?.[setting]).filter(named => typeof named === 'string' && named);
   // Without case, as some disks take Scripts/ and scripts/ for one folder.
   const file = abs.toLowerCase();
-  return [path.join(vault, 'scripts'), ...configured.map(folder => path.resolve(ctx.projectRoot ?? PROJECT_ROOT, folder))]
-    .some(folder => [folder, realOr(folder)].some(each => isInside(file, each.toLowerCase())));
+  return [path.join(fs.realpathSync(vaultOf(ctx)), folder), ...configured.map(named => path.resolve(ctx.projectRoot ?? PROJECT_ROOT, named))]
+    .some(place => [place, realOr(place)].some(each => isInside(file, each.toLowerCase())));
+}
+
+// Settings in Today's folder in the vault that make a program run things or change mail.
+const ACTING_SETTINGS = new Set(['neomuttrc', 'email-rules.toml']);
+
+/** Why Today would act on a file at this place, or null. */
+function placeProblem({ rel, abs }, ctx) {
+  // Scripts for the web view, and those for each sync.
+  if (isInFolder(abs, ctx, 'scripts', 'user-scripts', 'scripts_directory')) return `${rel} is in a folder whose files Today runs, so only the user puts files there`;
+  if (ACTING_SETTINGS.has(path.basename(abs).toLowerCase()) && ['today', getAppDirectory()].some(folder => isInFolder(abs, ctx, folder))) return `${rel} would hold settings that Today acts on, so only the user makes it`;
+  return null;
 }
 
 /** Where a file of any type can be saved, or { error }. */
@@ -460,16 +470,20 @@ function locateToSave(args, ctx) {
   // Control characters and backslashes are refused in new names below.
   const file = locateForWrite(args, ctx, { anyType: true });
   if (!file.ok) return { error: file.error };
-  if (isScriptPlace(file.abs, ctx)) return { error: `${file.rel} is in a folder whose files Today runs, so only the user puts files there` };
-  const problem = newNameProblem(file.newNames);
+  const problem = placeProblem(file, ctx) || newNameProblem(file.newNames);
   return problem ? { error: problem } : file;
 }
 
-/** Why a file's bytes can't be saved, or null: Markdown is held to what create_vault_file allows. */
-function contentProblem(file, read) {
-  if (!/\.md$/i.test(file.abs)) return null;
-  const bytes = read();
-  return isUtf8(bytes) ? addedRisk('', bytes.toString()) : 'A Markdown file has to be UTF-8 text';
+/**
+ * Why a file's bytes can't be saved, or null. Markdown is held to what
+ * create_vault_file allows, and so is a text in the inbox, which is copied into
+ * Markdown files from there.
+ */
+async function contentProblem(file, ctx, read) {
+  const isNote = /\.md$/i.test(file.abs) || (/\.txt$/i.test(file.abs) && isInFolder(file.abs, ctx, 'inbox', 'inbox-processing', 'inbox_directory'));
+  if (!isNote) return null;
+  const bytes = await read();
+  return isUtf8(bytes) ? riskOfNewText(bytes.toString()) : 'A note has to be UTF-8 text';
 }
 
 async function sha256Of(abs) {
@@ -498,7 +512,7 @@ function spaceProblem(size, ctx) {
 /** Put a file that was sent, and checked, in the vault. The write log gets its own line for it. */
 async function saveSent(staged, args, ctx) {
   const file = locateToSave(args, ctx);
-  const problem = file.error || contentProblem(file, () => fs.readFileSync(staged));
+  const problem = file.error || await contentProblem(file, ctx, () => fs.promises.readFile(staged));
   let outcome;
   if (problem) outcome = { ok: false, message: `${problem}. ${NOTHING}` };
   else if (file.exists || !await copyFileExclusiveAsync(staged, file.abs)) outcome = await alreadyThere(file, args);
@@ -517,7 +531,7 @@ async function saveVaultFile(args = {}, ctx = {}) {
     if (!args.text.isWellFormed()) return errorResult(`text has half a character in it. ${NOTHING}`);
     if (args.text.length > WRITE_MAX_LENGTH) return errorResult(`text is ${args.text.length} characters; the limit is ${WRITE_MAX_LENGTH}. Send a longer file with size and sha256. ${NOTHING}`);
     const bytes = Buffer.from(args.text);
-    const problem = contentProblem(file, () => bytes);
+    const problem = await contentProblem(file, ctx, () => bytes);
     if (problem) return errorResult(`${problem}. ${NOTHING}`);
     const written = locked(file.abs, () => writeFileAtomicCAS(file.abs, args.text, null));
     if (written.isError) return written;

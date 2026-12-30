@@ -13,6 +13,7 @@ import os from 'os';
 import path from 'path';
 import puppeteer from 'puppeteer';
 import { tools } from '../src/mcp-tools/vault-files.js';
+import { riskOfNewText } from '../src/vault-text-risks.js';
 import { rawFileHeaders } from '../src/raw-vault-file.js';
 import { attachVaultUploads, serverBaseUrl, UPLOAD_MINUTES } from '../src/vault-uploads.js';
 import { originMatchesHost } from '../src/web-console.js';
@@ -162,6 +163,14 @@ describe('a file that is sent', () => {
     expect((await send(await addressFor('photo.md'))).text).toMatch(/has to be UTF-8/);
     expect(everyFile()).toEqual(['note.md']);
   });
+
+  test('as a text in the inbox is held to the same, as it ends up in Markdown', async () => {
+    const script = Buffer.from('Progress\n\n```dataviewjs\nx\n```\n');
+    expect((await send(await addressFor('inbox/note.txt', script), script)).text).toMatch(/dataviewjs/);
+    expect(textOf(await ask({ path: 'inbox/note.txt', text: '-> chef: do it' }))).toMatch(/roles read/);
+    expect((await send(await addressFor('archive/note.txt', script), script)).status).toBe(200);
+    expect(everyFile()).toEqual(['archive/note.txt']);
+  });
 });
 
 describe('an address', () => {
@@ -186,8 +195,12 @@ describe('an address', () => {
     expect((await send(address, PHOTO, { method: 'POST' })).status).toBe(405);
     expect((await send(address, PHOTO, { headers: { Origin: 'https://other.example' } })).status).toBe(403);
     expect((await send(address, PHOTO, { headers: { Origin: 'null' } })).status).toBe(403);
+    // Behind a proxy that keeps its name to itself, or tells it in another header.
+    const proxied = { 'X-Forwarded-Host': 'today.example', 'X-Forwarded-Proto': 'https' };
+    expect((await send(address, PHOTO, { headers: { ...proxied, Origin: 'https://other.example' } })).status).toBe(403);
     expect(everyFile()).toEqual([]);
-    expect((await send(address, PHOTO, { headers: { Origin: baseUrl } })).status).toBe(200);
+    expect((await send(address, PHOTO, { headers: { ...proxied, Origin: 'https://today.example' } })).status).toBe(200);
+    expect((await send(await addressFor('b.jpg'), PHOTO, { headers: { Origin: baseUrl } })).status).toBe(200);
   });
 
   test('shows a page to send the file from, which saves nothing by itself', async () => {
@@ -258,6 +271,9 @@ describe('save_vault_file', () => {
     ['scripts/widget.js', /whose files Today runs/],
     ['Scripts/user-scripts/run', /whose files Today runs/],
     ['tools/run', /whose files Today runs/],
+    ['today/neomuttrc', /settings that Today acts on/],
+    ['today/email-rules.toml', /settings that Today acts on/],
+    [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
     ['', /path is required/],
   ])('%j is refused before anything is sent', async (given, message) => {
     fs.mkdirSync(path.join(root, 'beside'));
@@ -303,11 +319,23 @@ describe('save_vault_file', () => {
   });
 });
 
+test('a text that takes long to check doesn\'t keep the server busy, and isn\'t taken', async () => {
+  const slow = '<!-- ROLE:a:START -->'.repeat(100_000);
+  let turns = 0;
+  const timer = setInterval(() => { turns++; }, 10);
+  try {
+    expect(await riskOfNewText(slow, { timeoutMs: 500 })).toMatch(/takes too long to check/);
+  } finally {
+    clearInterval(timer);
+  }
+  expect(turns).toBeGreaterThan(20);
+});
+
 test('the web view opens a raw file without its scripts, but a PDF as it is', () => {
   for (const name of ['a.html', 'a.svg', 'a.xml', 'a', 'a.jpg']) {
     const policy = rawFileHeaders(name)['Content-Security-Policy'];
     expect(policy).toMatch(/^sandbox /);
-    expect(policy).not.toContain('allow-scripts');
+    expect(policy).not.toMatch(/allow-scripts|escape/);
   }
   expect(rawFileHeaders('a.PDF')).toEqual({ 'X-Content-Type-Options': 'nosniff' });
 });
