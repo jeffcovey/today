@@ -466,25 +466,19 @@ function isActingSetting(abs, ctx) {
     .some(each => each.toLowerCase() === abs.toLowerCase()));
 }
 
-/** A new file's path, and those that icloud-conflict-cleanup may give it later: "a 2 3.jpg", "a 2.jpg", "a.jpg". */
-function pathsInTime(abs) {
-  const shorter = abs.replace(/ \d+(\.[^./]+)$/, '$1');
-  return shorter === abs ? [abs] : [abs, ...pathsInTime(shorter)];
-}
-
 /** Why Today would act on a file at this place, or null. */
-function placeProblem(abs, ctx) {
+function placeProblem({ rel, abs }, ctx) {
   // Without case, as some disks take Scripts/ and scripts/ for one folder.
   const place = abs.toLowerCase();
   // Scripts for the web view, and those for each sync.
   const scriptFolders = foldersFor(ctx, 'scripts', 'user-scripts', 'scripts_directory');
-  if (scriptFolders.some(folder => isInside(place, folder))) return 'is in a folder whose files Today runs, so only the user puts files there';
+  if (scriptFolders.some(folder => isInside(place, folder))) return `${rel} is in a folder whose files Today runs, so only the user puts files there`;
   // Node looks in both for what those scripts import.
   const isPackageFile = path.basename(place) === 'package.json' && scriptFolders.some(folder => isInside(folder, path.dirname(place)));
   if (isPackageFile || path.relative(fs.realpathSync(vaultOf(ctx)), abs).toLowerCase().split(path.sep).includes('node_modules')) {
-    return 'would change what the scripts that Today runs load, so only the user puts it there';
+    return `${rel} would change what the scripts that Today runs load, so only the user puts it there`;
   }
-  if (isActingSetting(abs, ctx)) return 'would hold settings that Today acts on, so only the user makes it';
+  if (isActingSetting(abs, ctx)) return `${rel} would hold settings that Today acts on, so only the user makes it`;
   return null;
 }
 
@@ -493,13 +487,12 @@ function locateToSave(args, ctx) {
   // Control characters and backslashes are refused in new names below.
   const file = locateForWrite(args, ctx, { anyType: true });
   if (!file.ok) return { error: file.error };
-  for (const later of pathsInTime(file.abs)) {
-    const problem = placeProblem(later, ctx);
-    if (problem) return { error: `${file.rel}${later === file.abs ? '' : `, which Today could take for a sync conflict and rename to ${path.basename(later)},`} ${problem}` };
-  }
+  // icloud-conflict-cleanup takes "scan 2.jpg" for a copy of scan.jpg, and renames or deletes it.
+  const numbered = file.exists ? null : /^(.+) (\d\.[^. ]+)$/.exec(path.basename(file.abs));
+  if (numbered) return { error: `Today could take ${file.rel} for a copy that iCloud made, and rename or delete it. Choose another name, such as "${numbered[1]}-${numbered[2]}"` };
   // resilio-conflict-cleanup takes this out of the whole path, which can lead to any other place.
   if (file.newNames.some(name => /\.sync-conflict-\d{8}-\d{6}-/i.test(name))) return { error: `${file.rel} has the name of a sync conflict, which Today would rename` };
-  const problem = newNameProblem(file.newNames);
+  const problem = placeProblem(file, ctx) || newNameProblem(file.newNames);
   return problem ? { error: problem } : file;
 }
 
@@ -511,8 +504,8 @@ function locateToSave(args, ctx) {
  */
 async function contentProblem(file, ctx, source) {
   const inboxes = foldersFor(ctx, 'inbox', 'inbox-processing', 'inbox_directory');
-  const isNote = pathsInTime(file.abs).map(later => later.toLowerCase())
-    .some(later => later.endsWith('.md') || (later.endsWith('.txt') && inboxes.some(folder => isInside(later, folder))));
+  const place = file.abs.toLowerCase();
+  const isNote = place.endsWith('.md') || (place.endsWith('.txt') && inboxes.some(folder => isInside(place, folder)));
   if (!isNote) return null;
   if (Buffer.isBuffer(source)) return riskOfNewText(source);
   const handle = await fs.promises.open(source);

@@ -278,7 +278,8 @@ describe('save_vault_file', () => {
     ['email-rules.toml', /settings that Today acts on/],
     ['node_modules/a/index.js', /what the scripts that Today runs load/],
     ['package.json', /what the scripts that Today runs load/],
-    ['package 2 3.json', /rename to package\.json, would change/],
+    ['package 2.json', /for a copy that iCloud made/],
+    ['archive/scan 1.jpg', /such as "scan-1\.jpg"/],
     ['email-rules.sync-conflict-20260102-030405-ABCDEF7.toml', /name of a sync conflict/],
     ['logs/mcp.sync-conflict-20260102-030405-ABCDEF7-writes/a.jpg', /name of a sync conflict/],
     [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
@@ -308,7 +309,7 @@ describe('save_vault_file', () => {
       else process.env.TODAY_CONFIG = before;
     }
     expect((await ask({ path: 'archive/package.json', text: '{}' })).isError).toBeUndefined();
-    expect((await ask({ path: 'archive/photo 2.svg', text: '<svg/>' })).isError).toBeUndefined();
+    expect((await ask({ path: 'archive/bill 2026.svg', text: '<svg/>' })).isError).toBeUndefined();
   });
 
   test('checks the place again when the file comes', async () => {
