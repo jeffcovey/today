@@ -274,7 +274,8 @@ describe('save_vault_file', () => {
     ['today/neomuttrc', /settings that Today acts on/],
     ['today/email-rules.toml', /settings that Today acts on/],
     ['email-rules.toml', /settings that Today acts on/],
-    ['node_modules/a/index.js', /node_modules folder/],
+    ['node_modules/a/index.js', /what the scripts that Today runs load/],
+    ['package.json', /what the scripts that Today runs load/],
     [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
     ['', /path is required/],
   ])('%j is refused before anything is sent', async (given, message) => {
@@ -288,6 +289,18 @@ describe('save_vault_file', () => {
       expect(textOf(result)).toMatch(message);
     }
     expect(everyFile()).toEqual([]);
+  });
+
+  test('doesn\'t make Today\'s config file where that is in the vault', async () => {
+    const before = process.env.TODAY_CONFIG;
+    process.env.TODAY_CONFIG = at('today.toml');
+    try {
+      expect(textOf(await ask({ path: 'today.toml', text: 'x' }))).toMatch(/settings that Today acts on/);
+    } finally {
+      if (before === undefined) delete process.env.TODAY_CONFIG;
+      else process.env.TODAY_CONFIG = before;
+    }
+    expect((await ask({ path: 'archive/package.json', text: '{}' })).isError).toBeUndefined();
   });
 
   test('checks the place again when the file comes', async () => {

@@ -444,14 +444,12 @@ async function createVaultFile(args = {}, ctx = {}) {
   });
 }
 
-/** Whether a file is in a folder of the vault, or one that a plugin's sources name in a setting. */
-function isInFolder(abs, ctx, folder, plugin, setting) {
+/** A folder of the vault, and those that a plugin's sources name in a setting, in lower case. */
+function foldersFor(ctx, folder, plugin, setting) {
   const sources = Object.values(getConfig('plugins')?.[plugin] ?? {});
   const configured = sources.map(source => source?.[setting]).filter(named => typeof named === 'string' && named);
-  // Without case, as some disks take Scripts/ and scripts/ for one folder.
-  const file = abs.toLowerCase();
   return [path.join(fs.realpathSync(vaultOf(ctx)), folder), ...configured.map(named => path.resolve(ctx.projectRoot ?? PROJECT_ROOT, named))]
-    .some(place => [place, realOr(place)].some(each => isInside(file, each.toLowerCase())));
+    .flatMap(place => [place, realOr(place)]).map(place => place.toLowerCase());
 }
 
 /** Whether a file would be one of the settings in the vault that make a program run things or change mail. */
@@ -460,6 +458,7 @@ function isActingSetting(abs, ctx) {
   const places = [
     path.join(vault, 'today', 'neomuttrc'), // where the Dockerfile links it from
     ...appPathCandidates(vault, 'email-rules.toml', getAppDirectory()),
+    getConfigPath(),
   ];
   return places.some(place => [place, path.join(realOr(path.dirname(place)), path.basename(place))]
     .some(each => each.toLowerCase() === abs.toLowerCase()));
@@ -467,10 +466,16 @@ function isActingSetting(abs, ctx) {
 
 /** Why Today would act on a file at this place, or null. */
 function placeProblem({ rel, abs }, ctx) {
+  // Without case, as some disks take Scripts/ and scripts/ for one folder.
+  const place = abs.toLowerCase();
   // Scripts for the web view, and those for each sync.
-  if (isInFolder(abs, ctx, 'scripts', 'user-scripts', 'scripts_directory')) return `${rel} is in a folder whose files Today runs, so only the user puts files there`;
-  // Where those scripts would find a package before Today's own.
-  if (path.relative(fs.realpathSync(vaultOf(ctx)), abs).toLowerCase().split(path.sep).includes('node_modules')) return `${rel} is in a node_modules folder, whose files scripts run, so only the user puts files there`;
+  const scriptFolders = foldersFor(ctx, 'scripts', 'user-scripts', 'scripts_directory');
+  if (scriptFolders.some(folder => isInside(place, folder))) return `${rel} is in a folder whose files Today runs, so only the user puts files there`;
+  // Node looks in both for what those scripts import.
+  const isPackageFile = path.basename(place) === 'package.json' && scriptFolders.some(folder => isInside(folder, path.dirname(place)));
+  if (isPackageFile || path.relative(fs.realpathSync(vaultOf(ctx)), abs).toLowerCase().split(path.sep).includes('node_modules')) {
+    return `${rel} would change what the scripts that Today runs load, so only the user puts it there`;
+  }
   if (isActingSetting(abs, ctx)) return `${rel} would hold settings that Today acts on, so only the user makes it`;
   return null;
 }
@@ -491,7 +496,7 @@ function locateToSave(args, ctx) {
  * Markdown files from there.
  */
 async function contentProblem(file, ctx, source) {
-  const isNote = /\.md$/i.test(file.abs) || (/\.txt$/i.test(file.abs) && isInFolder(file.abs, ctx, 'inbox', 'inbox-processing', 'inbox_directory'));
+  const isNote = /\.md$/i.test(file.abs) || (/\.txt$/i.test(file.abs) && foldersFor(ctx, 'inbox', 'inbox-processing', 'inbox_directory').some(folder => isInside(file.abs.toLowerCase(), folder)));
   if (!isNote) return null;
   if (Buffer.isBuffer(source)) return riskOfNewText(source);
   const handle = await fs.promises.open(source);
