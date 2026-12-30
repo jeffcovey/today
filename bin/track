@@ -1344,18 +1344,28 @@ async function applyFix(db, suggestion) {
   }
 }
 
-// Give an entry a new end time. `was` is the entry as it stood when the fix
-// was suggested. Its ID holds a line number, and an earlier fix may have
-// removed a line above it, so find the entry again by what it says.
-async function setEntryEndTime(db, was, newEndTime) {
-  const entry = db.prepare(`
+// Find an entry again. `was` is the entry as it stood when the fix was
+// suggested. Its ID holds a line number, and an earlier fix may have removed a
+// line above it, so go by what it says. The sync after a fix may also have
+// added topic tags to the description.
+function findEntryAgain(db, was) {
+  return db.prepare(`
     SELECT * FROM time_logs
-    WHERE start_time = ? AND end_time IS ? AND description = ?
+    WHERE start_time = @start AND end_time IS @end
+      AND (description = @description OR substr(description, 1, length(@description) + 2) = @description || ' #')
+    ORDER BY description = @description DESC
     LIMIT 1
-  `).get(was.start_time, was.end_time ?? null, was.description);
+  `).get({ start: was.start_time, end: was.end_time ?? null, description: was.description });
+}
+
+const ENTRY_NOT_FOUND = 'Entry not found (it may have been changed or removed already)';
+
+// Give an entry a new end time. `was` is as for findEntryAgain.
+async function setEntryEndTime(db, was, newEndTime) {
+  const entry = findEntryAgain(db, was);
 
   if (!entry) {
-    return { success: false, error: 'Entry not found (it may have been changed or removed already)' };
+    return { success: false, error: ENTRY_NOT_FOUND };
   }
 
   // Source file first: if that fails, the database still matches it
@@ -1426,7 +1436,7 @@ async function updateMarkdownSourceFile(entry, newEndTime) {
 
     // Update the end time while preserving start time and description
     const [startTime, oldEndTime, description] = lineParts;
-    if (startTime.trim() !== entry.start_time || oldEndTime.trim() !== (entry.end_time || '')) {
+    if (startTime.trim() !== entry.start_time || oldEndTime.trim() !== (entry.end_time || '') || description.trim() !== entry.description) {
       throw new Error('Source line does not match entry - file may have changed');
     }
     const newLine = `${startTime.trim()}|${newEndTime}|${description.trim()}`;
@@ -1449,15 +1459,10 @@ async function updateMarkdownSourceFile(entry, newEndTime) {
 async function removeEntry(db, suggestion) {
   const { action } = suggestion;
 
-  // Re-lookup entry by start_time and description to handle shifted line numbers after previous removals
-  const currentEntry = db.prepare(`
-    SELECT * FROM time_logs
-    WHERE start_time = ? AND description = ?
-    LIMIT 1
-  `).get(action.entry.start_time, action.entry.description);
+  const currentEntry = findEntryAgain(db, action.entry);
 
   if (!currentEntry) {
-    return { success: false, error: 'Entry not found (may have already been removed)' };
+    return { success: false, error: ENTRY_NOT_FOUND };
   }
 
   // Remove from source file first (before DB delete, so we can use the ID for line lookup)

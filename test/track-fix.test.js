@@ -96,6 +96,37 @@ test('removing a duplicate leaves the later fixes on their own entries', async (
   ]);
 }, 60000);
 
+test('a duplicate with the same start is told apart by its end', async () => {
+  write(
+    entry('01:00', '15:00', 'Reading #topic/a'),
+    entry('01:00', '01:10', 'Reading #topic/a'),
+    entry('02:00', '14:00', 'Work #topic/b')
+  );
+  await fix();
+  expect(logged()).toEqual([['Reading #topic/a', 120], ['Work #topic/b', 120]]);
+}, 60000);
+
+test('a topic tag added by the sync after a fix does not stop the later ones', async () => {
+  write(
+    entry('01:00', '02:00', 'Reading'),
+    entry('01:01', '01:50', 'Reading'),
+    entry('02:00', '16:30', 'Forgotten timer'),
+    entry('03:00', '16:00', 'Second forgotten timer'),
+    entry('19:00', '19:20', 'Evening walk')
+  );
+  // Tag every untagged line before each sync, as the auto-tagger would
+  const plugins = path.join(root, 'bin/plugins');
+  fs.writeFileSync(plugins, fs.readFileSync(plugins, 'utf8').replace('exec',
+    `sed -i.bak '/#/!s/$/ #topic\\/x/' "${logFile()}"\nexec`));
+  await fix();
+  expect(logged()).toEqual([
+    ['Reading #topic/x', 60],
+    ['Forgotten timer #topic/x', 120],
+    ['Second forgotten timer #topic/x', 120],
+    ['Evening walk #topic/x', 20]
+  ]);
+}, 60000);
+
 test('a file changed since the suggestions were made is not written on the wrong line', async () => {
   write(
     entry('02:00', '16:30', 'Forgotten timer #topic/b'),
