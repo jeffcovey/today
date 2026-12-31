@@ -85,6 +85,11 @@ test('summarizeToolResults names the command that failed, where there is one', (
   const failure = { toolName: 'run_command', result: { success: false, error: 'no' } };
   expect(summarizeToolResults([
     { ...failure, input: { command: 'tasks', args: 'list' } }, { ...failure, input: { command: 'tasks' } },
+    { ...failure, input: { command: 'tasks', args: ['list'] } }, { ...failure, input: { command: 'tasks', args: 'x'.repeat(9000) } },
     { ...failure, input: {} }, { ...failure, input: '{"com' }, failure,
-  ]).split('\n\n')).toEqual(['✗ Failed: `tasks list`\n   no', '✗ Failed: tasks\n   no', '✗ Failed: no', '✗ Failed: no', '✗ Failed: no']);
+  ]).split('\n\n')).toEqual([
+    '✗ Failed: `tasks list`\n   no', '✗ Failed: `tasks`\n   no',
+    '✗ Failed: `tasks`\n   no', `✗ Failed: \`tasks ${'x'.repeat(294)}…\`\n   no`,
+    '✗ Failed: no', '✗ Failed: no', '✗ Failed: no',
+  ]);
 });

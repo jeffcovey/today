@@ -77,8 +77,11 @@ export function summarizeToolResults(toolResults) {
       } else {
         const errorMsg = (result?.stderr || result?.error || 'Command failed').trim();
         const { command, args } = input || {};
-        const attempted = args ? `\`${command} ${args}\`` : command;
-        lines.push(typeof command === 'string' ? `✗ Failed: ${attempted}\n   ${errorMsg}` : `✗ Failed: ${errorMsg}`);
+        // An input that the tool refused can hold anything
+        const attempted = [command, args].filter(text => text && typeof text === 'string').join(' ');
+        lines.push(typeof command === 'string' && command
+          ? `✗ Failed: \`${shorten(attempted, MAX_ERROR_LENGTH)}\`\n   ${errorMsg}`
+          : `✗ Failed: ${errorMsg}`);
       }
     } else if (toolName === 'query_database') {
       lines.push(result?.success
