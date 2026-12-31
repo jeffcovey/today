@@ -27,7 +27,7 @@ describe('resilioOriginal', () => {
     [`/vault/notes/${CONFLICT}`, '/vault/notes/note.md'],
     [`/vault/x.sync-conflict-20260102-030405-ABCDEF7.d/${CONFLICT}`, '/vault/x.sync-conflict-20260102-030405-ABCDEF7.d/note.md'],
     ['a.b.sync-conflict-20260102-030405-ABCDEF7.txt', 'a.b.txt'],
-    ['note.sync-conflict-20260102-030405-ABCDEF7.sync-conflict-20260103-030405-ABCDEF7.md', CONFLICT],
+    ['note.sync-conflict-20260102-030405-ABCDEF7.sync-conflict-20260103-030405-ABCDEF7.md', 'note.md'],
   ])('%s is another version of %s', (name, original) => {
     expect(resilioOriginal(name)).toBe(original);
   });
@@ -130,6 +130,7 @@ describe('kept Resilio conflict files are not read as notes', () => {
       // vault-changes keeps its record in the .data directory of the code that
       // runs, so run a copy.
       const from = path.join(root, 'app');
+      fs.cpSync(notes, path.join(root, 'vault', 'other'), { recursive: true });
       for (const dir of ['src', 'plugins/markdown-tasks', '.data']) fs.mkdirSync(path.join(from, dir), { recursive: true });
       for (const name of fs.readdirSync(path.join(repoRoot, 'src')).filter(name => name.endsWith('.js'))) {
         fs.copyFileSync(path.join(repoRoot, 'src', name), path.join(from, 'src', name));
@@ -142,13 +143,26 @@ describe('kept Resilio conflict files are not read as notes', () => {
       `], { cwd: from, encoding: 'utf8' });
       expect(baseline.status).toBe(0);
 
-      const readChanges = () => filesIn(read('markdown-tasks', { directory: 'vault' }, '', { from, lastSyncTime: new Date().toISOString() }));
+      // Outside the tasks directory, though the record has it.
+      fs.rmSync(path.join(root, 'vault', 'other', 'note.md'));
+      const readChanges = () => filesIn(read('markdown-tasks', { directory: 'vault/notes/' }, '', { from, lastSyncTime: new Date().toISOString() }));
       expect(readChanges()).toEqual([]);
       for (const [gone, nowRead] of steps) {
         fs.rmSync(path.join(notes, gone));
         expect(readChanges()).toEqual(nowRead);
       }
     });
+  });
+
+  test('the cleanup restores the version that was read, so nothing changes with it', () => {
+    for (const name of [...LOOKALIKES, 'note.md']) fs.rmSync(path.join(notes, name));
+    fs.writeFileSync(path.join(notes, NEWER), '- [ ] Water the garden\n');
+    const titles = () => read('markdown-tasks', { directory: 'vault' }).entries.map(entry => entry.title);
+    expect(titles()).toEqual(['Water the garden']);
+    const { cleaned, kept } = read('resilio-conflict-cleanup', { directory: 'vault' });
+    expect({ cleaned, kept }).toEqual({ cleaned: 1, kept: 1 });
+    expect(Object.keys(files()).sort()).toEqual(['note.md', CONFLICT]);
+    expect(titles()).toEqual(['Water the garden']);
   });
 
   test('Dataview queries, though the index still has the file for its own page', async () => {

@@ -47,7 +47,9 @@ function findConflictFiles(dir) {
   }
 
   walk(resolvedDir);
-  return results;
+  // Newest first: with the original gone, the first one takes its place, and the
+  // newest is what readers take for the note until then.
+  return results.sort().reverse();
 }
 
 /**
@@ -116,7 +118,7 @@ function sync() {
     kept: notCopies.length,
     actions,
     // All that a sync shows of this.
-    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} not known to be exact copies, so kept: ${notCopies.join(', ')}` })
+    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} not known to be exact copies, so kept: ${notCopies.sort().join(', ')}` })
   }));
 }
 

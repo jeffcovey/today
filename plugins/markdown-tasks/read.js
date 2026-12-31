@@ -93,9 +93,10 @@ if (filterFiles) {
       todayOnly: false,
       includeGit: false
     });
-    // The baseline can hold paths relative to the project root, which show here
-    // as deleted.
-    const deleted = changes.deleted.map(f => path.resolve(projectRoot, f.path)).filter(f => !fs.existsSync(f));
+    // The baseline can hold files outside this directory, and paths relative to
+    // the project root, which all show here as deleted.
+    const deleted = changes.deleted.map(f => path.resolve(projectRoot, f.path))
+      .filter(f => f.startsWith(path.resolve(rootDir) + path.sep) && !fs.existsSync(f));
     const changedFiles = withVersionsLeft([...changes.added.map(f => f.path), ...changes.modified.map(f => f.path), ...deleted]);
     excludedFiles = changedFiles.filter(isExcluded);
     filesWithTasks = changedFiles.filter(f => !isExcluded(f));
