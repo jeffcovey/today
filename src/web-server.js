@@ -7479,8 +7479,8 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
             result: result
           })}\n\n`);
           // Store for summary building
-          toolResults.push({ toolName: part.toolName, result });
-          stepResults.push({ toolName: part.toolName, result });
+          toolResults.push({ toolName: part.toolName, result, input: part.input });
+          stepResults.push({ toolName: part.toolName, result, input: part.input });
         } else if (part.type === 'error') {
           // AI provider returned an error
           const errorMessage = part.error?.message || part.error?.toString() || 'Unknown AI error';
@@ -7569,8 +7569,8 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
               } else if (part.type === 'tool-result') {
                 const result = part.output ?? part.result;
                 res.write(`data: ${JSON.stringify({ type: 'tool-result', toolName: part.toolName, result })}\n\n`);
-                retryResults.push({ toolName: part.toolName, result });
-                retryStepResults.push({ toolName: part.toolName, result });
+                retryResults.push({ toolName: part.toolName, result, input: part.input });
+                retryStepResults.push({ toolName: part.toolName, result, input: part.input });
               }
             }
             if (!isAborted) addToolSummary(retryText, retryResults, retryStepResults);
