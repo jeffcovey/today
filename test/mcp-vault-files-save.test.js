@@ -281,7 +281,6 @@ describe('save_vault_file', () => {
     ['package 2.json', /for a copy that iCloud made/],
     ['archive/scan 1.jpg', /such as "scan-1\.jpg"/],
     ['email-rules.sync-conflict-20260102-030405-ABCDEF7.toml', /name of a sync conflict/],
-    ['logs/mcp.sync-conflict-20260102-030405-ABCDEF7-writes/a.jpg', /name of a sync conflict/],
     [`${'folder/'.repeat(80)}a.jpg`, /path is too long/],
     ['', /path is required/],
   ])('%j is refused before anything is sent', async (given, message) => {
@@ -310,6 +309,7 @@ describe('save_vault_file', () => {
     }
     expect((await ask({ path: 'archive/package.json', text: '{}' })).isError).toBeUndefined();
     expect((await ask({ path: 'archive/bill 2026.svg', text: '<svg/>' })).isError).toBeUndefined();
+    expect((await ask({ path: 'archive.sync-conflict-20260102-030405-ABCDEF7.d/a.jpg', text: 'x' })).isError).toBeUndefined();
   });
 
   test('checks the place again when the file comes', async () => {

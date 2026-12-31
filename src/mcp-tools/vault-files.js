@@ -490,8 +490,8 @@ function locateToSave(args, ctx) {
   // icloud-conflict-cleanup takes "scan 2.jpg" for a copy of scan.jpg, and renames or deletes it.
   const numbered = file.exists ? null : /^(.+) (\d\.[^. ]+)$/.exec(path.basename(file.abs));
   if (numbered) return { error: `Today could take ${file.rel} for a copy that iCloud made, and rename or delete it. Choose another name, such as "${numbered[1]}-${numbered[2]}"` };
-  // resilio-conflict-cleanup takes this out of the whole path, which can lead to any other place.
-  if (file.newNames.some(name => /\.sync-conflict-\d{8}-\d{6}-/i.test(name))) return { error: `${file.rel} has the name of a sync conflict, which Today would rename` };
+  // resilio-conflict-cleanup takes this out of a file's name, or deletes the file as a copy.
+  if (!file.exists && /\.sync-conflict-\d{8}-\d{6}-/i.test(path.basename(file.abs))) return { error: `${file.rel} has the name of a sync conflict, which Today could rename or delete` };
   const problem = placeProblem(file, ctx) || newNameProblem(file.newNames);
   return problem ? { error: problem } : file;
 }
