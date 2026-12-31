@@ -1,0 +1,92 @@
+/**
+ * What came of the tool calls in an AI SDK run, including the ones that failed
+ * or never ran. The SDK reports those apart from ordinary results, or not at
+ * all: a call whose input it can't use becomes a `tool-error`, and when a step
+ * ends at the output limit it runs none of that step's calls. A chat that only
+ * looks at results would leave the user waiting for something that didn't happen.
+ *
+ * Both functions give them the `{ success: false, error }` that our own tools
+ * return.
+ */
+
+const CUT_OFF = 'The AI reached its output limit before it finished this, so it was not done. Try asking for it in smaller parts.';
+const NOT_RUN = 'The AI stopped before this was run, so it was not done.';
+const MAX_ERROR_LENGTH = 300;
+
+const failed = error => ({ success: false, error });
+
+// The SDK's message for an input that it can't parse holds the whole input,
+// such as the text of a file.
+function errorText(error) {
+  const text = String(error?.message || error || 'Tool execution failed').trim();
+  return text.length > MAX_ERROR_LENGTH ? `${text.slice(0, MAX_ERROR_LENGTH)}…` : text;
+}
+
+/** Whether a run should stop: a step that was cut off would only be cut off again. */
+export const lastStepWasCutOff = ({ steps }) => steps.at(-1)?.finishReason === 'length';
+
+/**
+ * The failed calls of a finished step, as tool results.
+ * @param {{content?: Array, finishReason?: string}} step
+ */
+export function failedToolResults({ content = [], finishReason }) {
+  const answered = new Set(content.filter(part => part.type === 'tool-result').map(part => part.toolCallId));
+  const errors = new Map(content.filter(part => part.type === 'tool-error').map(part => [part.toolCallId, part.error]));
+  return content
+    .filter(part => part.type === 'tool-call' && !answered.has(part.toolCallId))
+    .map(({ toolCallId, toolName, input }) => {
+      let error = NOT_RUN;
+      if (finishReason === 'length') error = CUT_OFF;
+      else if (errors.has(toolCallId)) error = errorText(errors.get(toolCallId));
+      return { type: 'tool-result', toolCallId, toolName, input, output: failed(error) };
+    });
+}
+
+/**
+ * The parts of a run's fullStream, with a failed `tool-result` for each call of
+ * a step that has no other, before that step's `finish-step`. It takes the
+ * place of a `tool-error`.
+ */
+export async function* withFailedToolResults(fullStream) {
+  let content = [];
+  for await (const part of fullStream) {
+    if (part.type === 'finish-step') {
+      yield* failedToolResults({ content, finishReason: part.finishReason });
+      content = [];
+    }
+    if (part.type === 'tool-call' || part.type === 'tool-result' || part.type === 'tool-error') content.push(part);
+    if (part.type !== 'tool-error') yield part;
+  }
+}
+
+/** One line for each result of a chat tool, for a reply that doesn't say what was done. */
+export function summarizeToolResults(toolResults) {
+  const lines = [];
+  for (const { toolName, result } of toolResults) {
+    if (toolName === 'run_command') {
+      if (result?.success) {
+        const cleanOutput = (result.output || '').trim();
+        if (cleanOutput) lines.push(`✓ ${cleanOutput}`);
+      } else {
+        const errorMsg = result?.stderr || result?.error || 'Command failed';
+        lines.push(`✗ Failed: ${errorMsg.trim()}`);
+      }
+    } else if (toolName === 'query_database') {
+      lines.push(result?.success
+        ? `✓ Query returned ${result.rowCount} results`
+        : `✗ Query error: ${result?.error || 'Unknown error'}`);
+    } else if (FILE_TOOLS[toolName]) {
+      const { done, what } = FILE_TOOLS[toolName];
+      lines.push(result?.success
+        ? `✓ ${result.message || done}`
+        : `✗ ${what} failed: ${result?.error || 'Unknown error'}`);
+    }
+  }
+  return lines.join('\n\n');
+}
+
+const FILE_TOOLS = {
+  edit_file: { done: 'File updated', what: 'Edit' },
+  create_file: { done: 'File created', what: 'Create' },
+  delete_file: { done: 'Deleted', what: 'Delete' },
+};
