@@ -67,6 +67,8 @@ function filesAreIdentical(file1, file2) {
     const stat1 = fs.statSync(file1);
     const stat2 = fs.statSync(file2);
     if (stat1.size !== stat2.size) return false;
+    // One file under two names, such as a link, isn't a copy.
+    if (stat1.dev === stat2.dev && stat1.ino === stat2.ino) return false;
     const buf1 = fs.readFileSync(file1);
     const buf2 = fs.readFileSync(file2);
     return buf1.equals(buf2);
@@ -90,7 +92,7 @@ function sync() {
   }
 
   let cleaned = 0;
-  let kept = 0;
+  const notCopies = [];
   const actions = [];
 
   for (const conflictFile of conflictFiles) {
@@ -104,20 +106,10 @@ function sync() {
         cleaned++;
         actions.push({ action: 'removed_duplicate', file: conflictBasename });
       } else {
-        // Files differ - check timestamps
-        const originalStat = fs.statSync(originalFile);
-        const conflictStat = fs.statSync(conflictFile);
-
-        if (conflictStat.mtimeMs < originalStat.mtimeMs) {
-          // Conflict is older - remove it
-          fs.unlinkSync(conflictFile);
-          cleaned++;
-          actions.push({ action: 'removed_older', file: conflictBasename });
-        } else {
-          // Conflict is newer - keep for manual review
-          kept++;
-          actions.push({ action: 'kept_newer', file: conflictBasename });
-        }
+        // Not an exact copy, or not known to be one - it may hold an edit that the
+        // original lacks, so keep both for the user to look at
+        notCopies.push(path.relative(fs.realpathSync(directory), conflictFile));
+        actions.push({ action: 'kept', file: conflictBasename });
       }
     } else {
       // Original doesn't exist - restore from conflict
@@ -130,8 +122,10 @@ function sync() {
   console.log(JSON.stringify({
     found: conflictFiles.length,
     cleaned,
-    kept,
-    actions
+    kept: notCopies.length,
+    actions,
+    // All that a sync shows of this.
+    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} not known to be exact copies, so kept: ${notCopies.join(', ')}` })
   }));
 }
 
