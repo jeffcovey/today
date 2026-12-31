@@ -113,12 +113,18 @@ if (!existsSync(scriptsDir)) {
 }
 
 // Collect regular files only, sorted alphabetically
-const entries = readdirSync(scriptsDir, { withFileTypes: true })
+const files = readdirSync(scriptsDir, { withFileTypes: true })
   .filter(e => e.isFile() && !e.name.startsWith('.'))
   .sort((a, b) => a.name.localeCompare(b.name));
 
+// What Resilio and Obsidian name another version of a script, which would run beside it
+const isSyncConflict = name => /\.sync-conflict-\d{8}-\d{6}-|\.!sync$/.test(name);
+const entries = files.filter(e => !isSyncConflict(e.name));
+const conflicts = files.map(e => e.name).filter(isSyncConflict);
+const notRun = conflicts.length > 0 ? `; not run, as they are sync conflicts: ${conflicts.join(', ')}` : '';
+
 if (entries.length === 0) {
-  console.log(JSON.stringify({ ran: 0, failed: 0, scripts: [], message: 'No scripts found' }));
+  console.log(JSON.stringify({ ran: 0, failed: 0, scripts: [], message: `No scripts found${notRun}` }));
   process.exit(0);
 }
 
@@ -184,5 +190,5 @@ console.log(JSON.stringify({
   ran,
   failed,
   scripts: results,
-  message: summary,
+  message: `${summary}${notRun}`,
 }));
