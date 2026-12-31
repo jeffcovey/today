@@ -79,6 +79,8 @@ import { attachConsole, createConsoleLaunch, getConsoleConfig, originMatchesHost
 import { attachMcp, getMcpConfig, getOrCreateMcpToken, MCP_PATH, MCP_TOKEN_ENV } from './web-mcp.js';
 import { getStoredThemeMode, setStoredThemeMode, isThemeMode, THEME_MODES,
   getStoredThemeName, setStoredThemeName, isThemeName, readWebPreferences } from './web-preferences.js';
+import { attachVaultUploads } from './vault-uploads.js';
+import { rawFileHeaders } from './raw-vault-file.js';
 import { listThemes, getThemeStylesheet, BUILT_IN_THEME_ID } from './web/themes.js';
 import { readVaultQuotes, readVaultLinks } from './vault-app-files.js';
 import { createSaveHandler } from './save-route.js';
@@ -359,6 +361,16 @@ async function deleteDiskCache(urlPath) {
   try { await fs.unlink(htmlPath); } catch { /* ignore */ }
   try { await fs.unlink(metaPath); } catch { /* ignore */ }
 }
+
+// Where MCP clients send files for the vault, whatever is in them, so before the
+// body parsers (src/vault-uploads.js).
+attachVaultUploads(app, {
+  isOpen: () => {
+    const { enabled, readOnly } = getMcpConfig();
+    return enabled && !readOnly;
+  },
+  originMatchesHost
+});
 
 // Middleware for parsing JSON and URL-encoded bodies
 app.use(express.json({ limit: '10mb' }));
@@ -3062,7 +3074,7 @@ async function renderToml(filePath, urlPath) {
                 ${parseError ? `
                 <div class="alert alert-warning" role="alert">
                   <i class="fas fa-exclamation-triangle me-2"></i>
-                  <strong>TOML Syntax Issue:</strong> ${parseError}
+                  <strong>TOML Syntax Issue:</strong> ${escapeHtmlEntities(parseError)}
                 </div>
                 ` : ''}
 
@@ -8946,6 +8958,7 @@ app.get('/*path', authMiddleware, async (req, res) => {
         res.send(html);
       } else {
         // Serve raw files
+        res.set(rawFileHeaders(fullPath));
         res.sendFile(fullPath);
       }
     }

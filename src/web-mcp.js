@@ -20,6 +20,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { getConfig } from './config.js';
 import { createMCPServer } from './mcp-server.js';
+import { serverBaseUrl } from './vault-uploads.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -195,7 +196,7 @@ export function createMcpHandler({
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
     };
-    const server = await createServer({ readOnly });
+    const server = await createServer({ readOnly, baseUrlOf: serverBaseUrl });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   }
