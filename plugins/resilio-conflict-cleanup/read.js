@@ -9,13 +9,12 @@
 
 import fs from 'fs';
 import path from 'path';
+import { resilioOriginal } from '../../src/sync-conflicts.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
 
 const directory = path.join(projectRoot, config.directory || process.env.VAULT_PATH || 'vault');
-
-const CONFLICT_PATTERN = /\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}\./;
 
 const skipDirsDefault = 'node_modules,.git,.git.nosync,.sync,.obsidian,.stfolder,.stversions,.backups,_tmp';
 const SKIP_DIRS = new Set(
@@ -41,22 +40,16 @@ function findConflictFiles(dir) {
         if (!SKIP_DIRS.has(entry.name)) {
           walk(path.join(currentDir, entry.name));
         }
-      } else if (entry.isFile() && CONFLICT_PATTERN.test(entry.name)) {
+      } else if (entry.isFile() && resilioOriginal(entry.name)) {
         results.push(path.join(currentDir, entry.name));
       }
     }
   }
 
   walk(resolvedDir);
-  return results;
-}
-
-/**
- * Extract the original filename from a conflict file path
- * Pattern: filename.sync-conflict-YYYYMMDD-HHMMSS-XXXXXXX.ext
- */
-function getOriginalPath(conflictPath) {
-  return conflictPath.replace(/\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}/, '');
+  // Newest first: with the original gone, the first one takes its place, and the
+  // newest is what readers take for the note until then.
+  return results.sort().reverse();
 }
 
 /**
@@ -96,7 +89,7 @@ function sync() {
   const actions = [];
 
   for (const conflictFile of conflictFiles) {
-    const originalFile = getOriginalPath(conflictFile);
+    const originalFile = resilioOriginal(conflictFile);
     const conflictBasename = path.basename(conflictFile);
 
     if (fs.existsSync(originalFile)) {
@@ -125,7 +118,7 @@ function sync() {
     kept: notCopies.length,
     actions,
     // All that a sync shows of this.
-    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} not known to be exact copies, so kept: ${notCopies.join(', ')}` })
+    ...(notCopies.length > 0 && { message: `${cleaned} cleaned up, ${notCopies.length} not known to be exact copies, so kept: ${notCopies.sort().join(', ')}` })
   }));
 }
 

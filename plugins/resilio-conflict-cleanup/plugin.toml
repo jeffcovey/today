@@ -17,9 +17,13 @@ This plugin:
 1. Finds all `*sync-conflict-*` files in the vault
 2. For each conflict file:
    - If original exists and files are identical: deletes the conflict (duplicate)
-   - If original doesn't exist: restores the conflict as the original
+   - If original doesn't exist: restores the conflict, or the newest of several,
+     as the original
    - If original exists and the files differ: keeps both for manual review, and
      names the conflict in the sync's output
+
+Today doesn't read a kept conflict as a note while the original is there: its tasks,
+project, routine or recipe would show beside the original's.
 
 Run `bin/plugins sync resilio-conflict-cleanup` to clean up conflicts.
 """
