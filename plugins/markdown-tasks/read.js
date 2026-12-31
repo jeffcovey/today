@@ -11,7 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { getChangedFilePaths, getBaselineStatus } from '../../src/vault-changes.js';
-import { isResilioConflict } from '../../src/sync-conflicts.js';
+import { isKeptResilioConflict } from '../../src/sync-conflicts.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -29,16 +29,16 @@ const includeCompleted = config.include_completed !== false;
 const rootDir = path.join(projectRoot, directory);
 
 /**
- * Whether an absolute file path is not read: a Resilio conflict file, whose
- * tasks would show beside the original's, or one under exclude_paths. One rule
- * for every sync mode (#621):
+ * Whether an absolute file path is not read: a Resilio conflict file
+ * whose tasks would show beside its original's, or a file under exclude_paths.
+ * One rule for every sync mode (#621):
  * - an entry without a slash (e.g. "archive") matches a directory of that
  *   name at any depth, like grep --exclude-dir;
  * - an entry with a slash (e.g. "archive/exports/bear") matches that path,
  *   relative to the tasks directory, and everything under it.
  */
 function isExcluded(filePath) {
-  if (isResilioConflict(filePath)) return true;
+  if (isKeptResilioConflict(filePath)) return true;
   const rel = path.relative(rootDir, filePath).split(path.sep).join('/');
   const dirSegments = rel.split('/').slice(0, -1);
   return excludePaths.some(exc => exc.includes('/')

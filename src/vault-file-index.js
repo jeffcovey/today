@@ -12,12 +12,12 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { parseFrontmatter } from './frontmatter.js';
-import { isResilioConflict } from './sync-conflicts.js';
+import { isKeptResilioConflict } from './sync-conflicts.js';
 
 export const DEFAULT_MAX_AGE_MS = 60 * 1000;
 const DEFAULT_CONCURRENCY = 32;
 
-// Vault-relative paths of all markdown files but Resilio conflict files, in depth-first readdir order.
+// Vault-relative paths of all markdown files, in depth-first readdir order.
 async function listMarkdownFiles(vaultPath) {
   const files = [];
 
@@ -30,7 +30,7 @@ async function listMarkdownFiles(vaultPath) {
       const relPath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         await walkDir(path.join(dir, entry.name), relPath);
-      } else if (entry.name.endsWith('.md') && !isResilioConflict(entry.name)) {
+      } else if (entry.name.endsWith('.md')) {
         files.push(relPath);
       }
     }
@@ -64,6 +64,17 @@ export function buildFileRecord(relPath, properties) {
     frontmatter: properties || {},
     file: { path: relPath, name, folder }
   };
+}
+
+/**
+ * The indexed files that a query for a folder finds. A kept Resilio conflict
+ * file isn't one, as its note would be there twice; the index still has it, for
+ * its own page.
+ */
+export function filesInFolder(files, folder, vaultPath) {
+  return files.filter(file =>
+    (file.folder === folder || file.path.startsWith(folder + '/')) &&
+    !isKeptResilioConflict(path.join(vaultPath, file.path)));
 }
 
 export class VaultFileIndex {

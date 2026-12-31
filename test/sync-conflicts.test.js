@@ -3,8 +3,8 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { isResilioConflict } from '../src/sync-conflicts.js';
-import { VaultFileIndex } from '../src/vault-file-index.js';
+import { resilioOriginal } from '../src/sync-conflicts.js';
+import { VaultFileIndex, filesInFolder } from '../src/vault-file-index.js';
 import { walkMarkdownFiles } from '../src/plan-utils.js';
 
 // resilio-conflict-cleanup keeps a conflict file that differs from its
@@ -20,13 +20,18 @@ const LOOKALIKES = [
   'note.sync-conflict-20260102-030405.md',
 ];
 
-describe('isResilioConflict', () => {
-  test.each([CONFLICT, `/vault/notes/${CONFLICT}`, 'a.b.sync-conflict-20260102-030405-ABCDEF7.txt'])('%s is one', name => {
-    expect(isResilioConflict(name)).toBe(true);
+describe('resilioOriginal', () => {
+  test.each([
+    [CONFLICT, 'note.md'],
+    [`/vault/notes/${CONFLICT}`, '/vault/notes/note.md'],
+    [`/vault/x.sync-conflict-20260102-030405-ABCDEF7.d/${CONFLICT}`, '/vault/x.sync-conflict-20260102-030405-ABCDEF7.d/note.md'],
+    ['a.b.sync-conflict-20260102-030405-ABCDEF7.txt', 'a.b.txt'],
+  ])('%s is another version of %s', (name, original) => {
+    expect(resilioOriginal(name)).toBe(original);
   });
 
-  test.each(['note.md', ...LOOKALIKES, 'x.sync-conflict-20260102-030405-ABCDEF7.d/note.md'])('%s is not', name => {
-    expect(isResilioConflict(name)).toBe(false);
+  test.each(['note.md', ...LOOKALIKES, 'x.sync-conflict-20260102-030405-ABCDEF7.d/note.md'])('%s is not a conflict file', name => {
+    expect(resilioOriginal(name)).toBe(null);
   });
 });
 
@@ -87,17 +92,21 @@ describe('kept Resilio conflict files are not read as notes', () => {
     test('a read of files named to it', () => {
       expect(filesIn(read(plugin, config, all.map(inNotes).join(',')))).toEqual(wanted);
     });
+
+    test('one with no original is the only copy, so it is read', () => {
+      fs.rmSync(path.join(notes, 'note.md'));
+      const only = [...LOOKALIKES, CONFLICT].sort();
+      expect(filesIn(read(plugin, config))).toEqual(only);
+      expect(filesIn(read(plugin, config, only.map(inNotes).join(',')))).toEqual(only);
+    });
   });
 
-  test('a routines directory that holds only a conflict file gets no sample routine', () => {
-    for (const name of wanted) fs.rmSync(path.join(notes, name));
-    expect(read('markdown-routines', { routines_directory: 'vault/notes' }).entries).toEqual([]);
-    expect(Object.keys(files())).toEqual([CONFLICT]);
-  });
-
-  test('the index behind Dataview queries', async () => {
-    const index = await new VaultFileIndex(path.join(root, 'vault')).get();
-    expect(index.map(file => path.basename(file.path)).sort()).toEqual(wanted);
+  test('Dataview queries, though the index still has the file for its own page', async () => {
+    const vault = path.join(root, 'vault');
+    const index = await new VaultFileIndex(vault).get();
+    const names = list => list.map(file => path.basename(file.path)).sort();
+    expect(names(filesInFolder(index, 'notes', vault))).toEqual(wanted);
+    expect(names(index)).toEqual([...all].sort());
   });
 
   test('walkMarkdownFiles', () => {

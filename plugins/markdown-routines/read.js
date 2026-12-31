@@ -23,7 +23,7 @@ import { parseRecurrence, getCurrentPeriodStart, getNextPeriodStart, formatDate 
 import { TZDate } from '@date-fns/tz';
 import { writeFileAtomic, writeFileAtomicCAS } from '../../src/fs-atomic.js';
 import { normalizeRoutineTime } from '../../src/routine-collapse.js';
-import { isResilioConflict } from '../../src/sync-conflicts.js';
+import { isKeptResilioConflict } from '../../src/sync-conflicts.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -545,9 +545,8 @@ if (!readOnly && !isIncremental && files.length === 0) {
   createdSample = path.join(routinesDirectory, 'morning.md');
 }
 
-// A kept conflict file is another version of a routine, not one more. Left out
-// here, not above, so a directory that holds only one gets no sample.
-files = files.filter(f => !isResilioConflict(f));
+// A kept conflict file is another version of a routine, not one more.
+files = files.filter(f => !isKeptResilioConflict(f));
 
 const today = getToday();
 

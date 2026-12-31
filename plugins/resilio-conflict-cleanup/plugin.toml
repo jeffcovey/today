@@ -21,8 +21,8 @@ This plugin:
    - If original exists and the files differ: keeps both for manual review, and
      names the conflict in the sync's output
 
-Today doesn't read a kept conflict as a note of its own: its tasks, project, routine
-or recipe would show beside the original's.
+Today doesn't read a kept conflict as a note while the original is there: its tasks,
+project, routine or recipe would show beside the original's.
 
 Run `bin/plugins sync resilio-conflict-cleanup` to clean up conflicts.
 """

@@ -9,7 +9,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { RESILIO_CONFLICT_MARK, isResilioConflict } from '../../src/sync-conflicts.js';
+import { resilioOriginal } from '../../src/sync-conflicts.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
@@ -40,7 +40,7 @@ function findConflictFiles(dir) {
         if (!SKIP_DIRS.has(entry.name)) {
           walk(path.join(currentDir, entry.name));
         }
-      } else if (entry.isFile() && isResilioConflict(entry.name)) {
+      } else if (entry.isFile() && resilioOriginal(entry.name)) {
         results.push(path.join(currentDir, entry.name));
       }
     }
@@ -48,14 +48,6 @@ function findConflictFiles(dir) {
 
   walk(resolvedDir);
   return results;
-}
-
-/**
- * Extract the original filename from a conflict file path
- * Pattern: filename.sync-conflict-YYYYMMDD-HHMMSS-XXXXXXX.ext
- */
-function getOriginalPath(conflictPath) {
-  return conflictPath.replace(RESILIO_CONFLICT_MARK, '');
 }
 
 /**
@@ -95,7 +87,7 @@ function sync() {
   const actions = [];
 
   for (const conflictFile of conflictFiles) {
-    const originalFile = getOriginalPath(conflictFile);
+    const originalFile = resilioOriginal(conflictFile);
     const conflictBasename = path.basename(conflictFile);
 
     if (fs.existsSync(originalFile)) {

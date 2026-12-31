@@ -12,7 +12,7 @@ import { getEncryptedEnvVarName } from './encrypted-settings.js';
 import { reconcileFinanceSources } from './finance-reconcile.js';
 import { runAutoTagger, createFileBasedUpdater } from './auto-tagger.js';
 import { execGroup, installProcessGroupShutdownHandlers } from './process-group.js';
-import { isResilioConflict } from './sync-conflicts.js';
+import { isKeptResilioConflict } from './sync-conflicts.js';
 
 // Plugin commands can spawn long-running subprocess trees (including AI calls),
 // so keep them bounded below the scheduler's 10-minute timeout so stuck runs
@@ -1266,10 +1266,10 @@ function fileFromRowId(id, sourceId) {
 
 /**
  * Remove rows of a file-based source whose file was not part of this read and
- * should no longer contribute rows: the file is gone from disk, it is a Resilio
- * conflict file (readers skip those, and an incremental read doesn't name one
- * that hasn't changed), or the plugin reported a complete scan (so any file it
- * did not process has no rows).
+ * should no longer contribute rows: the file is gone from disk, it is a kept
+ * Resilio conflict file (readers skip those, and an incremental read doesn't
+ * name one that hasn't changed), or the plugin reported a complete scan (so any
+ * file it did not process has no rows).
  * Files in filesProcessed are left alone — insertEntries replaces their rows.
  * @param {object} options
  * @param {boolean} [options.complete] - plugin's files_processed lists every
@@ -1284,9 +1284,10 @@ function reconcileFileRows(db, tableName, sourceId, filesProcessed, { complete =
     const file = fileFromRowId(id, sourceId);
     if (file && !processed.has(file)) candidates.add(file);
   }
-  const stale = [...candidates].filter(
-    file => complete || isResilioConflict(file) || !fs.existsSync(path.resolve(PROJECT_ROOT, file))
-  );
+  const stale = [...candidates].filter(file => {
+    const filePath = path.resolve(PROJECT_ROOT, file);
+    return complete || !fs.existsSync(filePath) || isKeptResilioConflict(filePath);
+  });
   if (stale.length === 0) return 0;
   // Every file gone and nothing read looks like an unreachable source (vault
   // not mounted, directory renamed), not a source the user emptied: keep the

@@ -253,14 +253,15 @@ fs.readFileSync = function(file, ...args) {
     ])('an incremental read %s drops rows stored from a Resilio conflict file', async (_, changed) => {
       const conflict = 'projects/keep.sync-conflict-20260102-030405-ABCDEF7.md';
       const lookalike = 'projects/keep.sync-conflict-draft.md';
+      const onlyCopy = 'projects/gone.sync-conflict-20260102-030405-ABCDEF7.md';
       const read = files => stub({
         entries: files.map(file => ({ id: `${rel(file)}:1`, title: 'Stay', status: 'open', metadata: JSON.stringify({ file_path: rel(file) }) })),
         files_processed: files.map(rel),
         incremental: true
       });
-      for (const file of [conflict, lookalike]) write(file, '- [ ] Stay\n');
+      for (const file of [conflict, lookalike, onlyCopy]) write(file, '- [ ] Stay\n');
       const insert = db.prepare('INSERT INTO tasks (id, source, title, status, metadata) VALUES (?, ?, ?, ?, ?)');
-      for (const file of [conflict, lookalike]) {
+      for (const file of [conflict, lookalike, onlyCopy]) {
         insert.run(`${SOURCE}:${rel(file)}:1`, SOURCE, 'Stay', 'open', JSON.stringify({ file_path: rel(file) }));
       }
       const before = filesInDb();

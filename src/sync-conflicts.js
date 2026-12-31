@@ -7,12 +7,23 @@
  * leave it out, or the note's contents count twice.
  */
 
+import fs from 'fs';
 import path from 'path';
 
-/** What Resilio puts into the name, up to the dot before the extension. */
-export const RESILIO_CONFLICT_MARK = /\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}(?=\.)/;
+const CONFLICT_MARK = /\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}(?=\.)/;
 
-/** Whether a file, given by name or path, is a Resilio conflict file. */
-export function isResilioConflict(file) {
-  return RESILIO_CONFLICT_MARK.test(path.basename(file));
+/** The file that a Resilio conflict file is another version of, or null if it isn't one. */
+export function resilioOriginal(file) {
+  const { dir, base } = path.parse(file);
+  return CONFLICT_MARK.test(base) ? path.join(dir, base.replace(CONFLICT_MARK, '')) : null;
+}
+
+/**
+ * Whether the file at a path is a Resilio conflict file with its original
+ * beside it. One with no original is the only copy of its note, so it is read
+ * like any other.
+ */
+export function isKeptResilioConflict(filePath) {
+  const original = resilioOriginal(filePath);
+  return original !== null && fs.existsSync(original);
 }
