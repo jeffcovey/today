@@ -11,6 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { getChangedFilePaths, getBaselineStatus } from '../../src/vault-changes.js';
+import { isResilioConflict } from '../../src/sync-conflicts.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -28,14 +29,16 @@ const includeCompleted = config.include_completed !== false;
 const rootDir = path.join(projectRoot, directory);
 
 /**
- * Whether an absolute file path falls under exclude_paths. One rule for every
- * sync mode (#621):
+ * Whether an absolute file path is not read: a Resilio conflict file, whose
+ * tasks would show beside the original's, or one under exclude_paths. One rule
+ * for every sync mode (#621):
  * - an entry without a slash (e.g. "archive") matches a directory of that
  *   name at any depth, like grep --exclude-dir;
  * - an entry with a slash (e.g. "archive/exports/bear") matches that path,
  *   relative to the tasks directory, and everything under it.
  */
 function isExcluded(filePath) {
+  if (isResilioConflict(filePath)) return true;
   const rel = path.relative(rootDir, filePath).split(path.sep).join('/');
   const dirSegments = rel.split('/').slice(0, -1);
   return excludePaths.some(exc => exc.includes('/')
@@ -69,9 +72,9 @@ let isIncremental = false;
 // True when filesWithTasks is every file in the source that has tasks, so the
 // loader may drop rows of any file not in files_processed (#621).
 let filesComplete = false;
-// Files that were asked about (filtered or changed) but are excluded. They are
+// Files that were asked about (filtered or changed) but are not read. They are
 // reported as processed with no entries, so the loader drops any rows they
-// still have from before they were excluded.
+// still have from before.
 let excludedFiles = [];
 
 // If file filter is specified, only process those files

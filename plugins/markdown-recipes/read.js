@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parseRecipe } from './parse-recipe.js';
+import { isResilioConflict } from '../../src/sync-conflicts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = process.env.PROJECT_ROOT || path.resolve(__dirname, '../..');
@@ -20,12 +21,12 @@ function findRecipeFiles(dir) {
     if (entry.name.startsWith('.')) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) files.push(...findRecipeFiles(full));
-    else if (entry.isFile() && entry.name.endsWith('.md')) files.push(full);
+    else if (entry.isFile() && entry.name.endsWith('.md') && !isResilioConflict(entry.name)) files.push(full);
   }
   return files;
 }
 
-const inLibrary = f => f.endsWith('.md') && f.startsWith(rootDir + path.sep);
+const inLibrary = f => f.endsWith('.md') && !isResilioConflict(f) && f.startsWith(rootDir + path.sep);
 const requested = fileFilter
   ? fileFilter.split(',').map(f => path.resolve(projectRoot, f.trim())).filter(inLibrary)
   : null;

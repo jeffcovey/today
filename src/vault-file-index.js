@@ -12,11 +12,12 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { parseFrontmatter } from './frontmatter.js';
+import { isResilioConflict } from './sync-conflicts.js';
 
 export const DEFAULT_MAX_AGE_MS = 60 * 1000;
 const DEFAULT_CONCURRENCY = 32;
 
-// Vault-relative paths of all markdown files, in depth-first readdir order.
+// Vault-relative paths of all markdown files but Resilio conflict files, in depth-first readdir order.
 async function listMarkdownFiles(vaultPath) {
   const files = [];
 
@@ -29,7 +30,7 @@ async function listMarkdownFiles(vaultPath) {
       const relPath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         await walkDir(path.join(dir, entry.name), relPath);
-      } else if (entry.name.endsWith('.md')) {
+      } else if (entry.name.endsWith('.md') && !isResilioConflict(entry.name)) {
         files.push(relPath);
       }
     }

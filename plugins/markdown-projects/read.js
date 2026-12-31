@@ -6,6 +6,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { isResilioConflict } from '../../src/sync-conflicts.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -94,7 +95,7 @@ function findProjectFiles(dir, relativeTo = dir) {
         }
         // Recurse into subdirectories
         files.push(...findProjectFiles(fullPath, relativeTo));
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      } else if (entry.isFile() && entry.name.endsWith('.md') && !isResilioConflict(entry.name)) {
         files.push(fullPath);
       }
     }
@@ -190,7 +191,7 @@ let isIncremental = false;
 
 if (filterFiles) {
   // Only process filtered files that exist and are within projects directory
-  projectFiles = filterFiles.filter(f => fs.existsSync(f) && f.endsWith('.md') &&
+  projectFiles = filterFiles.filter(f => fs.existsSync(f) && f.endsWith('.md') && !isResilioConflict(f) &&
     (f === rootDir || f.startsWith(rootDir + path.sep)));
   isIncremental = true;
 } else {

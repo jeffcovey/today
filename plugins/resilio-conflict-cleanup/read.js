@@ -9,13 +9,12 @@
 
 import fs from 'fs';
 import path from 'path';
+import { RESILIO_CONFLICT_MARK, isResilioConflict } from '../../src/sync-conflicts.js';
 
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
 const projectRoot = process.env.PROJECT_ROOT || process.cwd();
 
 const directory = path.join(projectRoot, config.directory || process.env.VAULT_PATH || 'vault');
-
-const CONFLICT_PATTERN = /\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}\./;
 
 const skipDirsDefault = 'node_modules,.git,.git.nosync,.sync,.obsidian,.stfolder,.stversions,.backups,_tmp';
 const SKIP_DIRS = new Set(
@@ -41,7 +40,7 @@ function findConflictFiles(dir) {
         if (!SKIP_DIRS.has(entry.name)) {
           walk(path.join(currentDir, entry.name));
         }
-      } else if (entry.isFile() && CONFLICT_PATTERN.test(entry.name)) {
+      } else if (entry.isFile() && isResilioConflict(entry.name)) {
         results.push(path.join(currentDir, entry.name));
       }
     }
@@ -56,7 +55,7 @@ function findConflictFiles(dir) {
  * Pattern: filename.sync-conflict-YYYYMMDD-HHMMSS-XXXXXXX.ext
  */
 function getOriginalPath(conflictPath) {
-  return conflictPath.replace(/\.sync-conflict-\d{8}-\d{6}-[A-Z0-9]{7}/, '');
+  return conflictPath.replace(RESILIO_CONFLICT_MARK, '');
 }
 
 /**
