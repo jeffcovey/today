@@ -334,12 +334,18 @@ globalThis.fetch = async (address, init = {}) => {
     save();
     return new Response(null, { status: refused ? 412 : 204 });
   }
+  const etag = card => (card.etag ? '<d:getetag>' + card.etag + '</d:getetag>' : '');
   if (init.method === 'REPORT') {
     return multistatus(...Object.entries(state.cards).map(([href, card]) => response(href,
-      (card.etag ? '<d:getetag>' + card.etag + '</d:getetag>' : '') + (body.includes('multiget') ? '<card:address-data>' + xml(card.data) + '</card:address-data>' : ''))));
+      etag(card) + (body.includes('multiget') ? '<card:address-data>' + xml(card.data) + '</card:address-data>' : ''))));
   }
   if (body.includes('current-user-principal')) return multistatus(response(pathname, '<d:current-user-principal><d:href>/me/</d:href></d:current-user-principal>'));
   if (body.includes('addressbook-home-set')) return multistatus(response(pathname, '<card:addressbook-home-set><d:href>/home/</d:href></card:addressbook-home-set>'));
+  // tsdav lists the cards this way from 2.5.3 on, before it asks for their contents.
+  if (pathname === '/card/' && headers.get('depth') === '1') {
+    return multistatus(response('/card/', '<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>'),
+      ...Object.entries(state.cards).map(([href, card]) => response(href, etag(card) + '<d:resourcetype/>')));
+  }
   if (pathname === '/home/') return multistatus(response('/card/', '<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>Card</d:displayname>'));
   return multistatus(response(pathname, '<d:resourcetype/>'));
 };

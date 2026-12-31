@@ -26,6 +26,7 @@
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
 import { generateText, streamText, stepCountIs } from 'ai';
+import { failedToolResults, lastStepWasCutOff, summarizeToolResults } from './ai-tool-outcomes.js';
 import { spawnSync, spawn } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync, writeFileSync, unlinkSync } from 'fs';
@@ -508,7 +509,7 @@ export async function createCompletion(options) {
   if (options.tools) {
     const maxSteps = options.maxSteps || 5;
     genOptions.tools = options.tools;
-    genOptions.stopWhen = stepCountIs(maxSteps);
+    genOptions.stopWhen = [stepCountIs(maxSteps), lastStepWasCutOff];
     console.log('[AI Provider] createCompletion with tools:', Object.keys(options.tools), 'maxSteps:', maxSteps);
   }
 
@@ -550,50 +551,21 @@ export async function createCompletion(options) {
           toolResults.push(tr);
         }
       }
+      toolResults.push(...failedToolResults(step));
     }
 
     // Build tool results summary
     if (toolResults.length > 0) {
-      const summaryParts = [];
-      for (const tr of toolResults) {
-        const toolName = tr.toolName || 'unknown';
-        const output = tr.output;
-
-        if (toolName === 'run_command') {
-          if (output?.success) {
-            const cleanOutput = (output.output || '').trim();
-            if (cleanOutput) {
-              summaryParts.push(`✓ ${cleanOutput}`);
-            }
-          } else {
-            const errorMsg = output?.stderr || output?.error || 'Command failed';
-            // Include what was attempted for context
-            const attempted = tr.input?.args ? `\`${tr.input.command} ${tr.input.args}\`` : tr.input?.command;
-            summaryParts.push(`✗ Failed: ${attempted}\n   ${errorMsg.trim()}`);
-          }
-        } else if (toolName === 'query_database') {
-          if (output?.success) {
-            summaryParts.push(`✓ Query returned ${output.rowCount} results`);
-          } else {
-            summaryParts.push(`✗ Query error: ${output?.error || 'Unknown error'}`);
-          }
-        } else if (toolName === 'edit_file') {
-          if (output?.success) {
-            summaryParts.push(`✓ ${output.message || 'File updated'}`);
-          } else {
-            summaryParts.push(`✗ Edit failed: ${output?.error || 'Unknown error'}`);
-          }
-        }
-      }
+      const toolSummary = summarizeToolResults(
+        toolResults.map(({ toolName, output, input }) => ({ toolName, result: output, input })));
 
       // Combine model text with tool results
-      if (summaryParts.length > 0) {
-        // Use double newlines for markdown paragraph breaks
-        const toolSummary = summaryParts.join('\n\n');
-        // If model text is just fluff like "I'll add...", replace it
+      if (toolSummary) {
+        // Text that is just fluff like "I'll add..." needs no heading. It stays,
+        // because a short reply can also hold a question for the user.
         const fluffPatterns = /^(I('ll| will)|Let me|Sure|OK|Okay)/i;
         if (!responseText || responseText.length < 100 || fluffPatterns.test(responseText.trim())) {
-          responseText = toolSummary;
+          responseText = [responseText.trim(), toolSummary].filter(Boolean).join('\n\n');
         } else {
           // Model had substantive text, append tool results
           responseText = responseText.trim() + '\n\n**Results:**\n\n' + toolSummary;
@@ -684,7 +656,7 @@ export async function streamCompletion(options) {
   if (options.tools) {
     const maxSteps = options.maxSteps || 5;
     streamOptions.tools = options.tools;
-    streamOptions.stopWhen = stepCountIs(maxSteps);
+    streamOptions.stopWhen = [stepCountIs(maxSteps), lastStepWasCutOff];
     console.log('[AI Provider] Tools enabled, maxSteps:', maxSteps, 'tool count:', Object.keys(options.tools).length);
   }
 

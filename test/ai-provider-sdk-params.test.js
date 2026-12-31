@@ -51,7 +51,7 @@ describe('AI Provider passes SDK-supported option names', () => {
 
       const opts = generateText.mock.calls[0][0];
       expect(stepCountIs).toHaveBeenCalledWith(3);
-      expect(opts.stopWhen).toEqual({ stepCount: 3 });
+      expect(opts.stopWhen).toContainEqual({ stepCount: 3 });
       expect(opts).not.toHaveProperty('maxSteps');
     });
 
@@ -109,7 +109,7 @@ describe('AI Provider passes SDK-supported option names', () => {
 
       const opts = streamText.mock.calls[0][0];
       expect(stepCountIs).toHaveBeenCalledWith(2);
-      expect(opts.stopWhen).toEqual({ stepCount: 2 });
+      expect(opts.stopWhen).toContainEqual({ stepCount: 2 });
       expect(opts).not.toHaveProperty('maxSteps');
     });
   });
