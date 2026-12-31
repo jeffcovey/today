@@ -74,6 +74,7 @@ import {
   buildFileContext,
   buildMessages,
 } from './ai-chat/index.js';
+import { withFailedToolResults, summarizeToolResults } from './ai-tool-outcomes.js';
 import { getNavbar, getThemeBootstrapScript, getDisplayMenuHtml, getToolLinksHtml, getSearchToggleHtml, getSearchFormHtml, getSearchRowHtml, THEME_COOKIE_NAME } from './web/navbar.js';
 import { attachConsole, createConsoleLaunch, getConsoleConfig, originMatchesHost, CONSOLE_PATH, CONSOLE_SOCKET_PATH } from './web-console.js';
 import { attachMcp, getMcpConfig, getOrCreateMcpToken, MCP_PATH, MCP_TOKEN_ENV } from './web-mcp.js';
@@ -7431,9 +7432,10 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
       const toolResults = [];  // Store tool results for summary building
       let partCount = 0;
       const partTypes = new Set();
+      let cutOff = false; // whether the last step ended at the output limit
 
       // Use fullStream to handle both text and tool calls
-      for await (const part of streamResult.fullStream) {
+      for await (const part of withFailedToolResults(streamResult.fullStream)) {
         partCount++;
         partTypes.add(part.type);
         if (partCount <= 10 || part.type === 'tool-call' || part.type === 'tool-result' || part.type === 'error') {
@@ -7445,6 +7447,7 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
           console.log('[AI Stream] New step starting');
         } else if (part.type === 'finish-step') {
           console.log('[AI Stream] Step finished');
+          cutOff = part.finishReason === 'length';
         } else if (part.type === 'text-delta') {
           const text = part.text ?? part.textDelta ?? '';
           if (text) {
@@ -7498,66 +7501,22 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
         return;
       }
 
-      // Build tool result summary if the model didn't provide a proper follow-up
+      // Say what the tools did if the model didn't provide a proper follow-up.
       // This matches the behavior in ai-provider.js createCompletion()
-      if (toolResults.length > 0) {
+      const addToolSummary = (text, results, cutOff) => {
         const fluffPatterns = /^(I('ll| will)|Let me|Sure|OK|Okay)/i;
-        const responseIsFluff = !fullResponse || fullResponse.length < 100 || fluffPatterns.test(fullResponse.trim());
-
-        if (responseIsFluff) {
-          const summaryParts = [];
-          for (const tr of toolResults) {
-            const { toolName, result } = tr;
-
-            if (toolName === 'run_command') {
-              if (result?.success) {
-                const cleanOutput = (result.output || '').trim();
-                if (cleanOutput) {
-                  summaryParts.push(`✓ ${cleanOutput}`);
-                }
-              } else {
-                const errorMsg = result?.stderr || result?.error || 'Command failed';
-                summaryParts.push(`✗ Failed: ${errorMsg.trim()}`);
-              }
-            } else if (toolName === 'query_database') {
-              if (result?.success) {
-                summaryParts.push(`✓ Query returned ${result.rowCount} results`);
-              } else {
-                summaryParts.push(`✗ Query error: ${result?.error || 'Unknown error'}`);
-              }
-            } else if (toolName === 'edit_file') {
-              if (result?.success) {
-                summaryParts.push(`✓ ${result.message || 'File updated'}`);
-              } else {
-                summaryParts.push(`✗ Edit failed: ${result?.error || 'Unknown error'}`);
-              }
-            } else if (toolName === 'create_file') {
-              if (result?.success) {
-                summaryParts.push(`✓ ${result.message || 'File created'}`);
-              } else {
-                summaryParts.push(`✗ Create failed: ${result?.error || 'Unknown error'}`);
-              }
-            } else if (toolName === 'delete_file') {
-              if (result?.success) {
-                summaryParts.push(`✓ ${result.message || 'Deleted'}`);
-              } else {
-                summaryParts.push(`✗ Delete failed: ${result?.error || 'Unknown error'}`);
-              }
-            }
-          }
-
-          if (summaryParts.length > 0) {
-            const toolSummary = '\n\n' + summaryParts.join('\n\n');
-            // Send the summary as additional text
-            res.write(`data: ${JSON.stringify({
-              type: 'text',
-              content: toolSummary
-            })}\n\n`);
-            fullResponse += toolSummary;
-            console.log('[AI Stream] Added tool summary to response:', toolSummary.slice(0, 100));
-          }
-        }
-      }
+        const responseIsFluff = !text || text.length < 100 || fluffPatterns.test(text.trim());
+        // A reply that was cut off couldn't say that its last calls failed.
+        const untold = cutOff && results.some(({ result }) => result?.success === false);
+        const summary = responseIsFluff || untold ? summarizeToolResults(results) : '';
+        if (!summary) return;
+        const content = '\n\n' + summary;
+        // Send the summary as additional text
+        res.write(`data: ${JSON.stringify({ type: 'text', content })}\n\n`);
+        fullResponse += content;
+        console.log('[AI Stream] Added tool summary to response:', content.slice(0, 100));
+      };
+      addToolSummary(fullResponse, toolResults, cutOff);
 
       // Detect fluff: AI promised to act but made no tool calls
       // Retry once with a nudge to actually use tools
@@ -7587,11 +7546,17 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
               tools,
             });
 
-            for await (const part of retryStream.fullStream) {
+            let retryText = '';
+            const retryResults = [];
+            let retryCutOff = false;
+            for await (const part of withFailedToolResults(retryStream.fullStream)) {
               if (isAborted) break;
-              if (part.type === 'text-delta') {
+              if (part.type === 'finish-step') {
+                retryCutOff = part.finishReason === 'length';
+              } else if (part.type === 'text-delta') {
                 const text = part.text ?? part.textDelta ?? '';
                 if (text) {
+                  retryText += text;
                   fullResponse += text;
                   res.write(`data: ${JSON.stringify({ type: 'text', content: text })}\n\n`);
                 }
@@ -7601,9 +7566,10 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
               } else if (part.type === 'tool-result') {
                 const result = part.output ?? part.result;
                 res.write(`data: ${JSON.stringify({ type: 'tool-result', toolName: part.toolName, result })}\n\n`);
-                toolResults.push({ toolName: part.toolName, result });
+                retryResults.push({ toolName: part.toolName, result });
               }
             }
+            if (!isAborted) addToolSummary(retryText, retryResults, retryCutOff);
             console.log('[AI Stream] Retry completed, tool calls:', toolCalls.length);
           } catch (retryError) {
             console.error('[AI Stream] Retry failed:', retryError.message);

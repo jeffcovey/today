@@ -26,6 +26,7 @@
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
 import { generateText, streamText, stepCountIs } from 'ai';
+import { failedToolResults, lastStepWasCutOff } from './ai-tool-outcomes.js';
 import { spawnSync, spawn } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync, writeFileSync, unlinkSync } from 'fs';
@@ -508,7 +509,7 @@ export async function createCompletion(options) {
   if (options.tools) {
     const maxSteps = options.maxSteps || 5;
     genOptions.tools = options.tools;
-    genOptions.stopWhen = stepCountIs(maxSteps);
+    genOptions.stopWhen = [stepCountIs(maxSteps), lastStepWasCutOff];
     console.log('[AI Provider] createCompletion with tools:', Object.keys(options.tools), 'maxSteps:', maxSteps);
   }
 
@@ -550,6 +551,7 @@ export async function createCompletion(options) {
           toolResults.push(tr);
         }
       }
+      toolResults.push(...failedToolResults(step));
     }
 
     // Build tool results summary
@@ -583,6 +585,8 @@ export async function createCompletion(options) {
           } else {
             summaryParts.push(`✗ Edit failed: ${output?.error || 'Unknown error'}`);
           }
+        } else if (!output?.success) {
+          summaryParts.push(`✗ ${toolName} failed: ${output?.error || 'Unknown error'}`);
         }
       }
 
@@ -684,7 +688,7 @@ export async function streamCompletion(options) {
   if (options.tools) {
     const maxSteps = options.maxSteps || 5;
     streamOptions.tools = options.tools;
-    streamOptions.stopWhen = stepCountIs(maxSteps);
+    streamOptions.stopWhen = [stepCountIs(maxSteps), lastStepWasCutOff];
     console.log('[AI Provider] Tools enabled, maxSteps:', maxSteps, 'tool count:', Object.keys(options.tools).length);
   }
 
