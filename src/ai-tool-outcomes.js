@@ -89,6 +89,9 @@ export function summarizeToolResults(toolResults) {
       lines.push(result?.success
         ? `✓ ${result.message || done}`
         : `✗ ${what} failed: ${result?.error || 'Unknown error'}`);
+    } else if (!result?.success) {
+      // Such as a tool that the model made up
+      lines.push(`✗ ${toolName} failed: ${result?.error || 'Unknown error'}`);
     }
   }
   return lines.join('\n\n');

@@ -561,10 +561,11 @@ export async function createCompletion(options) {
 
       // Combine model text with tool results
       if (toolSummary) {
-        // If model text is just fluff like "I'll add...", replace it
+        // Text that is just fluff like "I'll add..." needs no heading. It stays,
+        // because a short reply can also hold a question for the user.
         const fluffPatterns = /^(I('ll| will)|Let me|Sure|OK|Okay)/i;
         if (!responseText || responseText.length < 100 || fluffPatterns.test(responseText.trim())) {
-          responseText = toolSummary;
+          responseText = [responseText.trim(), toolSummary].filter(Boolean).join('\n\n');
         } else {
           // Model had substantive text, append tool results
           responseText = responseText.trim() + '\n\n**Results:**\n\n' + toolSummary;

@@ -105,7 +105,7 @@ describe('a tool call that is cut off at the output limit', () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
-  test('without streaming: a file made at the second try is reported, not only the failure', async () => {
+  test('without streaming: a file made at the second try is reported, and the reply stays', async () => {
     const reply = (stopReason, ...content) => new Response(JSON.stringify({
       id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content, stop_reason: stopReason, stop_sequence: null, usage,
     }), { headers: { 'content-type': 'application/json' } });
@@ -113,9 +113,9 @@ describe('a tool call that is cut off at the output limit', () => {
     const replies = [
       reply('tool_use', create('toolu_1', { path: 'a.md' })),
       reply('tool_use', create('toolu_2', { path: 'a.md', content: 'Hi' })),
-      reply('end_turn', { type: 'text', text: 'Created a.md.' }),
+      reply('end_turn', { type: 'text', text: 'Done. Which date?' }),
     ];
     answer = () => replies.shift();
-    expect(await createCompletion({ messages, tools })).toMatch(/✗ Create failed: Invalid input[^]*✓ File created/);
+    expect(await createCompletion({ messages, tools })).toMatch(/^Done\. Which date\?\n\n✗ Create failed: Invalid input[^]*✓ File created$/);
   });
 });

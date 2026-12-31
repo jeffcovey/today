@@ -7503,7 +7503,8 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
       }
 
       // Say what the tools did if the model didn't provide a proper follow-up.
-      // createCompletion() in ai-provider.js does the same for a reply that isn't streamed.
+      // createCompletion() in ai-provider.js words the results the same way, but adds
+      // them all to every reply.
       const addToolSummary = (text, results, lastStepResults) => {
         const fluffPatterns = /^(I('ll| will)|Let me|Sure|OK|Okay)/i;
         const responseIsFluff = !text || text.length < 100 || fluffPatterns.test(text.trim());

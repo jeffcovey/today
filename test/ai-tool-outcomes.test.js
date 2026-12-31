@@ -72,9 +72,11 @@ test('summarizeToolResults has a line for each tool, done or failed', () => {
     { toolName: 'create_file', result: { success: false, error: 'cut off' } },
     { toolName: 'edit_file', result: { success: true } },
     { toolName: 'delete_file', result: undefined },
+    { toolName: 'read_file', result: { success: false, error: 'no such tool' } },
   ]).split('\n\n')).toEqual([
     '✓ done', '✗ Failed: no such command', '✓ Query returned 3 results', '✗ Query error: no such table',
     '✓ File created successfully: a.md', '✗ Create failed: cut off', '✓ File updated', '✗ Delete failed: Unknown error',
+    '✗ read_file failed: no such tool',
   ]);
   expect(summarizeToolResults([])).toBe('');
 });
