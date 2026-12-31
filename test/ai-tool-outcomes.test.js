@@ -34,9 +34,11 @@ describe('withFailedToolResults', () => {
   });
 
   test('doesn\'t repeat the whole input in the reason', async () => {
-    const [[, , reason]] = await outcomes([call('a'), error('a', `JSON parsing failed: Text: ${'word '.repeat(2000)}`), step('tool-calls')]);
-    expect(reason).toMatch(/^JSON parsing failed/);
-    expect(reason.length).toBeLessThan(400);
+    const reasonFor = async message => (await outcomes([call('a'), error('a', message), step('tool-calls')]))[0][2];
+    const reason = await reasonFor(`Invalid input for tool create_file: Type validation failed: Value: {"content":"${'word '.repeat(2000)}"}.\nError message: path is missing`);
+    expect(reason).toMatch(/^Invalid input for tool create_file: .*Error message: path is missing$/);
+    expect(reason.length).toBeLessThan(200);
+    expect((await reasonFor('word '.repeat(2000))).length).toBeLessThan(400);
   });
 
   test('puts the failed result before its own step ends, and passes everything else on', async () => {
@@ -75,4 +77,12 @@ test('summarizeToolResults has a line for each tool, done or failed', () => {
     '✓ File created successfully: a.md', '✗ Create failed: cut off', '✓ File updated', '✗ Delete failed: Unknown error',
   ]);
   expect(summarizeToolResults([])).toBe('');
+});
+
+test('summarizeToolResults names the command that failed, where there is one', () => {
+  const failure = { toolName: 'run_command', result: { success: false, error: 'no' } };
+  expect(summarizeToolResults([
+    { ...failure, input: { command: 'tasks', args: 'list' } }, { ...failure, input: { command: 'tasks' } },
+    { ...failure, input: {} }, { ...failure, input: '{"com' }, failure,
+  ]).split('\n\n')).toEqual(['✗ Failed: `tasks list`\n   no', '✗ Failed: tasks\n   no', '✗ Failed: no', '✗ Failed: no', '✗ Failed: no']);
 });

@@ -101,7 +101,21 @@ describe('a tool call that is cut off at the output limit', () => {
       content: [{ type: 'text', text: LEAD_IN }, { type: 'tool_use', id: 'toolu_1', name: 'create_file', input: { path: 'long.md' } }],
       stop_reason: 'max_tokens', stop_sequence: null, usage,
     }), { headers: { 'content-type': 'application/json' } });
-    expect(await createCompletion({ messages, tools })).toMatch(/create_file failed: .*output limit/);
+    expect(await createCompletion({ messages, tools })).toMatch(/Create failed: .*output limit/);
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('without streaming: a file made at the second try is reported, not only the failure', async () => {
+    const reply = (stopReason, ...content) => new Response(JSON.stringify({
+      id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content, stop_reason: stopReason, stop_sequence: null, usage,
+    }), { headers: { 'content-type': 'application/json' } });
+    const create = (id, input) => ({ type: 'tool_use', id, name: 'create_file', input });
+    const replies = [
+      reply('tool_use', create('toolu_1', { path: 'a.md' })),
+      reply('tool_use', create('toolu_2', { path: 'a.md', content: 'Hi' })),
+      reply('end_turn', { type: 'text', text: 'Created a.md.' }),
+    ];
+    answer = () => replies.shift();
+    expect(await createCompletion({ messages, tools })).toMatch(/✗ Create failed: Invalid input[^]*✓ File created/);
   });
 });

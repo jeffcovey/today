@@ -7432,7 +7432,7 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
       const toolResults = [];  // Store tool results for summary building
       let partCount = 0;
       const partTypes = new Set();
-      let cutOff = false; // whether the last step ended at the output limit
+      let stepResults = [];  // Those of the current step
 
       // Use fullStream to handle both text and tool calls
       for await (const part of withFailedToolResults(streamResult.fullStream)) {
@@ -7445,9 +7445,9 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
 
         if (part.type === 'start-step') {
           console.log('[AI Stream] New step starting');
+          stepResults = [];
         } else if (part.type === 'finish-step') {
           console.log('[AI Stream] Step finished');
-          cutOff = part.finishReason === 'length';
         } else if (part.type === 'text-delta') {
           const text = part.text ?? part.textDelta ?? '';
           if (text) {
@@ -7480,6 +7480,7 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
           })}\n\n`);
           // Store for summary building
           toolResults.push({ toolName: part.toolName, result });
+          stepResults.push({ toolName: part.toolName, result });
         } else if (part.type === 'error') {
           // AI provider returned an error
           const errorMessage = part.error?.message || part.error?.toString() || 'Unknown AI error';
@@ -7502,13 +7503,14 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
       }
 
       // Say what the tools did if the model didn't provide a proper follow-up.
-      // This matches the behavior in ai-provider.js createCompletion()
-      const addToolSummary = (text, results, cutOff) => {
+      // createCompletion() in ai-provider.js does the same for a reply that isn't streamed.
+      const addToolSummary = (text, results, lastStepResults) => {
         const fluffPatterns = /^(I('ll| will)|Let me|Sure|OK|Okay)/i;
         const responseIsFluff = !text || text.length < 100 || fluffPatterns.test(text.trim());
-        // A reply that was cut off couldn't say that its last calls failed.
-        const untold = cutOff && results.some(({ result }) => result?.success === false);
-        const summary = responseIsFluff || untold ? summarizeToolResults(results) : '';
+        // The model never saw what came of the calls in its last step, so its
+        // text can't say that one failed.
+        const untold = lastStepResults.filter(({ result }) => result?.success === false);
+        const summary = summarizeToolResults(responseIsFluff ? results : untold);
         if (!summary) return;
         const content = '\n\n' + summary;
         // Send the summary as additional text
@@ -7516,7 +7518,7 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
         fullResponse += content;
         console.log('[AI Stream] Added tool summary to response:', content.slice(0, 100));
       };
-      addToolSummary(fullResponse, toolResults, cutOff);
+      addToolSummary(fullResponse, toolResults, stepResults);
 
       // Detect fluff: AI promised to act but made no tool calls
       // Retry once with a nudge to actually use tools
@@ -7548,11 +7550,11 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
 
             let retryText = '';
             const retryResults = [];
-            let retryCutOff = false;
+            let retryStepResults = [];
             for await (const part of withFailedToolResults(retryStream.fullStream)) {
               if (isAborted) break;
-              if (part.type === 'finish-step') {
-                retryCutOff = part.finishReason === 'length';
+              if (part.type === 'start-step') {
+                retryStepResults = [];
               } else if (part.type === 'text-delta') {
                 const text = part.text ?? part.textDelta ?? '';
                 if (text) {
@@ -7567,9 +7569,10 @@ app.post('/ai-chat-stream/*path', authMiddleware, async (req, res) => {
                 const result = part.output ?? part.result;
                 res.write(`data: ${JSON.stringify({ type: 'tool-result', toolName: part.toolName, result })}\n\n`);
                 retryResults.push({ toolName: part.toolName, result });
+                retryStepResults.push({ toolName: part.toolName, result });
               }
             }
-            if (!isAborted) addToolSummary(retryText, retryResults, retryCutOff);
+            if (!isAborted) addToolSummary(retryText, retryResults, retryStepResults);
             console.log('[AI Stream] Retry completed, tool calls:', toolCalls.length);
           } catch (retryError) {
             console.error('[AI Stream] Retry failed:', retryError.message);

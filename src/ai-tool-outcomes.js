@@ -5,8 +5,7 @@
  * ends at the output limit it runs none of that step's calls. A chat that only
  * looks at results would leave the user waiting for something that didn't happen.
  *
- * Both functions give them the `{ success: false, error }` that our own tools
- * return.
+ * Here such calls get the `{ success: false, error }` that our own tools return.
  */
 
 const CUT_OFF = 'The AI reached its output limit before it finished this, so it was not done. Try asking for it in smaller parts.';
@@ -15,11 +14,15 @@ const MAX_ERROR_LENGTH = 300;
 
 const failed = error => ({ success: false, error });
 
-// The SDK's message for an input that it can't parse holds the whole input,
-// such as the text of a file.
+const shorten = (text, length) => (text.length > length ? `${text.slice(0, length)}…` : text);
+
+// The SDK's message for an input that it can't use holds the whole input, such
+// as the text of a file, and gives the reason after it.
 function errorText(error) {
   const text = String(error?.message || error || 'Tool execution failed').trim();
-  return text.length > MAX_ERROR_LENGTH ? `${text.slice(0, MAX_ERROR_LENGTH)}…` : text;
+  if (text.length <= MAX_ERROR_LENGTH) return text;
+  const reason = text.lastIndexOf('Error message:');
+  return reason > 0 ? `${shorten(text.slice(0, reason), 80)} ${shorten(text.slice(reason), MAX_ERROR_LENGTH)}` : shorten(text, MAX_ERROR_LENGTH);
 }
 
 /** Whether a run should stop: a step that was cut off would only be cut off again. */
@@ -59,17 +62,23 @@ export async function* withFailedToolResults(fullStream) {
   }
 }
 
-/** One line for each result of a chat tool, for a reply that doesn't say what was done. */
+/**
+ * One line for each result of a chat tool, for a reply that doesn't say what was done.
+ * @param {Array<{toolName: string, result: object, input?: object}>} toolResults -
+ *   with the input, a command that failed is named
+ */
 export function summarizeToolResults(toolResults) {
   const lines = [];
-  for (const { toolName, result } of toolResults) {
+  for (const { toolName, result, input } of toolResults) {
     if (toolName === 'run_command') {
       if (result?.success) {
         const cleanOutput = (result.output || '').trim();
         if (cleanOutput) lines.push(`✓ ${cleanOutput}`);
       } else {
-        const errorMsg = result?.stderr || result?.error || 'Command failed';
-        lines.push(`✗ Failed: ${errorMsg.trim()}`);
+        const errorMsg = (result?.stderr || result?.error || 'Command failed').trim();
+        const { command, args } = input || {};
+        const attempted = args ? `\`${command} ${args}\`` : command;
+        lines.push(typeof command === 'string' ? `✗ Failed: ${attempted}\n   ${errorMsg}` : `✗ Failed: ${errorMsg}`);
       }
     } else if (toolName === 'query_database') {
       lines.push(result?.success
