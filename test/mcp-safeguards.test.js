@@ -216,6 +216,24 @@ describe('server enforcement', () => {
     expect(text.match(/whole: `"\w+/g)).toEqual(['whole: `"throw', 'whole: `"write']);
   });
 
+  test('what a write replaced goes in the log whole, and not to the caller', async () => {
+    const logDir = path.join(workDir, 'log5');
+    await withConfig(`vault_path = "${path.join(workDir, 'vault')}"\n[mcp]\nwrite_log = "${logDir}"\n`);
+    setRegisteredToolsForTesting([{
+      name: 'swap', kind: 'write', description: 'Swap', inputSchema: { type: 'object', properties: {} },
+      handler: async () => ({ content: [{ type: 'text', text: 'done' }], replaced: { notes: `${'old '.repeat(200)}\`<b>` } }),
+    }]);
+    const client = await openPair();
+    const reply = await client.callTool({ name: 'swap', arguments: {} });
+    await client.close();
+    setRegisteredToolsForTesting(sample);
+    expect(reply).toEqual({ content: [{ type: 'text', text: 'done' }] });
+    const [file] = await fs.readdir(logDir);
+    const [, logged] = /replaced: `([^`]*)`/.exec(await fs.readFile(path.join(logDir, file), 'utf8'));
+    expect(logged).not.toContain('<');
+    expect(JSON.parse(logged)).toEqual({ notes: `${'old '.repeat(200)}\`<b>` });
+  });
+
   test('refused calls are logged too, and handlers get the vault path', async () => {
     const logDir = path.join(workDir, 'log3');
     await withConfig(`vault_path = "${path.join(workDir, 'vault')}"\n[mcp]\nwrite_log = "${logDir}"\n`);

@@ -934,6 +934,9 @@ async function cmdFix(options = {}) {
 
   // Group problems by type and suggest fixes
   const suggestions = await generateSuggestions(db, problems);
+  // How many entries each fix could be meant for, to notice when one goes
+  const suggestedFor = suggestions.map(({ action, problem }) => action.entry || problem.entry);
+  for (const entry of suggestedFor) entry.possible = possibleEntries(db, entry).length;
 
   if (suggestions.length === 0) {
     console.log(colors.yellow('⚠') + ' No automatic fixes available for these problems:');
@@ -1005,12 +1008,14 @@ async function cmdFix(options = {}) {
         const result = await applyFix(db, suggestion);
         if (result.success) {
           appliedFixes.push(suggestion);
+          for (const entry of suggestedFor) {
+            if (couldBe(entry, suggestedFor[i])) entry.possible--;
+          }
           console.log(colors.green('✓') + ` Fix applied successfully`);
 
-          // Immediate sync after each fix for better safety
-          console.log(colors.gray('    Syncing...'));
-          await cmdSync();
-          console.log(colors.gray('    ✓ Synced'));
+          // Sync before the next fix, so it has the right line numbers. The
+          // full sync at the end adds topic tags, which this one doesn't.
+          await ensureSync();
         } else {
           console.log(colors.red('✗') + ` Failed to apply fix: ${result.error}`);
         }
@@ -1029,8 +1034,9 @@ async function cmdFix(options = {}) {
     }
   }
 
-  // Final summary (sync already happened after each fix)
+  // Final summary
   if (appliedFixes.length > 0) {
+    await cmdSync();
     console.log('');
     console.log(colors.green(`✓ All ${appliedFixes.length} fix${appliedFixes.length > 1 ? 'es' : ''} applied and synced successfully`));
   } else {
@@ -1047,6 +1053,8 @@ async function generateSuggestions(db, problems) {
     switch (problem.type) {
       case 'old_running_timer':
         // Suggest stopping old running timers
+        // (unless an impossible day total has already led to a fix for it)
+        if (suggestions.some(s => s.action.entryId === problem.entry.id)) break;
         suggestions.push({
           type: 'stop_timer',
           problem: problem,
@@ -1061,6 +1069,8 @@ async function generateSuggestions(db, problems) {
 
       case 'long_entry':
         // For long entries (>12 hours), suggest capping to reasonable duration
+        // (unless an impossible day total has already led to a fix for it)
+        if (suggestions.some(s => s.action.entryId === problem.entry.id)) break;
         const reasonableEndTimeLong = await suggestReasonableEndTime(db, problem.entry);
         if (reasonableEndTimeLong) {
           suggestions.push({
@@ -1327,10 +1337,10 @@ async function applyFix(db, suggestion) {
   try {
     if (action.type === 'stop_timer') {
       // Stop a running timer
-      return await stopOldTimer(db, suggestion);
+      return await setEntryEndTime(db, suggestion.problem.entry, getCurrentTimeISO());
     } else if (action.type === 'update_end_time') {
       // Update an entry's end time
-      return await updateEntryEndTime(db, suggestion);
+      return await setEntryEndTime(db, suggestion.problem.entry, action.suggestedEndTime);
     } else if (action.type === 'remove_entry') {
       // Remove a duplicate/redundant entry
       return await removeEntry(db, suggestion);
@@ -1342,67 +1352,61 @@ async function applyFix(db, suggestion) {
   }
 }
 
-// Stop an old running timer
-async function stopOldTimer(db, suggestion) {
-  const { problem, action } = suggestion;
-  const entry = problem.entry;
-
-  // Update the database entry
-  const endTime = getCurrentTimeISO();
-  const duration = calculateDurationMinutes(entry.start_time, endTime);
-
-  db.prepare(`
-    UPDATE time_logs
-    SET end_time = ?, duration_minutes = ?
-    WHERE id = ?
-  `).run(endTime, duration, entry.id);
-
-  // Try to update source file if it's the markdown plugin
-  if (entry.source?.includes('markdown-time-tracking')) {
-    try {
-      const result = await updateMarkdownSourceFile(entry, endTime);
-      if (result.success) {
-        console.log(colors.gray('    Source file updated'));
-      }
-    } catch (error) {
-      console.log(colors.yellow('⚠') + ` Database updated but couldn't update source file: ${error.message}`);
-    }
-  }
-
-  return { success: true };
+// Find an entry again. `was` is the entry as it stood when the fix was
+// suggested. Its ID holds a line number, and an earlier fix may have removed a
+// line above it, so go by what it says. If any entry that could be meant has
+// gone since, this may be the one, so none is touched.
+function findEntryAgain(db, was) {
+  const found = possibleEntries(db, was);
+  if (found.length < was.possible) return undefined;
+  return found.find(entry => entry.description === was.description) || (found.length === 1 ? found[0] : undefined);
 }
 
-// Update an entry's end time
-async function updateEntryEndTime(db, suggestion) {
-  const { action } = suggestion;
+function possibleEntries(db, was) {
+  return db.prepare('SELECT * FROM time_logs WHERE start_time = ?').all(was.start_time)
+    .filter(entry => couldBe(was, entry));
+}
 
-  // Update the database entry
-  const duration = calculateDurationMinutes(action.entryStartTime, action.suggestedEndTime);
+// Whether two entries say the same, or this one would after a sync by the
+// vault watcher or the scheduler. Those add topic tags, but only to an entry
+// that has none.
+function couldBe(was, entry) {
+  if (entry.start_time !== was.start_time || (entry.end_time || '') !== (was.end_time || '')) return false;
+  if (entry.description === was.description) return true;
+  return !/#topic\//i.test(was.description) && entry.description.startsWith(was.description) &&
+    /^( #topic\/\S+)+$/i.test(entry.description.slice(was.description.length));
+}
+
+// Refuse to touch a line that isn't the entry's: the file may have changed
+// since the last sync.
+function checkSourceLine(line, entry) {
+  const [start, end, description] = line.split('|').map(part => part.trim());
+  if (start !== entry.start_time || end !== (entry.end_time || '') || description !== entry.description) {
+    throw new Error('Source line does not match entry - file may have changed');
+  }
+}
+
+const ENTRY_NOT_FOUND = 'Entry not found. It may have been changed or removed since: run the command again to check';
+
+// Give an entry a new end time. `was` is as for findEntryAgain.
+async function setEntryEndTime(db, was, newEndTime) {
+  const entry = findEntryAgain(db, was);
+
+  if (!entry) {
+    return { success: false, error: ENTRY_NOT_FOUND };
+  }
+
+  // Source file first: if that fails, the database still matches it
+  if (entry.id?.includes('markdown-time-tracking')) {
+    await updateMarkdownSourceFile(entry, newEndTime);
+    console.log(colors.gray('    Source file updated'));
+  }
 
   db.prepare(`
     UPDATE time_logs
     SET end_time = ?, duration_minutes = ?
     WHERE id = ?
-  `).run(action.suggestedEndTime, duration, action.entryId);
-
-  // Try to update source file if it's the markdown plugin
-  if (action.entryId?.includes('markdown-time-tracking')) {
-    try {
-      // Find the entry in database to get current details
-      const entry = db.prepare(`
-        SELECT * FROM time_logs WHERE id = ?
-      `).get(action.entryId);
-
-      if (entry) {
-        const result = await updateMarkdownSourceFile(entry, action.suggestedEndTime);
-        if (result.success) {
-          console.log(colors.gray('    Source file updated'));
-        }
-      }
-    } catch (error) {
-      console.log(colors.yellow('⚠') + ` Database updated but couldn't update source file: ${error.message}`);
-    }
-  }
+  `).run(newEndTime, calculateDurationMinutes(entry.start_time, newEndTime), entry.id);
 
   return { success: true };
 }
@@ -1460,6 +1464,7 @@ async function updateMarkdownSourceFile(entry, newEndTime) {
 
     // Update the end time while preserving start time and description
     const [startTime, oldEndTime, description] = lineParts;
+    checkSourceLine(currentLine, entry);
     const newLine = `${startTime.trim()}|${newEndTime}|${description.trim()}`;
 
     // Update the line in memory
@@ -1480,15 +1485,10 @@ async function updateMarkdownSourceFile(entry, newEndTime) {
 async function removeEntry(db, suggestion) {
   const { action } = suggestion;
 
-  // Re-lookup entry by start_time and description to handle shifted line numbers after previous removals
-  const currentEntry = db.prepare(`
-    SELECT * FROM time_logs
-    WHERE start_time = ? AND description = ?
-    LIMIT 1
-  `).get(action.entry.start_time, action.entry.description);
+  const currentEntry = findEntryAgain(db, action.entry);
 
   if (!currentEntry) {
-    return { success: false, error: 'Entry not found (may have already been removed)' };
+    return { success: false, error: ENTRY_NOT_FOUND };
   }
 
   // Remove from source file first (before DB delete, so we can use the ID for line lookup)
@@ -1544,12 +1544,7 @@ async function removeMarkdownSourceLine(entry) {
       throw new Error(`Line ${lineNum} does not exist in file`);
     }
 
-    // Verify the line matches the entry (check start_time and a portion of description)
-    const currentLine = lines[lineNum];
-    const descPrefix = entry.description ? entry.description.split(' #')[0].substring(0, 15) : '';
-    if (descPrefix && !currentLine.includes(descPrefix)) {
-      throw new Error('Source line does not match entry - file may have changed');
-    }
+    checkSourceLine(lines[lineNum], entry);
 
     // Remove the line
     lines.splice(lineNum, 1);

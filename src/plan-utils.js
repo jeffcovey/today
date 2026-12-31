@@ -12,6 +12,7 @@ import {
   getDayName,
   getWeekNumber,
   getYear,
+  parseLocalDate,
 } from './date-utils.js';
 
 // ============================================================================
@@ -266,7 +267,7 @@ export function getTaskStatistics(vaultDir = 'vault') {
 
         const dateStr = extractTaskDate(task);
         if (dateStr) {
-          const taskDate = new Date(dateStr);
+          const taskDate = parseLocalDate(dateStr);
           if (taskDate < today) {
             stats.overdue++;
           }

@@ -39,7 +39,7 @@ import { replaceTagsWithEmojis } from './tag-emoji-mappings.js';
 import { convertEmojisToIcons } from './emoji-mappings.js';
 import { getMarkdownFileCache } from './markdown-file-cache.js';
 import { getAbsoluteVaultPath, getAppDirectory, getConfig, getFocusPresets, getPublicBaseUrl, getVaultPath } from './config.js';
-import { formatDate, formatDisplayDate, getDayName, getTodayDate } from './date-utils.js';
+import { formatDate, formatDisplayDate, getDayName, getTodayDate, parseLocalDate } from './date-utils.js';
 import { RECURRENCE_TERMINATOR_PATTERN, toggleTaskInLines } from './task-toggle.js';
 import { EDITABLE_TASK_LINE, TASK_STATUSES, checkboxForStatus, closingDateToken, requestedTaskStatus, taskStatusOfLine } from './task-status.js';
 import { isPluginConfigured, getPluginSources, getPlugin, applyPluginSettingsDefaults } from './plugin-loader.js';
@@ -79,6 +79,8 @@ import { attachConsole, createConsoleLaunch, getConsoleConfig, originMatchesHost
 import { attachMcp, getMcpConfig, getOrCreateMcpToken, MCP_PATH, MCP_TOKEN_ENV } from './web-mcp.js';
 import { getStoredThemeMode, setStoredThemeMode, isThemeMode, THEME_MODES,
   getStoredThemeName, setStoredThemeName, isThemeName, readWebPreferences } from './web-preferences.js';
+import { attachVaultUploads } from './vault-uploads.js';
+import { rawFileHeaders } from './raw-vault-file.js';
 import { listThemes, getThemeStylesheet, BUILT_IN_THEME_ID } from './web/themes.js';
 import { readVaultQuotes, readVaultLinks } from './vault-app-files.js';
 import { createSaveHandler } from './save-route.js';
@@ -359,6 +361,16 @@ async function deleteDiskCache(urlPath) {
   try { await fs.unlink(htmlPath); } catch { /* ignore */ }
   try { await fs.unlink(metaPath); } catch { /* ignore */ }
 }
+
+// Where MCP clients send files for the vault, whatever is in them, so before the
+// body parsers (src/vault-uploads.js).
+attachVaultUploads(app, {
+  isOpen: () => {
+    const { enabled, readOnly } = getMcpConfig();
+    return enabled && !readOnly;
+  },
+  originMatchesHost
+});
 
 // Middleware for parsing JSON and URL-encoded bodies
 app.use(express.json({ limit: '10mb' }));
@@ -3062,7 +3074,7 @@ async function renderToml(filePath, urlPath) {
                 ${parseError ? `
                 <div class="alert alert-warning" role="alert">
                   <i class="fas fa-exclamation-triangle me-2"></i>
-                  <strong>TOML Syntax Issue:</strong> ${parseError}
+                  <strong>TOML Syntax Issue:</strong> ${escapeHtmlEntities(parseError)}
                 </div>
                 ` : ''}
 
@@ -3574,7 +3586,7 @@ class DataviewAPI {
 
   // Parse date string and return a date with duration methods
   date(dateStr) {
-    const d = dateStr === 'today' ? new Date() : new Date(dateStr);
+    const d = dateStr === 'today' ? new Date() : parseLocalDate(dateStr);
 
     // Add duration methods like Luxon DateTime
     d.minus = function(duration) {
@@ -4587,7 +4599,7 @@ async function executeTasksQuery(query, queryContext = {}) {
     const metadata = row.metadata ? JSON.parse(row.metadata) : {};
     const scheduledDate = metadata.scheduled_date ? new Date(metadata.scheduled_date + 'T00:00:00') : null;
     const dueDate = row.due_date ? new Date(row.due_date + 'T00:00:00') : null;
-    const doneDate = row.completed_at ? new Date(row.completed_at) : null;
+    const doneDate = row.completed_at ? parseLocalDate(row.completed_at) : null;
     const createdDate = metadata.created_date ? new Date(metadata.created_date + 'T00:00:00') : null;
 
     // Get vault-relative file path from metadata
@@ -8843,7 +8855,7 @@ app.get('/task/*taskId', authMiddleware, async (req, res) => {
       createdAt: task.created_at ? new Date(task.created_at).toLocaleString() : 'N/A',
       updatedAt: task.updated_at ? new Date(task.updated_at).toLocaleString() : 'N/A',
       completedAtSection: task.completed_at
-        ? `<div class="mb-2"><strong>Completed:</strong> ${new Date(task.completed_at).toLocaleString()}</div>`
+        ? `<div class="mb-2"><strong>Completed:</strong> ${parseLocalDate(task.completed_at).toLocaleString()}</div>`
         : '',
       taskTitleJson: JSON.stringify(task.title),
       editFormScript,
@@ -8946,6 +8958,7 @@ app.get('/*path', authMiddleware, async (req, res) => {
         res.send(html);
       } else {
         // Serve raw files
+        res.set(rawFileHeaders(fullPath));
         res.sendFile(fullPath);
       }
     }

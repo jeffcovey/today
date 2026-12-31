@@ -37,6 +37,8 @@ Scripts may be written in any language (Node.js, Python, Bash, Ruby, …)
 as long as the file has a valid shebang line and is executable. The
 plugin will chmod +x each file before running it, so sync tools that
 strip permissions (e.g. Obsidian Sync) will not break your scripts.
+Sync conflict files (`*.sync-conflict-*`, `*.!sync`) are not run, but named
+in the sync output.
 
 stdout and stderr from each script are captured and shown in the sync
 output. A non-zero exit code marks that script as failed.

@@ -11,10 +11,11 @@
  *     description: '...',
  *     inputSchema: { type: 'object', properties: { ... } },
  *     logWhole: ['old_text'],                    // optional: arguments the write log never cuts
- *     handler: async (args, ctx) => ({ content: [...] }),
+ *     handler: async (args, ctx) => ({ content: [...] }),  // and `replaced`: old values for the write log only, `logged`: what it says instead of the reply
  *   }
  *
- * `ctx` is { db, policy, syncForRead, vaultPath }. Write and destructive
+ * `ctx` is { db, policy, syncForRead, vaultPath, baseUrl }, the last being where
+ * the client reaches this server over HTTP, or null. Write and destructive
  * handlers must verify titles and honor dry_run themselves where their
  * tool calls for it; the server enforces kinds and logs every write.
  *

@@ -6,7 +6,7 @@ autoDotenvx();
 
 import { getDatabase } from '../src/database-service.js';
 import { ensureSyncForType, getSyncStatusMessage } from '../src/plugin-loader.js';
-import { addDaysToDate, formatDate, getDay, getMonth, getTodayDate } from '../src/date-utils.js';
+import { addDaysToDate, formatDate, getDay, getMonth, getTodayDate, parseLocalDate } from '../src/date-utils.js';
 import { program } from 'commander';
 import { colors, parseDays, parseLimit } from '../src/cli-utils.js';
 import { execSync } from 'child_process';
@@ -80,7 +80,7 @@ function getBirthdaysForDate(db, targetDate) {
     return [];
   }
 
-  const date = new Date(targetDate);
+  const date = parseLocalDate(targetDate);
   const monthDay = `${getMonth(date)}-${getDay(date)}`;
 
   return db.prepare(`
@@ -218,13 +218,12 @@ async function cmdBirthdays(db, options) {
 
   if (options.date) {
     const contacts = getBirthdaysForDate(db, options.date);
+    const dateStr = parseLocalDate(options.date).toDateString();
     if (contacts.length === 0) {
-      const dateStr = new Date(options.date).toDateString();
       console.log(colors.blue('ℹ') + ` No birthdays on ${dateStr}.`);
       return;
     }
 
-    const dateStr = new Date(options.date).toDateString();
     console.log(colors.bold(`🎂 Birthdays on ${dateStr}:\n`));
     contacts.forEach(contact => {
       displayContact(contact);
@@ -363,6 +362,7 @@ async function cmdAdd(options) {
   if (options.lastName) entry.last_name = options.lastName;
   if (options.email) entry.primary_email = options.email;
   if (options.phone) entry.primary_phone = options.phone;
+  if (options.cell) entry.cell_phone = options.cell;
   if (options.organization) entry.organization = options.organization;
   if (options.title) entry.job_title = options.title;
   if (options.address) entry.street = options.address;
@@ -372,14 +372,6 @@ async function cmdAdd(options) {
   if (options.country) entry.location_country = options.country;
   if (options.birthday) entry.birthday = options.birthday;
   if (options.notes) entry.notes = options.notes;
-
-  // Handle multiple phone numbers
-  const phones = [];
-  if (options.phone) phones.push(options.phone);
-  if (options.cell) phones.push(options.cell);
-  if (phones.length > 0) {
-    entry.metadata = JSON.stringify({ phones });
-  }
 
   // Require at least a name
   if (!entry.full_name && !entry.first_name) {
@@ -440,18 +432,13 @@ async function cmdEdit(nameOrSearch, options) {
 
   // Build updates from options
   const updates = {};
-  if (options.name) {
-    updates.full_name = options.name;
-    const nameParts = options.name.split(' ');
-    if (nameParts.length >= 2) {
-      updates.first_name = nameParts[0];
-      updates.last_name = nameParts.slice(1).join(' ');
-    }
-  }
+  if (options.name) updates.full_name = options.name;
   if (options.firstName) updates.first_name = options.firstName;
+  if (options.middleName) updates.middle_name = options.middleName;
   if (options.lastName) updates.last_name = options.lastName;
   if (options.newEmail) updates.primary_email = options.newEmail;
   if (options.phone) updates.primary_phone = options.phone;
+  if (options.cell) updates.cell_phone = options.cell;
   if (options.organization) updates.organization = options.organization;
   if (options.title) updates.job_title = options.title;
   if (options.address) updates.street = options.address;
@@ -461,16 +448,6 @@ async function cmdEdit(nameOrSearch, options) {
   if (options.country) updates.location_country = options.country;
   if (options.birthday) updates.birthday = options.birthday;
   if (options.notes) updates.notes = options.notes;
-
-  // Handle multiple phone numbers for edit
-  if (options.phone || options.cell) {
-    const phones = [];
-    if (options.phone) phones.push(options.phone);
-    if (options.cell && options.cell !== options.phone) phones.push(options.cell);
-    if (phones.length > 0) {
-      updates.metadata = JSON.stringify({ emails: [], phones });
-    }
-  }
 
   if (Object.keys(updates).length === 0) {
     console.error(colors.red('✗') + ' No updates specified.');
@@ -678,8 +655,9 @@ program
   .description('Edit an existing contact')
   .option('--id <id>', 'Contact ID (for disambiguation)')
   .option('--email <email>', 'Find by email (for disambiguation)')
-  .option('--name <name>', 'Update full name')
+  .option('--name <name>', 'Update the name shown (with --first-name and --last-name)')
   .option('--first-name <firstName>', 'Update first name')
+  .option('--middle-name <middleName>', 'Update middle name')
   .option('--last-name <lastName>', 'Update last name')
   .option('--new-email <newEmail>', 'Update email address')
   .option('--phone <phone>', 'Update phone number')

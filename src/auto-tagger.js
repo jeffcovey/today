@@ -246,9 +246,11 @@ export function createFileBasedUpdater(projectRoot) {
 
   return {
     /**
-     * Update an entry in a file
+     * Add a topic tag to an entry in a file. Only touches the line if it still
+     * holds the description we were asked to tag: while the AI call was in
+     * flight, a line above may have been added or removed, or the timer stopped.
      * @param {string} entryId - Entry ID in format sourceId:filepath:lineNum
-     * @param {string} newValue - New value for the taggable field
+     * @param {string} newValue - The description with its new topic tag
      * @returns {boolean} - Whether update succeeded
      */
     update(entryId, newValue) {
@@ -274,14 +276,13 @@ export function createFileBasedUpdater(projectRoot) {
 
       const line = lines[lineNum];
       if (!line) return false;
+      const isWhatWeTagged = description => newValue.startsWith(`${description} #topic/`);
 
       // Running timer (current-timer.md): line 0 is the bare description.
       // Without this the running timer could never be tagged, so every sync
-      // re-asked the AI about it. Only touch the line if it still holds the
-      // description we were asked to tag — the timer may have been stopped
-      // or replaced while the AI call was in flight.
+      // re-asked the AI about it.
       if (path.basename(fullPath) === 'current-timer.md') {
-        if (lineNum !== 0 || !newValue.startsWith(`${line} #topic/`)) return false;
+        if (lineNum !== 0 || !isWhatWeTagged(line)) return false;
         lines[0] = newValue;
         modifiedFiles.add(fullPath);
         return true;
@@ -290,9 +291,9 @@ export function createFileBasedUpdater(projectRoot) {
       // For pipe-delimited format (time tracking), update the description field
       if (line.includes('|')) {
         const parts = line.split('|');
-        if (parts.length >= 3) {
-          // Replace the description (last part) with new value
-          parts[parts.length - 1] = newValue;
+        // The description is the third part, which is the one the reader takes
+        if (parts.length >= 3 && isWhatWeTagged(parts[2].trim())) {
+          parts[2] = newValue;
           lines[lineNum] = parts.join('|');
           modifiedFiles.add(fullPath);
           return true;

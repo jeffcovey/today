@@ -49,6 +49,23 @@ console.log(process.env.VAULT_PATH);
     expect(output.scripts[0].output).toBe(path.join(tempRoot, relativeVaultPath));
   });
 
+  test('does not run the other version of a script that a sync conflict leaves', () => {
+    const scriptsDir = path.join(tempRoot, 'vault', 'scripts', 'user-scripts');
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    const conflicts = ['report.!sync', 'report.sync-conflict-20260102-030405-ABCDEF7.sh'];
+    const run = () => JSON.parse(spawnSync('node', [readScript], {
+      encoding: 'utf8',
+      env: { ...process.env, PROJECT_ROOT: tempRoot, VAULT_PATH: 'vault', PLUGIN_CONFIG: '{}' }
+    }).stdout);
+    for (const name of conflicts) fs.writeFileSync(path.join(scriptsDir, name), '#!/bin/sh\necho stale\n');
+    expect(run().message).toBe(`No scripts found; not run, as they are sync conflicts: ${conflicts.join(', ')}`);
+
+    fs.writeFileSync(path.join(scriptsDir, 'report.sh'), '#!/bin/sh\necho current\n');
+    const { scripts, message } = run();
+    expect(scripts).toEqual([{ name: 'report.sh', success: true, output: 'current' }]);
+    expect(message).toBe(`1 of 1 script ran successfully; not run, as they are sync conflicts: ${conflicts.join(', ')}`);
+  });
+
   describe('context-only mode', () => {
     function runContextOnly(config, vault = 'vault') {
       const result = spawnSync('node', [readScript], {

@@ -1,7 +1,8 @@
 /**
  * read_vault_file on Markdown, create_vault_file and edit_vault_file, called
  * directly on a temporary vault. Other types of file and list_vault_files are
- * in mcp-vault-files-any-type.test.js.
+ * in mcp-vault-files-any-type.test.js, and save_vault_file in
+ * mcp-vault-files-save.test.js.
  */
 
 import fs from 'fs';
@@ -39,11 +40,11 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-test('the registry lists two read and two write tools, always on', async () => {
+test('the registry lists two read and three write tools, always on', async () => {
   setRegisteredToolsForTesting(null);
   const all = await getRegisteredTools();
   expect(tools.map(({ name }) => [name, all.get(name).kind, all.get(name).pluginType])).toEqual([
-    ['list_vault_files', 'read', null], ['read_vault_file', 'read', null], ['create_vault_file', 'write', null], ['edit_vault_file', 'write', null],
+    ['list_vault_files', 'read', null], ['read_vault_file', 'read', null], ['create_vault_file', 'write', null], ['edit_vault_file', 'write', null], ['save_vault_file', 'write', null],
   ]);
 });
 

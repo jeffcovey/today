@@ -8,6 +8,11 @@ type = "contacts"
 
 longDescription = """
 Syncs contact information from iCloud using CardDAV protocol.
+
+`bin/contacts add`, `edit` and `delete` write to iCloud, and so does the MCP
+tool `edit_contact` when `[mcp] allow_destructive` is on. An edit changes only
+the fields it names; the rest of the card (photo, labels, other addresses and
+anything Today doesn't read) stays as it was.
 """
 
 aiInstructions = """

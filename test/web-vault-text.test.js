@@ -56,6 +56,24 @@ const QUOTES = [
   '&quot; onfocus=&quot;alert(1)&quot; ', '\\" onfocus=\\"alert(1)\\" ',
 ];
 
+describe('a file that isn\'t Markdown', () => {
+  const get = name => fetch(`${server.baseUrl}/notes/${name}`, { headers: { Authorization: `Bearer ${PASSWORD}` } });
+
+  test('opens without its scripts', async () => {
+    fs.writeFileSync(path.join(server.vaultDir, 'notes', 'client.html'), '<script>alert(1)</script>');
+    const response = await get('client.html');
+    expect(response.headers.get('content-security-policy')).toMatch(/^sandbox (?!.*allow-scripts)/);
+    expect(await response.text()).toBe('<script>alert(1)</script>');
+  });
+
+  test('is quoted as text where TOML can\'t be read', async () => {
+    fs.writeFileSync(path.join(server.vaultDir, 'notes', 'client.toml'), 'a = <img src=x onerror=alert(1)>\n');
+    const html = await (await get('client.toml')).text();
+    expect(html).toContain('TOML Syntax Issue');
+    expect(loadHtml(html)('img[onerror]')).toHaveLength(0);
+  });
+});
+
 describe('a client\'s text on a page of the web view', () => {
   test('a quote can\'t end the attribute it is in, wherever it stands', async () => {
     const texts = [...new Set(SHAPES.flatMap(shape => QUOTES.map(q => `${shape(q)}\n`)))];

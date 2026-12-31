@@ -131,7 +131,7 @@ To support auto-tagging, your plugin needs:
 2. A `taggable_field` setting specifying which field to tag (defaults to `description`)
 3. Entry IDs that encode file location (e.g., `filepath:lineNum`) so the auto-tagger can locate and update entries
 
-The auto-tagger uses a file-based updater that parses IDs in the format `sourceId:filepath:lineNum` and updates pipe-delimited files. If your plugin uses a different format, the auto-tagger won't modify your files (it fails gracefully).
+The auto-tagger uses a file-based updater that parses IDs in the format `sourceId:filepath:lineNum` and updates pipe-delimited files, adding the tag to the third part of the line. It leaves a line alone that no longer holds the text the AI was asked about, and tries that entry again on a later sync. If your plugin uses a different format, the auto-tagger won't modify your files (it fails gracefully).
 
 ## plugin.toml Format
 
@@ -213,7 +213,7 @@ The read command reads data and outputs JSON. It can be written in any language.
 **Input (environment variables):**
 - `PROJECT_ROOT`: Path to the project root
 - `PLUGIN_CONFIG`: JSON string of source configuration from config.toml
-- `LAST_SYNC_TIME`: ISO timestamp of last sync (empty for first sync)
+- `LAST_SYNC_TIME`: ISO timestamp of last sync, in UTC (`2026-01-02T03:04:05Z`; empty for first sync)
 - `SOURCE_ID`: Full source identifier (e.g., `markdown-time-tracking/local`)
 - `CONTEXT_ONLY`: Set to `"true"` when gathering context for AI prompts (see below)
 - `FILE_FILTER`: Comma-separated file paths, relative to the project root, when the sync is for those files only (e.g. after a write); read just those
@@ -242,6 +242,8 @@ The read command reads data and outputs JSON. It can be written in any language.
 ```
 
 The `id` field should uniquely identify entries and encode location information (e.g., `filepath:lineNum`) for incremental updates.
+
+A read that returns entries without `files_processed` replaces every stored row of the source, whatever `incremental` says. A reader that can't tell which rows are gone, such as one that asks a service for its recent changes, should return the full list every time.
 
 For `habits` plugins, an incremental read with `files_processed` replaces every stored row of each `habit_id` it returns, so it must return all of a habit's rows, not only the changed ones.
 
@@ -289,6 +291,8 @@ The write command creates or updates entries. It's required for `read-write` plu
 **Output:**
 - JSON object with `success` boolean and entry details
 - Exit code 0 on success, non-zero on failure
+
+**Contacts:** the entry is `{ "action": "update", "search": { "id": "..." }, "updates": { ... }, "dry_run": true }`. An update changes only the fields in `updates` (`add_to_notes` adds to the note) and answers with `changes`, as `{ "field": { "from": old, "to": new } }`. With `dry_run` it writes nothing and answers with `"dry_run": true` as well, also when there is nothing to change. With `max_replaced_note` it refuses to replace a note on the card longer than that many characters. An error after which the change may have been made carries `changes` too. The MCP tool `edit_contact` relies on all of this.
 
 **Example entry for starting a timer (no end_time):**
 

@@ -812,6 +812,15 @@ function updateSyncMetadata(db, sourceId, filesProcessed, entriesCount, extraDat
 }
 
 /**
+ * A stamp as datetime('now') writes it, in ISO format with its zone. Without
+ * the Z, new Date() takes it as local time: west of UTC that is hours ahead,
+ * and a reader skipped whatever changed in those hours.
+ */
+function utcStampToISO(stamp) {
+  return `${stamp.replace(' ', 'T').replace(/Z$/, '')}Z`;
+}
+
+/**
  * Record a successful read that found nothing new, as checked_at in
  * extra_data, so readSyncNeeded takes the source as fresh. last_synced_at is
  * the reader's cursor (LAST_SYNC_TIME) and stays put: a reader also answers
@@ -968,7 +977,7 @@ async function _syncPluginSourceInner(plugin, sourceName, sourceConfig, context,
 
   // Build environment variables for read command
   const envVars = {
-    LAST_SYNC_TIME: configChanged ? '' : (lastSyncTime || ''),
+    LAST_SYNC_TIME: configChanged || !lastSyncTime ? '' : utcStampToISO(lastSyncTime),
     SOURCE_ID: sourceId
   };
 
@@ -1962,7 +1971,8 @@ export async function getWritableSource(pluginType, sourceFilter = null) {
 
   // If source filter provided, find matching source
   if (sourceFilter) {
-    const matching = writableSources.filter(s => s.sourceId.includes(sourceFilter));
+    const exact = writableSources.filter(s => s.sourceId === sourceFilter);
+    const matching = exact.length > 0 ? exact : writableSources.filter(s => s.sourceId.includes(sourceFilter));
     if (matching.length === 0) {
       return {
         success: false,
@@ -2015,7 +2025,7 @@ export async function writeEntryAndSync(pluginType, entry, options = {}) {
   // Write via plugin
   const writeResult = await writePluginEntry(source.plugin.name, source.sourceName, entry);
   if (!writeResult.success) {
-    return { success: false, error: writeResult.error };
+    return { success: false, error: writeResult.error, writeResult: writeResult.data };
   }
 
   // Sync if db context provided
