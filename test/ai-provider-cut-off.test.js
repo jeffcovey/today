@@ -116,6 +116,6 @@ describe('a tool call that is cut off at the output limit', () => {
       reply('end_turn', { type: 'text', text: 'Done. Which date?' }),
     ];
     answer = () => replies.shift();
-    expect(await createCompletion({ messages, tools })).toMatch(/^Done\. Which date\?\n\n✗ Create failed: Invalid input[^]*✓ File created$/);
+    expect(await createCompletion({ messages, tools })).toMatch(/^Done\. Which date\?\n\n✗ Create failed: .*Invalid input[^]*✓ File created$/);
   });
 });

@@ -14,7 +14,8 @@ const MAX_ERROR_LENGTH = 300;
 
 const failed = error => ({ success: false, error });
 
-const shorten = (text, length) => (text.length > length ? `${text.slice(0, length)}…` : text);
+// Without half an emoji at the cut
+const shorten = (text, length) => (text.length > length ? `${text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '')}…` : text);
 
 // The SDK's message for an input that it can't use holds the whole input, such
 // as the text of a file, and gives the reason after it.
@@ -87,7 +88,7 @@ export function summarizeToolResults(toolResults) {
       lines.push(result?.success
         ? `✓ Query returned ${result.rowCount} results`
         : `✗ Query error: ${result?.error || 'Unknown error'}`);
-    } else if (FILE_TOOLS[toolName]) {
+    } else if (Object.hasOwn(FILE_TOOLS, toolName)) {
       const { done, what } = FILE_TOOLS[toolName];
       lines.push(result?.success
         ? `✓ ${result.message || done}`

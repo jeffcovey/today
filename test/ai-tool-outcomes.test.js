@@ -73,10 +73,11 @@ test('summarizeToolResults has a line for each tool, done or failed', () => {
     { toolName: 'edit_file', result: { success: true } },
     { toolName: 'delete_file', result: undefined },
     { toolName: 'read_file', result: { success: false, error: 'no such tool' } },
+    { toolName: 'toString', result: { success: false, error: 'no such tool' } },
   ]).split('\n\n')).toEqual([
     '✓ done', '✗ Failed: no such command', '✓ Query returned 3 results', '✗ Query error: no such table',
     '✓ File created successfully: a.md', '✗ Create failed: cut off', '✓ File updated', '✗ Delete failed: Unknown error',
-    '✗ read_file failed: no such tool',
+    '✗ read_file failed: no such tool', '✗ toString failed: no such tool',
   ]);
   expect(summarizeToolResults([])).toBe('');
 });
@@ -85,11 +86,11 @@ test('summarizeToolResults names the command that failed, where there is one', (
   const failure = { toolName: 'run_command', result: { success: false, error: 'no' } };
   expect(summarizeToolResults([
     { ...failure, input: { command: 'tasks', args: 'list' } }, { ...failure, input: { command: 'tasks' } },
-    { ...failure, input: { command: 'tasks', args: ['list'] } }, { ...failure, input: { command: 'tasks', args: 'x'.repeat(9000) } },
+    { ...failure, input: { command: 'tasks', args: ['list'] } }, { ...failure, input: { command: 'tasks', args: `${'x'.repeat(293)}😀${'x'.repeat(9000)}` } },
     { ...failure, input: {} }, { ...failure, input: '{"com' }, failure,
   ]).split('\n\n')).toEqual([
     '✗ Failed: `tasks list`\n   no', '✗ Failed: `tasks`\n   no',
-    '✗ Failed: `tasks`\n   no', `✗ Failed: \`tasks ${'x'.repeat(294)}…\`\n   no`,
+    '✗ Failed: `tasks`\n   no', `✗ Failed: \`tasks ${'x'.repeat(293)}…\`\n   no`,
     '✗ Failed: no', '✗ Failed: no', '✗ Failed: no',
   ]);
 });
