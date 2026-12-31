@@ -6,6 +6,7 @@
 
 import { jest } from '@jest/globals';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -380,6 +381,60 @@ describe('the real web server', () => {
       const result = await client.callTool({ name: 'query_database', arguments: { sql: 'SELECT title FROM tasks ORDER BY title' } });
       expect(result.isError).toBeFalsy();
       expect(JSON.parse(result.content[0].text).map(row => row.title)).toEqual(['Open task due today', 'Overdue objective']);
+    } finally {
+      await transport.terminateSession();
+      await client.close();
+    }
+  });
+});
+
+describe('a file sent to the real web server', () => {
+  let server;
+  let previousToken;
+
+  beforeAll(async () => {
+    previousToken = process.env.MCP_TOKEN;
+    process.env.MCP_TOKEN = TOKEN;
+    server = await startServer({ configLines: ['[mcp]', 'enabled = true'] });
+  }, 90_000);
+
+  afterAll(async () => {
+    if (previousToken === undefined) delete process.env.MCP_TOKEN;
+    else process.env.MCP_TOKEN = previousToken;
+    if (server) await server.stop();
+  });
+
+  test('is saved by the very command that save_vault_file gives', async () => {
+    // JSON, which the server's body parsers would take apart if they got it.
+    const bytes = Buffer.from(`{"photo": "${'x'.repeat(2 * 1024 * 1024)}"`);
+    const source = path.join(server.workDir, 'a file.json');
+    await fs.writeFile(source, bytes);
+    const client = new Client({ name: 'test-client', version: '0.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(`${server.baseUrl}${MCP_PATH}`), {
+      requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } }
+    });
+    await client.connect(transport);
+    try {
+      const result = await client.callTool({
+        name: 'save_vault_file',
+        arguments: { path: 'archive/sent.json', size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') }
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.logged).toBeUndefined();
+      const address = JSON.parse(result.content[1].text).send_to;
+      expect(address.startsWith(`${server.baseUrl}${MCP_PATH}/upload/`)).toBe(true);
+      const command = result.content[0].text.split('\n').find(line => line.startsWith('curl '));
+      const said = await new Promise((resolve, reject) => {
+        execFile('sh', ['-c', command.replace('THE_FILE', '"$1"'), 'sh', source], (error, stdout) => (error ? reject(error) : resolve(stdout)));
+      });
+      expect(said).toBe('Saved archive/sent.json (2.0 MB).\n');
+      expect((await fs.readFile(path.join(server.vaultDir, 'archive/sent.json'))).equals(bytes)).toBe(true);
+
+      const logs = path.join(server.vaultDir, 'logs/mcp-writes');
+      const log = (await Promise.all((await fs.readdir(logs)).map(name => fs.readFile(path.join(logs, name), 'utf8')))).join('');
+      expect(log).toMatch(/Gave out an address to send archive\/sent\.json to/);
+      expect(log).toMatch(/ok: Saved archive\/sent\.json/);
+      expect(log).not.toContain(address.split('/').pop());
     } finally {
       await transport.terminateSession();
       await client.close();

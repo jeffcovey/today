@@ -109,8 +109,12 @@ export const WRITE_TOOLS = new Set([
 
 /**
  * Create and configure the MCP server
+ * @param {object} [options]
+ * @param {boolean} [options.readOnly]
+ * @param {(headers: object) => string|null} [options.baseUrlOf] Over HTTP: the
+ *   address at which the client that sent a request reaches this server.
  */
-export function createMCPServer({ readOnly = false } = {}) {
+export function createMCPServer({ readOnly = false, baseUrlOf = null } = {}) {
   const server = new Server(
     {
       name: 'today',
@@ -316,7 +320,7 @@ export function createMCPServer({ readOnly = false } = {}) {
     return { tools: visible };
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const { name } = request.params;
     const args = request.params.arguments || {};
     const policy = getMcpPolicy({ readOnly });
@@ -334,7 +338,7 @@ export function createMCPServer({ readOnly = false } = {}) {
     if (registered) {
       try {
         const db = getDatabase();
-        result = await registered.handler(args, { db, policy, syncForRead, vaultPath: getAbsoluteVaultPath() });
+        result = await registered.handler(args, { db, policy, syncForRead, vaultPath: getAbsoluteVaultPath(), baseUrl: baseUrlOf?.(extra?.requestInfo?.headers) ?? null });
         refused = Boolean(result?.isError);
       } catch (error) {
         result = errorResult(error.message);
@@ -343,10 +347,13 @@ export function createMCPServer({ readOnly = false } = {}) {
       result = await callBuiltinTool({ ...request, params: { ...request.params, arguments: args } });
     }
 
+    // What a handler replaced goes in the log only, and so does what the log
+    // says in place of a reply that has a secret in it.
+    const { replaced, logged, ...reply } = result;
     if (kind !== 'read') {
-      logWrite({ tool: name, kind, args, whole: refused ? [] : registered?.logWhole, result, policy });
+      logWrite({ tool: name, kind, args, whole: refused ? [] : registered?.logWhole, replaced, result: logged ? { ...reply, content: [{ type: 'text', text: logged }] } : reply, policy });
     }
-    return result;
+    return reply;
   });
 
   const callBuiltinTool = async (request) => {

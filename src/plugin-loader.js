@@ -1971,7 +1971,8 @@ export async function getWritableSource(pluginType, sourceFilter = null) {
 
   // If source filter provided, find matching source
   if (sourceFilter) {
-    const matching = writableSources.filter(s => s.sourceId.includes(sourceFilter));
+    const exact = writableSources.filter(s => s.sourceId === sourceFilter);
+    const matching = exact.length > 0 ? exact : writableSources.filter(s => s.sourceId.includes(sourceFilter));
     if (matching.length === 0) {
       return {
         success: false,
@@ -2024,7 +2025,7 @@ export async function writeEntryAndSync(pluginType, entry, options = {}) {
   // Write via plugin
   const writeResult = await writePluginEntry(source.plugin.name, source.sourceName, entry);
   if (!writeResult.success) {
-    return { success: false, error: writeResult.error };
+    return { success: false, error: writeResult.error, writeResult: writeResult.data };
   }
 
   // Sync if db context provided

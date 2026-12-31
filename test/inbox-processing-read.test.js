@@ -271,6 +271,100 @@ describe('inbox-processing time-tracking marker cleanup', () => {
     expect(remainingMarkers()).toHaveLength(2); // Reading left to age out
   });
 
+  test('a spare Stop does not end a Start left from the evening before', () => {
+    const work = [isoAgo(3 * 3600), isoAgo(2 * 3600)];
+    writeLog([`${isoAgo(15 * 3600)}|${isoAgo(14 * 3600)}|Exercise`, `${work.join('|')}|Work`]);
+    marker('Start', isoAgo(25 * 3600), 'Evening routine');
+    marker('Stop', isoAgo(600), '');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(result.timeTrackingSessions).toBe(0);
+    expect(readLogLines()).toHaveLength(2);
+    expect(remainingMarkers()).toHaveLength(1); // the Start, left to age out
+    expect(result.message).toContain('ignored Stop at');
+    expect(result.message).toContain('"Evening routine"');
+  });
+
+  test('a leftover Start does not take the Stop of an activity started later', () => {
+    writeLog([`${isoAgo(5 * 3600)}|${isoAgo(4 * 3600)}|Exercise`]);
+    marker('Start', isoAgo(15 * 3600), 'Evening routine');
+    const start = isoAgo(3600);
+    const stop = isoAgo(600);
+    marker('Start', start, 'Work');
+    marker('Stop', stop, '');
+
+    runReadPlugin(tempRoot);
+
+    expect(readLogLines()).toHaveLength(2);
+    expect(readLogLines()).toContain(`${start}|${stop}|Work`);
+  });
+
+  test('a Stop ends a long session when nothing else was logged since its Start', () => {
+    const start = isoAgo(9 * 3600);
+    const stop = isoAgo(600);
+    writeLog([`${isoAgo(11 * 3600)}|${isoAgo(10 * 3600)}|Packing`]);
+    marker('Start', start, 'Travel');
+    marker('Stop', stop, '');
+
+    runReadPlugin(tempRoot);
+
+    expect(readLogLines()).toContain(`${start}|${stop}|Travel`);
+  });
+
+  test('a Stop that names the activity ends it, however late', () => {
+    const start = isoAgo(9 * 3600);
+    const stop = isoAgo(600);
+    writeLog([`${isoAgo(7200)}|${isoAgo(6600)}|Phone call`]);
+    marker('Start', start, 'Travel #topic/travel');
+    marker('Stop', stop, 'Travel');
+
+    runReadPlugin(tempRoot);
+
+    expect(readLogLines()).toContain(`${start}|${stop}|Travel #topic/travel`);
+  });
+
+  test('a Stop that names the activity ends it after a spare one was ignored', () => {
+    const start = isoAgo(9 * 3600);
+    const spare = [isoAgo(3600), isoAgo(1800)];
+    const stop = isoAgo(600);
+    writeLog([`${isoAgo(7200)}|${isoAgo(6600)}|Phone call`]);
+    marker('Start', start, 'Travel');
+    for (const time of spare) marker('Stop', time, '');
+    marker('Stop', stop, 'Travel');
+
+    const result = runReadPlugin(tempRoot);
+
+    expect(readLogLines()).toContain(`${start}|${stop}|Travel`);
+    for (const time of spare) expect(result.message).toContain(time);
+  });
+
+  test('a Stop soon after a repeat Start ends the activity', () => {
+    const start = isoAgo(5 * 3600);
+    const stop = isoAgo(600);
+    writeLog([`${isoAgo(3000)}|${isoAgo(2400)}|Phone call`]);
+    marker('Start', start, 'Writing');
+    marker('Start', isoAgo(4500), 'Writing');
+    marker('Stop', stop, '');
+
+    runReadPlugin(tempRoot);
+
+    expect(readLogLines()).toContain(`${start}|${stop}|Writing`);
+  });
+
+  test('a Stop ends a shorter session even with another logged inside it', () => {
+    const start = isoAgo(3 * 3600);
+    const stop = isoAgo(600);
+    writeLog([`${isoAgo(7200)}|${isoAgo(6600)}|Phone call`]);
+    marker('Start', start, 'Cleaning');
+    // Its Stop comes in the same run, so nothing has ended it before
+    marker('Stop', stop, '');
+
+    runReadPlugin(tempRoot);
+
+    expect(readLogLines()).toContain(`${start}|${stop}|Cleaning`);
+  });
+
   test('max_implicit_session_hours = 0 keeps the old Start/Stop-only pairing', () => {
     marker('Start', isoAgo(3600), 'Making music');
     marker('Start', isoAgo(2400), 'Personal Admin');

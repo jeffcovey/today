@@ -7,7 +7,7 @@
 //
 // Supported actions:
 // - create: Add a new contact
-// - update: Update an existing contact (search + updates)
+// - update: Update an existing contact (search + updates; dry_run changes nothing)
 // - delete: Delete a contact (search criteria)
 
 import { autoDotenvx } from '../../bin/lib/dotenvx-loader.js';
@@ -172,7 +172,7 @@ async function createContact(contact) {
 
 // Update an existing contact: only the fields in updates change, and the rest of
 // the card goes back as it came
-async function updateContact(search, updates) {
+async function updateContact({ search, updates, dry_run: dryRun = false, max_replaced_note: maxReplacedNote }) {
   const client = await getClient();
   const addressBooks = await client.fetchAddressBooks();
 
@@ -201,7 +201,11 @@ async function updateContact(search, updates) {
   }
 
   const { url, etag, data } = found.vcard;
-  const { text, changes } = updateCard(data, updates);
+  const { text, changes } = updateCard(data, updates, { maxReplacedNote });
+  if (dryRun) {
+    return { success: true, dry_run: true, message: `Would update contact: ${found.fullName}`, id: found.uid, changes, needs_sync: false };
+  }
+
   if (Object.keys(changes).length === 0) {
     return {
       success: true,
@@ -216,12 +220,16 @@ async function updateContact(search, updates) {
     throw new Error('iCloud gave no version for this contact, so a change made elsewhere could be lost. Nothing was changed.');
   }
 
+  // No promise that trying again is safe: the name or email it was found by may
+  // just have changed, and the same search could then land on another contact.
+  const unsure = why => new Error(`${why} while updating ${found.fullName}, so check in iCloud whether the change was made before trying again. Today shows it only after the next contacts sync`, { cause: { changes } });
   let result;
   try {
     result = await client.updateVCard({ vCard: { url, data: text, etag } });
   } catch (error) {
-    throw new Error(`Lost the connection while updating ${found.fullName}, so check whether the change was made: ${error.message}`, { cause: error });
+    throw unsure(`Lost the connection (${error.message})`);
   }
+  if (result.status >= 500) throw unsure(`iCloud answered ${result.status}`);
 
   if (result.status === 412) {
     throw new Error(`${found.fullName} was changed elsewhere at the same moment. Nothing was changed here; try again.`);
@@ -295,8 +303,9 @@ async function main() {
         result = await createContact(entry);
         break;
       case 'update':
-        // entry contains { search, updates }
-        result = await updateContact(entry.search, entry.updates);
+        // entry contains { search, updates }, dry_run to see the change only, and
+        // max_replaced_note to refuse replacing a longer note
+        result = await updateContact(entry);
         break;
       case 'delete':
         // entry contains { search }
@@ -311,7 +320,9 @@ async function main() {
   } catch (error) {
     console.log(JSON.stringify({
       success: false,
-      error: error.message
+      error: error.message,
+      // What an update that may have gone through would have replaced
+      ...(error.cause?.changes && { changes: error.cause.changes })
     }));
     process.exit(1);
   }

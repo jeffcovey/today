@@ -258,6 +258,16 @@ describe('updateCard', () => {
     expect(edit(company, { full_name: 'Sample Pipes' }).added).toEqual(['FN:Sample Pipes', 'ORG:Sample Pipes;']);
   });
 
+  test('adds to the note, once', () => {
+    const added = updateCard(FULL, { add_to_notes: 'And this' });
+    expect(readContact(added.text).notes).toBe(`${readContact(FULL).notes}\nAnd this`);
+    expect(updateCard(added.text, { add_to_notes: 'And this' }).changes).toEqual({});
+    expect(edit(card('FN:Bo Bare'), { add_to_notes: 'First' }).added).toEqual(['NOTE:First']);
+    expect(edit(card('FN:Bo Bare'), { add_to_notes: 'One\nTwo' }).added).toEqual(['NOTE:One\\nTwo']);
+    expect(() => updateCard(FULL, { add_to_notes: 'x', notes: 'y' })).toThrow(/not both/);
+    expect(() => updateCard(FULL, { add_to_notes: ' ' })).toThrow(/empty/);
+  });
+
   test('folds long lines at 75 octets, between characters', () => {
     const notes = 'é🎂'.repeat(60);
     const { text, added } = edit(FULL, { notes });
@@ -317,7 +327,7 @@ globalThis.fetch = async (address, init = {}) => {
   const body = String(init.body ?? '');
   if (init.method === 'PUT') {
     state.puts = [...(state.puts || []), { pathname, ifMatch: headers.get('if-match'), body }];
-    if (state.drop) { save(); throw new TypeError('fetch failed'); }
+    if (state.drop) { save(); if (state.drop === 'fetch') throw new TypeError('fetch failed'); return new Response(null, { status: state.drop }); }
     const card = state.cards[pathname];
     const refused = card && headers.get('if-match') !== null && headers.get('if-match') !== (state.changedElsewhere ? '"other"' : card.etag);
     if (!refused) state.cards[pathname] = { etag: '"new"', data: body };
@@ -377,6 +387,25 @@ describe('against a stand-in for iCloud', () => {
     expect(run('read.js').entries.map(e => [e.id, e.birthday])).toEqual([['CARD-9', undefined], ['CARD-1', '1951-12-09']]);
   });
 
+  test('a dry run shows the change and sends nothing', () => {
+    serve([FULL]);
+    expect(run('write.js', { action: 'update', search: { id: 'CARD-1' }, updates: { nickname: 'Ace' }, dry_run: true })).toMatchObject({
+      success: true, dry_run: true, needs_sync: false, changes: { nickname: { from: 'Addie', to: 'Ace' } },
+    });
+    expect(run('write.js', { action: 'update', search: { id: 'CARD-1' }, updates: { nickname: 'Addie' }, dry_run: true })).toMatchObject({
+      success: true, dry_run: true, needs_sync: false, changes: {},
+    });
+    expect(state().puts).toBeUndefined();
+  });
+
+  test('refuses to replace a note longer than the caller may have seen', () => {
+    serve([FULL]);
+    const entry = { action: 'update', search: { id: 'CARD-1' }, max_replaced_note: 10 };
+    expect(run('write.js', { ...entry, updates: { notes: 'x' } })).toMatchObject({ success: false, error: expect.stringMatching(/The note on the card is \d+ characters long/) });
+    expect(state().puts).toBeUndefined();
+    expect(run('write.js', { ...entry, updates: { add_to_notes: 'x' } })).toMatchObject({ success: true });
+  });
+
   test('a card changed elsewhere is not overwritten', () => {
     serve([FULL], { changedElsewhere: true });
     const result = update({ id: 'CARD-1' }, { notes: 'mine' });
@@ -391,11 +420,12 @@ describe('against a stand-in for iCloud', () => {
     expect(state().puts).toBeUndefined();
   });
 
-  test('a lost connection does not claim that nothing changed', () => {
-    serve([FULL], { drop: true });
-    const { success, error } = update({ id: 'CARD-1' }, { notes: 'mine' });
+  test.each(['fetch', 504])('an answer lost to %s does not claim that nothing changed', (drop) => {
+    serve([FULL], { drop });
+    const { success, error, changes } = update({ id: 'CARD-1' }, { nickname: 'Ace' });
     expect(success).toBe(false);
-    expect(error).toMatch(/check whether the change was made/);
+    expect(error).toMatch(/check in iCloud whether the change was made before trying again\. Today shows it only after the next contacts sync$/);
+    expect(changes).toEqual({ nickname: { from: 'Addie', to: 'Ace' } });
   });
 
   test('finds a contact by any email, and by whole words of a name', () => {
