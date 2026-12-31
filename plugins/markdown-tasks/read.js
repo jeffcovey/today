@@ -10,8 +10,8 @@
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
-import { getChangedFilePaths, getBaselineStatus } from '../../src/vault-changes.js';
-import { isKeptResilioConflict } from '../../src/sync-conflicts.js';
+import { getChangedFiles, getBaselineStatus } from '../../src/vault-changes.js';
+import { isKeptResilioConflict, versionsLeftBy } from '../../src/sync-conflicts.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -79,7 +79,7 @@ let excludedFiles = [];
 
 // If file filter is specified, only process those files
 if (filterFiles) {
-  const existing = filterFiles.filter(f => fs.existsSync(f));
+  const existing = withVersionsLeft(filterFiles);
   excludedFiles = existing.filter(isExcluded);
   filesWithTasks = existing.filter(f => !isExcluded(f));
   isIncremental = true;
@@ -88,11 +88,15 @@ if (filterFiles) {
   const baselineStatus = getBaselineStatus();
   if (baselineStatus.exists) {
     // Get files changed since last baseline from vault-changes
-    const changedFiles = getChangedFilePaths({
+    const changes = getChangedFiles({
       directory: rootDir,
       todayOnly: false,
       includeGit: false
     });
+    // The baseline can hold paths relative to the project root, which show here
+    // as deleted.
+    const deleted = changes.deleted.map(f => path.resolve(projectRoot, f.path)).filter(f => !fs.existsSync(f));
+    const changedFiles = withVersionsLeft([...changes.added.map(f => f.path), ...changes.modified.map(f => f.path), ...deleted]);
     excludedFiles = changedFiles.filter(isExcluded);
     filesWithTasks = changedFiles.filter(f => !isExcluded(f));
     isIncremental = true;
@@ -106,6 +110,12 @@ if (filterFiles) {
   // Full sync - find all files with tasks using grep -r
   filesWithTasks = findAllTaskFiles();
   filesComplete = true;
+}
+
+// Those of the files that are there, with the Resilio conflict files of those
+// that are gone: one of them may be read from now on, though it hasn't changed.
+function withVersionsLeft(files) {
+  return [...new Set(files.flatMap(f => fs.existsSync(f) ? f : versionsLeftBy(f)))];
 }
 
 // Helper function to find all task files via grep

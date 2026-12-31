@@ -67,13 +67,13 @@ export function buildFileRecord(relPath, properties) {
 }
 
 /**
- * The indexed files that a query for a folder finds. A kept Resilio conflict
- * file isn't one, as its note would be there twice; the index still has it, for
- * its own page.
+ * The indexed files that a query finds, in a folder or (with none) anywhere. A
+ * kept Resilio conflict file isn't one, as its note would be there twice; the
+ * index still has it, for its own page.
  */
-export function filesInFolder(files, folder, vaultPath) {
+export function queryFiles(files, vaultPath, folder = null) {
   return files.filter(file =>
-    (file.folder === folder || file.path.startsWith(folder + '/')) &&
+    (folder === null || file.folder === folder || file.path.startsWith(folder + '/')) &&
     !isKeptResilioConflict(path.join(vaultPath, file.path)));
 }
 

@@ -61,7 +61,7 @@ import {
 // `import yaml from 'js-yaml'` throws at startup. Works on both v4 and v5.
 import * as yaml from 'js-yaml';
 import { parseFrontmatter } from './frontmatter.js';
-import { VaultFileIndex, filesInFolder } from './vault-file-index.js';
+import { VaultFileIndex, queryFiles } from './vault-file-index.js';
 import { parse as parseToml } from 'smol-toml';
 import {
   chatWithFile,
@@ -3566,14 +3566,9 @@ class DataviewAPI {
 
   // Query pages by folder or tag (now synchronous since files are pre-loaded)
   pages(source) {
-    let files = this.allFiles;
-
     // Handle folder queries like "projects" or '"projects"'
     const folderMatch = source.match(/^["']?([^"']+)["']?$/);
-    if (folderMatch) {
-      const folder = folderMatch[1];
-      files = filesInFolder(files, folder, this.vaultPath);
-    }
+    const files = queryFiles(this.allFiles, this.vaultPath, folderMatch ? folderMatch[1] : null);
 
     return DataviewArray.from(files, file => this._withTasks(file));
   }
@@ -4189,7 +4184,7 @@ async function executeDQLList(lines, vaultPath, currentFilePath, properties, all
   if (fromMatch) {
     const folder = fromMatch[1];
     if (!allFiles) allFiles = await DataviewAPI.getCachedAllFiles(vaultPath);
-    let filtered = filesInFolder(allFiles, folder, vaultPath);
+    let filtered = queryFiles(allFiles, vaultPath, folder);
 
     // Apply WHERE clause if present
     const whereMatch = joinedQuery.match(/WHERE\s+(.+?)(?:SORT|LIMIT|$)/i);
@@ -4240,7 +4235,7 @@ async function executeDQLTable(lines, vaultPath, currentFilePath, properties, al
 
   const folder = fromMatch[1];
   if (!allFiles) allFiles = await DataviewAPI.getCachedAllFiles(vaultPath);
-  let filtered = filesInFolder(allFiles, folder, vaultPath);
+  let filtered = queryFiles(allFiles, vaultPath, folder);
 
   // Parse SORT clause
   const sortMatch = joinedQuery.match(/SORT\s+file\.(\w+)\s+(ASC|DESC)?/i);
