@@ -131,7 +131,7 @@ To support auto-tagging, your plugin needs:
 2. A `taggable_field` setting specifying which field to tag (defaults to `description`)
 3. Entry IDs that encode file location (e.g., `filepath:lineNum`) so the auto-tagger can locate and update entries
 
-The auto-tagger uses a file-based updater that parses IDs in the format `sourceId:filepath:lineNum` and updates pipe-delimited files. If your plugin uses a different format, the auto-tagger won't modify your files (it fails gracefully).
+The auto-tagger uses a file-based updater that parses IDs in the format `sourceId:filepath:lineNum` and updates pipe-delimited files, adding the tag to the third part of the line. It leaves a line alone that no longer holds the text the AI was asked about, and tries that entry again on a later sync. If your plugin uses a different format, the auto-tagger won't modify your files (it fails gracefully).
 
 ## plugin.toml Format
 
