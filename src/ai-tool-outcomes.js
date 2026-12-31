@@ -17,6 +17,14 @@ const failed = error => ({ success: false, error });
 // Without half an emoji at the cut
 const shorten = (text, length) => (text.length > length ? `${text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '')}…` : text);
 
+// Text as Markdown code. Its fence has to be longer than any backticks inside.
+function codeSpan(text) {
+  const oneLine = text.trim().replace(/\s*[\r\n]+\s*/g, ' ');
+  const longest = Math.max(0, ...(oneLine.match(/`+/g) || []).map(run => run.length));
+  const fence = '`'.repeat(longest + 1);
+  return longest ? `${fence} ${oneLine} ${fence}` : `${fence}${oneLine}${fence}`;
+}
+
 // The SDK's message for an input that it can't use holds the whole input, such
 // as the text of a file, and gives the reason after it.
 function errorText(error) {
@@ -80,8 +88,8 @@ export function summarizeToolResults(toolResults) {
         const { command, args } = input || {};
         // An input that the tool refused can hold anything
         const attempted = [command, args].filter(text => text && typeof text === 'string').join(' ');
-        lines.push(typeof command === 'string' && command
-          ? `✗ Failed: \`${shorten(attempted, MAX_ERROR_LENGTH)}\`\n   ${errorMsg}`
+        lines.push(typeof command === 'string' && command.trim()
+          ? `✗ Failed: ${codeSpan(shorten(attempted, MAX_ERROR_LENGTH))}\n   ${errorMsg}`
           : `✗ Failed: ${errorMsg}`);
       }
     } else if (toolName === 'query_database') {

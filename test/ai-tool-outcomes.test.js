@@ -87,10 +87,12 @@ test('summarizeToolResults names the command that failed, where there is one', (
   expect(summarizeToolResults([
     { ...failure, input: { command: 'tasks', args: 'list' } }, { ...failure, input: { command: 'tasks' } },
     { ...failure, input: { command: 'tasks', args: ['list'] } }, { ...failure, input: { command: 'tasks', args: `${'x'.repeat(293)}😀${'x'.repeat(9000)}` } },
+    { ...failure, input: { command: 'track', args: 'add "a `b` c"\n\nd' } },
     { ...failure, input: {} }, { ...failure, input: '{"com' }, failure,
   ]).split('\n\n')).toEqual([
     '✗ Failed: `tasks list`\n   no', '✗ Failed: `tasks`\n   no',
     '✗ Failed: `tasks`\n   no', `✗ Failed: \`tasks ${'x'.repeat(293)}…\`\n   no`,
+    '✗ Failed: `` track add "a `b` c" d ``\n   no',
     '✗ Failed: no', '✗ Failed: no', '✗ Failed: no',
   ]);
 });
