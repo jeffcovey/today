@@ -12,6 +12,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { parseFrontmatter } from './frontmatter.js';
+import { isKeptResilioConflict } from './sync-conflicts.js';
 
 export const DEFAULT_MAX_AGE_MS = 60 * 1000;
 const DEFAULT_CONCURRENCY = 32;
@@ -63,6 +64,17 @@ export function buildFileRecord(relPath, properties) {
     frontmatter: properties || {},
     file: { path: relPath, name, folder }
   };
+}
+
+/**
+ * The indexed files that a query finds, in a folder or (with none) anywhere. A
+ * kept Resilio conflict file isn't one, as its note would be there twice; the
+ * index still has it, for its own page.
+ */
+export function queryFiles(files, vaultPath, folder = null) {
+  return files.filter(file =>
+    (folder === null || file.folder === folder || file.path.startsWith(folder + '/')) &&
+    !isKeptResilioConflict(path.join(vaultPath, file.path)));
 }
 
 export class VaultFileIndex {

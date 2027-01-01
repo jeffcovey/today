@@ -14,6 +14,7 @@ import {
   getYear,
   parseLocalDate,
 } from './date-utils.js';
+import { isKeptResilioConflict } from './sync-conflicts.js';
 
 // ============================================================================
 // Date Utilities
@@ -165,7 +166,7 @@ export function getPlanFileHierarchy(components) {
 // ============================================================================
 
 /**
- * Recursively find markdown files in a directory
+ * Recursively find markdown files in a directory, leaving out kept Resilio conflict files
  * @param {string} dir - Directory to search
  * @param {Object} [options={}] - Options
  * @param {string[]} [options.excludeDirs=['.', 'templates']] - Directory prefixes/names to exclude
@@ -194,7 +195,7 @@ export function walkMarkdownFiles(dir, options = {}) {
       const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
         walk(fullPath);
-      } else if (entry.name.endsWith(extension)) {
+      } else if (entry.name.endsWith(extension) && !isKeptResilioConflict(fullPath)) {
         files.push(fullPath);
       }
     }

@@ -245,6 +245,32 @@ fs.readFileSync = function(file, ...args) {
       ]);
     });
 
+    // Entries stored before readers left kept Resilio conflict files out. The
+    // file is still there and hasn't changed, so the read doesn't name it.
+    test.each([
+      ['with nothing new', []],
+      ['with a changed file', ['projects/keep.md']],
+    ])('an incremental read %s drops rows stored from a Resilio conflict file', async (_, changed) => {
+      const conflict = 'projects/keep.sync-conflict-20260102-030405-ABCDEF7.md';
+      const lookalike = 'projects/keep.sync-conflict-draft.md';
+      const onlyCopy = 'projects/gone.sync-conflict-20260102-030405-ABCDEF7.md';
+      const read = files => stub({
+        entries: files.map(file => ({ id: `${rel(file)}:1`, title: 'Stay', status: 'open', metadata: JSON.stringify({ file_path: rel(file) }) })),
+        files_processed: files.map(rel),
+        incremental: true
+      });
+      for (const file of [conflict, lookalike, onlyCopy]) write(file, '- [ ] Stay\n');
+      const insert = db.prepare('INSERT INTO tasks (id, source, title, status, metadata) VALUES (?, ?, ?, ?, ?)');
+      for (const file of [conflict, lookalike, onlyCopy]) {
+        insert.run(`${SOURCE}:${rel(file)}:1`, SOURCE, 'Stay', 'open', JSON.stringify({ file_path: rel(file) }));
+      }
+      const before = filesInDb();
+      await syncPluginSource(read(changed), 'local', cfg, ctx, { _caller: 'test' });
+      expect(filesInDb()).toEqual(before.filter(file => file !== conflict));
+      expect(before).toContain(conflict);
+      expect(fs.existsSync(path.join(vault, conflict))).toBe(true);
+    });
+
     test('an empty incremental read clears rows of the files it processed', async () => {
       const p = stub({ entries: [], files_processed: [rel('projects/keep.md')], incremental: true });
       await syncPluginSource(p, 'local', cfg, ctx, { _caller: 'test' });

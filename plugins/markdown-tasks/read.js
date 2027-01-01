@@ -10,7 +10,8 @@
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
-import { getChangedFilePaths, getBaselineStatus } from '../../src/vault-changes.js';
+import { getChangedFiles, getBaselineStatus } from '../../src/vault-changes.js';
+import { isKeptResilioConflict, versionsLeftBy } from '../../src/sync-conflicts.js';
 
 // Read config from environment
 const config = JSON.parse(process.env.PLUGIN_CONFIG || '{}');
@@ -28,14 +29,16 @@ const includeCompleted = config.include_completed !== false;
 const rootDir = path.join(projectRoot, directory);
 
 /**
- * Whether an absolute file path falls under exclude_paths. One rule for every
- * sync mode (#621):
+ * Whether an absolute file path is not read: a Resilio conflict file
+ * whose tasks would show beside its original's, or a file under exclude_paths.
+ * One rule for every sync mode (#621):
  * - an entry without a slash (e.g. "archive") matches a directory of that
  *   name at any depth, like grep --exclude-dir;
  * - an entry with a slash (e.g. "archive/exports/bear") matches that path,
  *   relative to the tasks directory, and everything under it.
  */
 function isExcluded(filePath) {
+  if (isKeptResilioConflict(filePath)) return true;
   const rel = path.relative(rootDir, filePath).split(path.sep).join('/');
   const dirSegments = rel.split('/').slice(0, -1);
   return excludePaths.some(exc => exc.includes('/')
@@ -69,14 +72,14 @@ let isIncremental = false;
 // True when filesWithTasks is every file in the source that has tasks, so the
 // loader may drop rows of any file not in files_processed (#621).
 let filesComplete = false;
-// Files that were asked about (filtered or changed) but are excluded. They are
+// Files that were asked about (filtered or changed) but are not read. They are
 // reported as processed with no entries, so the loader drops any rows they
-// still have from before they were excluded.
+// still have from before.
 let excludedFiles = [];
 
 // If file filter is specified, only process those files
 if (filterFiles) {
-  const existing = filterFiles.filter(f => fs.existsSync(f));
+  const existing = withVersionsLeft(filterFiles);
   excludedFiles = existing.filter(isExcluded);
   filesWithTasks = existing.filter(f => !isExcluded(f));
   isIncremental = true;
@@ -85,11 +88,16 @@ if (filterFiles) {
   const baselineStatus = getBaselineStatus();
   if (baselineStatus.exists) {
     // Get files changed since last baseline from vault-changes
-    const changedFiles = getChangedFilePaths({
+    const changes = getChangedFiles({
       directory: rootDir,
       todayOnly: false,
       includeGit: false
     });
+    // The baseline can hold files outside this directory, and paths relative to
+    // the project root, which all show here as deleted.
+    const deleted = changes.deleted.map(f => path.resolve(projectRoot, f.path))
+      .filter(f => f.startsWith(path.resolve(rootDir) + path.sep) && !fs.existsSync(f));
+    const changedFiles = withVersionsLeft([...changes.added.map(f => f.path), ...changes.modified.map(f => f.path), ...deleted]);
     excludedFiles = changedFiles.filter(isExcluded);
     filesWithTasks = changedFiles.filter(f => !isExcluded(f));
     isIncremental = true;
@@ -103,6 +111,12 @@ if (filterFiles) {
   // Full sync - find all files with tasks using grep -r
   filesWithTasks = findAllTaskFiles();
   filesComplete = true;
+}
+
+// Those of the files that are there, with the Resilio conflict files of those
+// that are gone: one of them may be read from now on, though it hasn't changed.
+function withVersionsLeft(files) {
+  return [...new Set(files.flatMap(f => fs.existsSync(f) ? f : versionsLeftBy(f)))];
 }
 
 // Helper function to find all task files via grep
